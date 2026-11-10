@@ -11,3 +11,10 @@ lambda_worldgen.workspace = true
 log.workspace = true
 env_logger.workspace = true
 anyhow.workspace = true
+thiserror.workspace = true
+crossbeam-channel.workspace = true
+rustc-hash.workspace = true
+ctrlc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

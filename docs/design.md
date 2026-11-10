@@ -148,18 +148,46 @@ Rules:
 - During development (before the worldgen milestone), a throwaway `dev` generator is used.
   Worlds made with it are disposable.
 
-## 8. Long-distance networks (future)
+## 8. Server runtime
+
+- **The tick thread owns the world** (`World`: loaded columns in a hash map) and accesses it
+  without locks. It runs at 20 ticks per second.
+- **Tickets** (a centre and a radius in chunks) express interest: one per player, plus the
+  always-loaded spawn area. Wanted chunks are loaded nearest-first. Loaded chunks stay while
+  within the radius + 2, which avoids thrashing at borders.
+- **Background I/O** (`io` module):
+  - A worker pool loads chunks from the store, or generates them if they're missing.
+    Generator panics are caught.
+  - One save thread encodes chunks and writes them in batched transactions, retrying on failure.
+- **Copy-on-write snapshots:** columns live in `Arc`s. Saving shares the `Arc` with the save
+  thread, and a write during the save copies the column (`Arc::make_mut`). Autosaving costs
+  almost nothing on the tick thread.
+- **No stale reads:** a chunk queued for saving stays in memory until the write is confirmed.
+  Re-requesting it in the meantime returns that copy instead of reading the store.
+- Chunks are saved on unload (if dirty), on autosave (every 60 s) and on shutdown. Ctrl+C and
+  the `stop` command both shut down gracefully.
+- Freshly generated chunks are saved, so later generator changes don't alter visited areas.
+  An unwanted freshly generated chunk is dropped, since generation is deterministic.
+- Load failures:
+  - A **corrupt** blob is quarantined to `<world>/corrupt/` and the chunk is regenerated.
+  - **I/O errors** leave the chunk unavailable (it is never overwritten).
+  - A **newer data version** stops the server.
+- `WorldMeta` (seed, shape, game time) is owned by the server and written on every save.
+- Chunk loading is independent of simulation. Future network simulation (§9) must not keep
+  chunks loaded.
+
+## 9. Long-distance networks (future)
 
 Signal and mechanical-power networks are **compiled into graphs** when the blocks forming them
 are placed or changed. The server simulates the graph directly, without loading the chunks it
 passes through. A 5 km telegraph wire therefore costs the same as a 5-block one. Chunk loading and
 block-update code must not assume that simulation requires loaded chunks.
 
-## 9. Milestones for v0.1
+## 10. Milestones for v0.1
 
 1. ~~Workspace, registries, chunk storage, save format.~~ Done.
-2. Server world container: chunk loading/generation/saving around players, ticking skeleton. ← *next*
-3. Client renderer: window, chunk meshing, texture atlas, lighting (sky and block), fog, day/night.
+2. ~~Server world container: chunk loading/generation/saving around players, ticking skeleton.~~ Done.
+3. Client renderer: window, chunk meshing, texture atlas, lighting (sky and block), fog, day/night. ← *next*
 4. Player: movement and physics, breaking and placing blocks, inventory, basic crafting.
 5. Networking: dedicated server plus multiple clients, persistence of players.
 6. World generation: regions/climate/geology, terrain, caves, ores, vegetation, plus a debug
