@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+lambda_core = { path = "crates/core" }
+lambda_save = { path = "crates/save" }
+lambda_worldgen = { path = "crates/worldgen" }
+lambda_server = { path = "crates/server" }
+
+serde = { version = "1", features = ["derive"] }
+ron = "0.12"
+postcard = { version = "1", features = ["use-std"] }
+lz4_flex = "0.14"
+redb = "4"
+thiserror = "2"
+log = "0.4"
+env_logger = "0.11"
+anyhow = "1"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

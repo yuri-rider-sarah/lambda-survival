@@ -1,0 +1,18 @@
+[package]
+name = "lambda_save"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lambda_core.workspace = true
+serde.workspace = true
+ron.workspace = true
+postcard.workspace = true
+lz4_flex.workspace = true
+redb.workspace = true
+thiserror.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

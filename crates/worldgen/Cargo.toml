@@ -1,0 +1,9 @@
+[package]
+name = "lambda_worldgen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lambda_core.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,38 @@
+# Lambda Survival
+
+A multiplayer voxel survival game in Rust (custom wgpu engine). The full design is in
+`docs/design.md`. Read it before making architectural changes, and update it when decisions change.
+
+## Conventions
+
+- Workspace crates live in `crates/`. A crate depends only on the public APIs of lower crates
+  (see the architecture diagram in the design doc). Keep internals private, and expose small,
+  documented APIs.
+- Performance beats abstract purity in hot paths (meshing, lighting, chunk access, worldgen
+  inner loops). Document why when a shortcut crosses a boundary.
+- Axes: x = east, y = north, **z = up**. Chunks are `CHUNK_SIZE` (32) wide; never hard-code
+  the chunk size.
+- World X coordinates wrap. Always canonicalise and compute offsets through `WorldShape`. Never
+  subtract raw X coordinates.
+- Never persist runtime ids (`BlockState`, `BlockTypeId`, `ItemId`). Persist string names.
+- Changes to the save format require bumping the relevant version and adding a migration.
+- World generation passes must be pure, order-independent functions of seed + position.
+- Adding a block: add an entry to `assets/content/blocks.ron` (plus its texture under
+  `assets/textures/block/`).
+- Modularity applies at every level: crates, modules, submodules. Each should be modifiable
+  without knowing other modules' implementation details.
+- Be proactive about maintainability: don't hesitate to make major reorganisations, during
+  reviews or otherwise.
+- After each major change, run a code review and refactoring pass. Look for (non-exhaustive):
+  - large modules that could be split (keep files under ~1000 lines unless a split would be
+    forced);
+  - modules or functions that no longer serve a purpose and could be folded into others;
+  - code repeated across modules that should be factored out;
+  - types that encode redundant information or data that's no longer needed.
+
+## Commands
+
+- `cargo build` / `cargo test --workspace`
+- `cargo clippy --workspace --all-targets`
+- `cargo fmt --all` (config in `rustfmt.toml`)
+- `cargo run -p lambda_server -- --world <dir>`

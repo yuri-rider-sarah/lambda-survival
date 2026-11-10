@@ -1,0 +1,6 @@
+// Non-block item definitions. Block items are generated automatically from blocks.ron.
+// See `ItemDef` in crates/core/src/item.rs. Ids are persisted in saves.
+[
+    (id: "stick", name: "Stick"),
+    (id: "flint", name: "Flint"),
+]
