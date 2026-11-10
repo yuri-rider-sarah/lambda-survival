@@ -151,7 +151,14 @@ Rules:
 ## 8. Server runtime
 
 - **The tick thread owns the world** (`World`: loaded columns in a hash map) and accesses it
-  without locks. It runs at 20 ticks per second.
+  without locks. It runs at **60 ticks per second**.
+- **Time:** the tick (1/60 s, `lambda_core::time`) is the fixed unit of game time. All durations
+  and saved timestamps are in ticks. If 60 Hz proves too expensive, a reduced-rate option
+  would step the server less often and advance several ticks per step, with per-step effects
+  scaled, so saved times and rules keep their meaning.
+- **Network update rate** (milestone 5) is a separate setting. A dedicated server may send
+  state to clients less often than it simulates (e.g. 20–30 Hz), while single-player keeps
+  the full rate.
 - **Tickets** (a centre and a radius in chunks) express interest: one per player, plus the
   always-loaded spawn area. Wanted chunks are loaded nearest-first. Loaded chunks stay while
   within the radius + 2, which avoids thrashing at borders.
@@ -182,6 +189,16 @@ Signal and mechanical-power networks are **compiled into graphs** when the block
 are placed or changed. The server simulates the graph directly, without loading the chunks it
 passes through. A 5 km telegraph wire therefore costs the same as a 5-block one. Chunk loading and
 block-update code must not assume that simulation requires loaded chunks.
+
+**Signal timing.** Circuits are not limited by the world tick:
+
+- Gate and wire delays are measured in logic steps finer than a tick. Within each world tick,
+  the network simulation processes signal events in time order. The result is deterministic
+  and independent of the order the server processes things in.
+- **World-facing effects** (lamps, pistons, machine inputs) are applied at tick boundaries, so
+  at most 60 Hz. A lamp display can therefore animate at 60 fps.
+- Long wires (telegraph) can have length-dependent delay, so signals are fast but not
+  necessarily instantaneous across the planet.
 
 ## 10. Milestones for v0.1
 

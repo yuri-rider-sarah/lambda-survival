@@ -18,7 +18,7 @@ pub struct WorldMeta {
     pub shape: WorldShape,
     /// Id of the world generator that created this world.
     pub generator: String,
-    /// Ticks since world creation.
+    /// Game time since world creation, in ticks (see `lambda_core::time`).
     #[serde(default)]
     pub game_time: u64,
 }

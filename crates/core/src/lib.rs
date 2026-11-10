@@ -7,6 +7,7 @@ pub mod content;
 pub mod coords;
 pub mod item;
 pub mod names;
+pub mod time;
 
 pub use block::{BlockRegistry, BlockState, BlockTypeId};
 pub use chunk::{ChunkColumn, Section};

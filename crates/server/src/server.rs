@@ -5,6 +5,7 @@ use crate::streaming::{Streamer, Ticket, TicketId};
 use crate::world::World;
 use anyhow::{Context, bail};
 use crossbeam_channel::{Receiver, Sender, unbounded};
+use lambda_core::time::{TICK_DURATION, TICKS_PER_SECOND};
 use lambda_core::{BlockPos, ChunkPos, Content};
 use lambda_save::{WorldMeta, WorldSave};
 use lambda_worldgen::GenParams;
@@ -15,8 +16,6 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
-    /// Simulation ticks per second.
-    pub tick_rate: u32,
     pub autosave_interval: Duration,
     /// Radius, in chunks, of the area around spawn kept loaded at all times. 0 disables it.
     pub spawn_radius: i32,
@@ -27,12 +26,7 @@ pub struct ServerConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
-        Self {
-            tick_rate: 20,
-            autosave_interval: Duration::from_secs(60),
-            spawn_radius: 4,
-            io_threads: cores.saturating_sub(1).max(1),
-        }
+        Self { autosave_interval: Duration::from_secs(60), spawn_radius: 4, io_threads: cores.saturating_sub(1).max(1) }
     }
 }
 
@@ -159,12 +153,11 @@ impl Server {
 
     /// Runs ticks at the configured rate until stopped, then shuts down.
     pub fn run(mut self) -> anyhow::Result<()> {
-        let period = Duration::from_secs(1) / self.config.tick_rate.max(1);
         let mut next = Instant::now();
-        log::info!("server running at {} ticks/s", self.config.tick_rate);
+        log::info!("server running at {TICKS_PER_SECOND} ticks/s");
         while !self.handle.stop.load(Ordering::Relaxed) {
             self.tick();
-            next += period;
+            next += TICK_DURATION;
             let now = Instant::now();
             if next > now {
                 std::thread::sleep(next - now);
