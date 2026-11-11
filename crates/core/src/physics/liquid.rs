@@ -3,8 +3,8 @@
 
 use super::collision::{any_cell, for_each_cell, is_solid};
 use super::{
-    BlockSource, Body, BodyState, GRAVITY, JUMP_OUT_DEPTH, LIQUID_DRAG, LIQUID_GRAVITY_FACTOR, MoveIntent,
-    SWIM_DOWN_ACCELERATION, SWIM_FLOAT_DEPTH, SWIM_FLOAT_STIFFNESS, SWIM_UP_ACCELERATION,
+    BlockSource, Body, BodyState, GRAVITY, JUMP_OUT_DEPTH, LIQUID_DRAG, LIQUID_GRAVITY_FACTOR, LIQUID_SPEED_FACTOR,
+    MoveIntent, SWIM_DOWN_ACCELERATION, SWIM_FLOAT_DEPTH, SWIM_FLOAT_STIFFNESS, SWIM_UP_ACCELERATION, jump_speed,
 };
 use crate::{BlockRegistry, BlockState};
 use glam::{DVec2, DVec3};
@@ -14,12 +14,17 @@ use glam::{DVec2, DVec3};
 const MAX_SUBMERSION: f64 = 3.0;
 
 /// Vertical velocity change for a body in a liquid over `dt` seconds: sinking, swimming up
-/// (swimmers only) and diving.
+/// (swimmers only, kicking off the ground if on it) and diving.
 pub(super) fn vertical(body: &mut Body, intent: MoveIntent, dt: f64) {
+    let swimming_up = intent.vertical.wants_up() && body.state == BodyState::Swimming;
+    if swimming_up && body.on_ground {
+        // Once per push off: the kick lifts the swimmer off the ground.
+        body.vel.z = body.vel.z.max(kick_speed());
+    }
     let gravity = GRAVITY * LIQUID_GRAVITY_FACTOR;
     let rising = body.vel.z;
     body.vel.z -= gravity * dt;
-    if intent.vertical.wants_up() && body.state == BodyState::Swimming {
+    if swimming_up {
         // A damped spring towards the float depth: balances gravity there, pushes harder
         // when deeper, and brakes vertical motion so the swimmer settles without bouncing.
         // (It never pushes down, so it doesn't brake a jump.)
@@ -31,6 +36,12 @@ pub(super) fn vertical(body: &mut Body, intent: MoveIntent, dt: f64) {
         body.vel.z -= SWIM_DOWN_ACCELERATION * dt;
     }
     body.vel.z *= (-LIQUID_DRAG * dt).exp();
+}
+
+/// Upward speed a swimmer kicks off the ground with (blocks/s): a jump, slowed by the liquid.
+/// Drag and gravity take it back to swimming speed within about a block.
+pub(super) fn kick_speed() -> f64 {
+    jump_speed() * LIQUID_SPEED_FACTOR
 }
 
 /// Height above the feet of the surface of the liquid the body is in (the highest, following

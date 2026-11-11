@@ -53,10 +53,13 @@ pub const AIR_ACCELERATION: f64 = 10.0;
 /// Height of a jump (blocks): enough to get onto a block, not two.
 pub const JUMP_HEIGHT: f64 = 1.25;
 
+/// How much liquids slow movement down: swimming speed is this fraction of walking speed, and
+/// kicking off the ground underwater this fraction of a jump's speed.
+pub const LIQUID_SPEED_FACTOR: f64 = 0.58;
 /// Movement in liquids: speed, how strongly gravity still pulls, how quickly velocity decays
 /// (1/s), the strongest upward acceleration while swimming up, and the extra downward
 /// acceleration while diving (blocks/s²). Sinking settles at about 2 blocks/s, diving at 3.5.
-pub const SWIM_SPEED: f64 = 2.5;
+pub const SWIM_SPEED: f64 = WALK_SPEED * LIQUID_SPEED_FACTOR;
 pub const LIQUID_GRAVITY_FACTOR: f64 = 0.25;
 pub const LIQUID_DRAG: f64 = 4.0;
 pub const SWIM_UP_ACCELERATION: f64 = 14.0;

@@ -287,7 +287,10 @@ Rules:
     slower movement. Holding Space acts like buoyancy for swimmers: a critically damped
     spring towards a float depth, so they rise and settle without bouncing. At the float
     depth the swimming box is half under (bottom 0.45 below the surface, eyes 0.35 above it)
-    and clears the floor of one-deep shallows. Holding Shift dives (extra downward
+    and clears the floor of one-deep shallows. Swimming up from the ground (or the bottom,
+    lying down to do so) kicks off it: a one-time upward push at a jump's speed times the
+    liquid speed factor, which drag and gravity take back to swimming speed within about a
+    block. The same factor (0.58) sets swimming speed from walking speed. Holding Shift dives (extra downward
     acceleration). Submersion follows the liquid up to its surface (up to 3 blocks), not
     just the blocks the box overlaps.
   - **Getting out** is by jumping, the same jump as on land (slowed a little by drag while

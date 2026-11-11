@@ -252,12 +252,13 @@ fn swims_only_while_swimming_up_or_diving() {
     assert!(body.on_ground && (body.pos.z + 5.0).abs() < 1e-3, "on the bottom: {:?}", body);
     assert_eq!(body.state, BodyState::Standing);
 
-    // Swimming up lies down, keeping the eyes level.
+    // Swimming up lies down, keeping the eyes level (give or take the kick off the bottom).
     let up = MoveIntent { vertical: UpDown::UP, ..Default::default() };
     let eye = eyes(&body);
     step(&mut body, up, DT, &world, &content.blocks);
     assert_eq!(body.state, BodyState::Swimming);
-    assert!((eyes(&body) - eye).abs() < 0.05, "eyes stay put");
+    let rise = eyes(&body) - eye;
+    assert!(rise > -0.01 && rise < liquid::kick_speed() * DT + 0.01, "eyes stay put: rose {rise}");
     run(&mut body, up, 1.0, &world, &content);
 
     // Letting go stands up again mid-water, eyes level.
@@ -308,6 +309,30 @@ fn swimming_follows_the_last_pressed_of_up_and_down() {
     run(&mut body, both(false), 1.0, &world, &content);
     assert!(body.vel.z < -0.5, "Shift pressed last: diving at {}", body.vel.z);
     assert_eq!(body.state, BodyState::Swimming);
+}
+
+#[test]
+fn swimmers_kick_off_the_bottom() {
+    let (content, world) = pool(10);
+    let up = MoveIntent { vertical: UpDown::UP, ..Default::default() };
+    // Standing on the bottom.
+    let mut body = Body::player(DVec3::new(0.5, 0.5, -10.0));
+    step(&mut body, MoveIntent::default(), DT, &world, &content.blocks);
+    assert!(body.on_ground);
+    step(&mut body, up, DT, &world, &content.blocks);
+    assert_eq!(body.state, BodyState::Swimming);
+    assert!(body.vel.z > liquid::kick_speed() * 0.8, "kicked off: {}", body.vel.z);
+    // Once only: it slows to swimming speed.
+    run(&mut body, up, 1.0, &world, &content);
+    let swim_rise = (SWIM_UP_ACCELERATION - GRAVITY * LIQUID_GRAVITY_FACTOR) / LIQUID_DRAG;
+    assert!(body.vel.z < swim_rise * 1.05, "back to swimming speed: {}", body.vel.z);
+
+    // Swimming down onto the bottom, then up again.
+    let down = MoveIntent { vertical: UpDown::DOWN, ..Default::default() };
+    run(&mut body, down, 3.0, &world, &content);
+    assert!(body.on_ground && body.state == BodyState::Swimming);
+    step(&mut body, up, DT, &world, &content.blocks);
+    assert!(body.vel.z > liquid::kick_speed() * 0.8, "kicked off again: {}", body.vel.z);
 }
 
 #[test]
