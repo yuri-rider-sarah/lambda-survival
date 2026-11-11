@@ -6,8 +6,7 @@
 mod console;
 
 use anyhow::{Context, bail};
-use lambda_core::{Content, WorldShape};
-use lambda_save::{WorldMeta, WorldSave};
+use lambda_core::Content;
 use lambda_server::{Server, ServerConfig};
 use std::path::PathBuf;
 
@@ -37,27 +36,11 @@ fn parse_args() -> anyhow::Result<Args> {
     Ok(Args { world: world.context(USAGE)?, seed })
 }
 
-fn open_or_create(args: &Args) -> anyhow::Result<(WorldSave, WorldMeta)> {
-    if WorldSave::exists(&args.world) {
-        if args.seed.is_some() {
-            log::warn!("--seed ignored: the world already exists");
-        }
-        log::info!("opening world at {}", args.world.display());
-        return Ok(WorldSave::open(&args.world)?);
-    }
-    let seed = args.seed.unwrap_or_else(|| {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)
-    });
-    log::info!("creating world at {} (seed {seed})", args.world.display());
-    let meta = WorldMeta::new("World", seed, WorldShape::default(), lambda_worldgen::DEFAULT_GENERATOR);
-    Ok((WorldSave::create(&args.world, &meta)?, meta))
-}
-
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = parse_args()?;
     let content = Content::load_default().context("loading content")?;
-    let (save, meta) = open_or_create(&args)?;
+    let (save, meta) = lambda_server::open_or_create_world(&args.world, args.seed)?;
     let server = Server::new(content, save, meta, ServerConfig::default())?;
 
     let handle = server.handle();

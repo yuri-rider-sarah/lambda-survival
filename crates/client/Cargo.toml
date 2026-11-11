@@ -1,0 +1,25 @@
+[package]
+name = "lambda_client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lambda_core.workspace = true
+lambda_protocol.workspace = true
+lambda_server.workspace = true
+log.workspace = true
+env_logger.workspace = true
+anyhow.workspace = true
+crossbeam-channel.workspace = true
+rustc-hash.workspace = true
+ctrlc.workspace = true
+wgpu = "30"
+winit = "0.30"
+glam = { version = "0.34", features = ["bytemuck"] }
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "1"
+png = "0.18"
+
+[dev-dependencies]
+lambda_worldgen.workspace = true

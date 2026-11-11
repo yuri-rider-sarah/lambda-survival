@@ -17,8 +17,8 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
 - Never persist runtime ids (`BlockState`, `BlockTypeId`, `ItemId`). Persist string names.
 - Changes to the save format require bumping the relevant version and adding a migration.
 - World generation passes must be pure, order-independent functions of seed + position.
-- Adding a block: add an entry to `assets/content/blocks.ron` (plus its texture under
-  `assets/textures/block/`).
+- Adding a block: add an entry to `assets/content/blocks.ron` plus its 16×16 PNG texture(s)
+  under `assets/textures/block/` (picked up automatically at build time).
 - Modularity applies at every level: crates, modules, submodules. Each should be modifiable
   without knowing other modules' implementation details.
 - Be proactive about maintainability: don't hesitate to make major reorganisations, during
@@ -35,4 +35,10 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
 - `cargo build` / `cargo test --workspace`
 - `cargo clippy --workspace --all-targets`
 - `cargo fmt --all` (config in `rustfmt.toml`)
-- `cargo run -p lambda_server -- --world <dir>`
+- `cargo run --release -p lambda_client -- --world <dir>`: single-player (WASD, Space/Shift
+  up/down, Ctrl fast; click to capture the mouse, Esc to release)
+- `cargo run --release -p lambda_client -- --world <dir> --screenshot out.png --pos x,y,z --look yaw,pitch --time-of-day 0.5`:
+  off-screen render, for checking visual changes
+- `cargo run -p lambda_server -- --world <dir>`: dedicated server (console: `help`)
+- `python3 tools/pixelart.py [--sheet sheet.png]`: convert the hand-written pixel art in
+  `assets/textures/src/*.txt` to PNGs (the sheet shows each texture tiled 3×3)

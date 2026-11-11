@@ -11,7 +11,7 @@
 mod def;
 mod registry;
 
-pub use def::{BlockDef, BlockShape, BlockTextures, Drops, ToolKind};
+pub use def::{BlockDef, BlockShape, BlockTextures, Drops, RenderLayer, ToolKind};
 pub use registry::{BlockRegistry, BlockRegistryError, BlockType};
 
 /// Runtime id of a block state. `BlockState::AIR` is always 0.

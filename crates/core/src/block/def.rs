@@ -14,6 +14,18 @@ pub enum BlockShape {
     Cross,
 }
 
+/// Render pass a block is drawn in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub enum RenderLayer {
+    /// Fully opaque pixels.
+    #[default]
+    Solid,
+    /// Pixels are either opaque or fully transparent (leaves, glass, plants).
+    Cutout,
+    /// Partially transparent (water, ice); blended, drawn after everything else.
+    Translucent,
+}
+
 /// Texture assignment for a block's faces. Names refer to files in `assets/textures/block/`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub enum BlockTextures {
@@ -66,6 +78,9 @@ pub struct BlockDef {
     pub shape: BlockShape,
     #[serde(default)]
     pub textures: BlockTextures,
+    /// Defaults to `Solid` for opaque blocks and `Cutout` otherwise.
+    #[serde(default)]
+    pub layer: Option<RenderLayer>,
     /// Blocks light and hides neighbouring faces.
     #[serde(default = "default_true")]
     pub opaque: bool,
@@ -75,6 +90,9 @@ pub struct BlockDef {
     /// Emitted light level, 0–15.
     #[serde(default)]
     pub light: u8,
+    /// Extra light lost when passing through this block, 0–15 (opaque blocks block all light).
+    #[serde(default)]
+    pub light_absorption: u8,
     /// Time-to-break scale. Negative means unbreakable.
     #[serde(default = "default_hardness")]
     pub hardness: f32,
@@ -95,6 +113,10 @@ fn default_hardness() -> f32 {
 }
 
 impl BlockDef {
+    pub fn render_layer(&self) -> RenderLayer {
+        self.layer.unwrap_or(if self.opaque { RenderLayer::Solid } else { RenderLayer::Cutout })
+    }
+
     pub(super) fn builtin_air() -> Self {
         BlockDef {
             id: "air".into(),
@@ -103,9 +125,11 @@ impl BlockDef {
             properties: vec![],
             shape: BlockShape::None,
             textures: BlockTextures::None,
+            layer: None,
             opaque: false,
             solid: false,
             light: 0,
+            light_absorption: 0,
             hardness: 0.0,
             tool: None,
             drops: Drops::Nothing,
@@ -121,9 +145,11 @@ impl BlockDef {
             properties: vec![],
             shape: BlockShape::Cube,
             textures: BlockTextures::All("missing".into()),
+            layer: None,
             opaque: true,
             solid: true,
             light: 0,
+            light_absorption: 0,
             hardness: 1.0,
             tool: None,
             drops: Drops::Nothing,

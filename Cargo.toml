@@ -12,6 +12,8 @@ lambda_core = { path = "crates/core" }
 lambda_save = { path = "crates/save" }
 lambda_worldgen = { path = "crates/worldgen" }
 lambda_server = { path = "crates/server" }
+lambda_protocol = { path = "crates/protocol" }
+lambda_client = { path = "crates/client" }
 
 serde = { version = "1", features = ["derive"] }
 ron = "0.12"

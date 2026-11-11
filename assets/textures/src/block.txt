@@ -1,0 +1,698 @@
+# Block textures, 16×16. Converted to PNGs by `python3 tools/pixelart.py`.
+#
+# Guidelines: keep variation at the 1–2 pixel scale and spread evenly over the tile, so no
+# area is lighter or darker than another (that shows up as a grid when tiled). Structure
+# (bark, boards, stones) should line up across tile edges.
+
+# --- soil and sediment ------------------------------------------------------------------------
+
+palette dirt
+  f 4a3220
+  a 5c3f26
+  b 6f4d2f
+  c 7c5835
+  d 8a643e
+  e a07a52
+
+texture dirt dirt
+  cbcdcfcbcdcbdcbc
+  dcbcdcbcecdcbcda
+  bcdcbcdcbdcbcdcb
+  cdcecbcdcbcdfcbc
+  cbcdcbdcbcdcbcdc
+  bcafcdcbcdcbcecb
+  cdcbcbcdcfcdcbcd
+  dcbcdecbcdcbcdcb
+  cbcdcbcdcbcdbcac
+  bcdcbcdcbecbcdcb
+  cdcfcdcbcdcbcdcd
+  bcbcdcbcdcbcdecb
+  dcdcbcbcdcdcbcbc
+  cecbcdcdcbcfcdcd
+  bcdcbcfcbcdcbcbc
+  cbcdcdcbcdcbdcec
+
+palette grass
+  a 3f6e24
+  b 4d872c
+  c 5b9934
+  d 69a93c
+  e 7aba47
+
+texture grass_top grass
+  cdcdbccdecddcbdc
+  dcbcdcdccdcbdcdd
+  ccdedcbdcdcdecbc
+  bdcdcccdbdcdcdcd
+  cdcbdedcdcccbdec
+  dcdcdcbcdedcdcdc
+  ecbcddcdcbdcdcbd
+  cdcdcbdccdcdedcc
+  dccdcdcedcbcdcdc
+  cbdecdcdcdcdcbdc
+  dcdcbcddcecdcdcd
+  cdcdcdcbdcdcbcde
+  bdecdcdcdcdddcdc
+  cdcdcbdedccbcdcb
+  dcbcdcdcdcdcdecd
+  cdcddcbcdbcecdcd
+
+texture grass_side dirt
+  g 3f6e24
+  h 4d872c
+  i 5b9934
+  j 69a93c
+  k 7aba47
+  ijihijkiihjijhij
+  jihijihjijihjiji
+  hjiaijhgijjhaijh
+  igcbhgcbjgcbcgjc
+  cbcdcbdcgcdcbcdg
+  bcafcdcbcdcbcecb
+  cdcbcbcdcfcdcbcd
+  dcbcdecbcdcbcdcb
+  cbcdcbcdcbcdbcac
+  bcdcbcdcbecbcdcb
+  cdcfcdcbcdcbcdcd
+  bcbcdcbcdcbcdecb
+  dcdcbcbcdcdcbcbc
+  cecbcdcdcbcfcdcd
+  bcdcbcfcbcdcbcbc
+  cbcdcdcbcdcbdcec
+
+texture sand
+  a b49c66
+  b cdb47c
+  c d8c08a
+  d e0ca96
+  e e9d6a6
+  cdcbdcdcecdcdcbd
+  dcdcdcbcdcdcdcdc
+  ecdcadcdcdbcdcec
+  dcbcdcdcecdcdcdc
+  cdcdcecdcdcdcbcd
+  dcdcdcdcbcdadcdc
+  cbdcdcdcdcdcdcde
+  dcdecbcdcdcecdcd
+  cdcdcdcdadcdcbdc
+  dcbcdcecdcdcdcdc
+  cdcdcdcdcdcbdcec
+  edcadcbcdcdcdcdc
+  cdcdcdcdcecdcdbd
+  dcdcbcdcdcdcadcd
+  cdcecdcdcbdcdcdc
+  dcdcdcadcdcdcecd
+
+texture gravel
+  a 3e3a37
+  b 5a5550
+  c 77716b
+  d 8d8780
+  e a7a199
+  f 7b6b5c
+  g 958372
+  adeeaabccbaadeda
+  aceedabcbbafggfa
+  adddcabbbaaffgfa
+  aacccaaaaabaffaa
+  bccaaddeaacddaaa
+  cbbaaddddaccdbae
+  aaaaacdcaabbbaac
+  edaafgaaaaaaaaee
+  edaaffgfaadeeaad
+  dcaafffaacdddaac
+  aaaaaaaaabcccaaa
+  bbaacdeaabbaaaab
+  bcaaccddaaaafgaa
+  aaaabccaaeeaffga
+  daaaaaaaaddaafaa
+  eeaaabcbaaaaaaad
+
+texture clay
+  a 8e95a6
+  b 9aa1b2
+  c a3aabb
+  d adb4c4
+  cccbcccdcccccbcc
+  cdccccccccbcccdc
+  cccccbcccdcccccc
+  bcccccccccccdccb
+  ccdcccbbbccccccc
+  ccccccccccccbccc
+  ccbcccdcccccccdc
+  cccccccccbccccca
+  dcccbccccccdcccc
+  ccccccccdccccbcc
+  cbcccccccccccccc
+  ccccdcccbccccccc
+  ccccccccccccbccc
+  cbbbcccccdcccccd
+  cccccccccccbcccc
+  ccdcccbcccccccbc
+
+texture snow
+  a ccd6e4
+  b dce4ef
+  c e8edf5
+  d f2f5fa
+  e fbfcfe
+  dcdedcdcdcedcdcd
+  cdcdcdbdcdcdcdce
+  dcedcdcdcdcdbdcd
+  cdcdcdcdecdcdcdc
+  dcdcbdcdcdcdcdcd
+  edcdcdcdcdcecdcb
+  cdcdcdedcdcdcdcd
+  dcbdcdcdcbdcdced
+  cdcdcecdcdcdcdcd
+  dcdcdcdcdcdedcdc
+  cdedcdcbcdcdcdcd
+  dcdcdcdcdcdcbcde
+  cdcdcbcdedcdcdcd
+  dcecdcdcdcdcdcdc
+  cdcdcdcdcbcdedcd
+  bdcdedcdcdcdcdcd
+
+# --- rock -------------------------------------------------------------------------------------
+
+texture granite
+  a 2e2a2c
+  b 8a706c
+  c a2837d
+  d b8978d
+  e c47c66
+  f e3d9d3
+  cdbcadcbedcdbcdc
+  bcdcdcbcdcbcfdcb
+  dcecbdcadcdcbcdc
+  cbcdcbcdcbedcdac
+  dcfcdcbdcdcbcdcb
+  bcdcacdcbcdcdcec
+  cdcbdcecdcafcdcb
+  dcbcdcbdcbcdcbdc
+  ecdcbfcdcdcbcdca
+  cbadcdcbecdcbcdc
+  dcdcbcdcdcbdcfbc
+  cbcecdcacdcbcdcd
+  bdcdcbcdcbdecbcb
+  cdfcbdcbcdcbcdac
+  dcbcdcecdcbcdcbd
+  cacdcbcdcfcdcebc
+
+texture limestone
+  a 9f9982
+  b b3ad95
+  c c3bda4
+  d d1cbb3
+  e e0dbc6
+  cdcdccdcdcdccdcd
+  dcccdcdccdcdcccd
+  ccdcdccdcecdcdcc
+  dcdccdcdcccdccdc
+  ccbbcbcbbccbbcbc
+  cdcdcdccdcdcdccd
+  dccdcceacdccdcdc
+  cdcdcdccdcdcdcdc
+  ccdccdcdccdcdcdd
+  dcdcdcdcdcdcecac
+  cdccdcdcdccdcdcd
+  dcbcbbcbcbcbbcbc
+  cdcdcdcdcdcdcdcc
+  dcceacdcdccdcdcd
+  cdcdcdcdcdcdcccd
+  dcdccdcdccdcdcdc
+
+texture sandstone
+  a b89a62
+  b c7a96f
+  c d3b67c
+  d dcc089
+  e e5cb97
+  dcdedcdcdcdedcdc
+  cdcdcdcdcdcdcdcd
+  bbcbbbbcbbbbcbbb
+  cdcdcecdcdcdcdcd
+  dcdcdcdcdedcdcdc
+  edcdcdcdcdcdcdce
+  cdcdcdcdcdcdcdcd
+  bbbbcbbbbbcbbbbb
+  aaaaaaaaaaaaaaaa
+  dcdcdedcdcdcdcdc
+  cdcdcdcdcdcdecdc
+  dcecdcdcdcdcdcdc
+  cdcdcdcdcdcdcdcd
+  bbbcbbbbbcbbbbcb
+  dcdcdcdcdcdcdcdc
+  cdcdcdcdecdcdcdc
+
+texture sandstone_top
+  a b89a62
+  b c7a96f
+  c d3b67c
+  d dcc089
+  e e5cb97
+  cdcdcbcdcdcdcdcd
+  dcdcdcdcdcbcdcec
+  cdcecdcdcdcdcdcd
+  dcdcdcdcbcdcdcdc
+  cbcdcdcdcdcdecdc
+  dcdcdcecdcdcdcdc
+  cdcdcdcdcdcdcbcd
+  dcdcbcdcdcecdcdc
+  cdcdcdcdcdcdcdcd
+  decdcdcdbcdcdcdc
+  cdcdcdcdcdcdcdce
+  dcdcdcbcdcdcbcdc
+  cdcecdcdcdcdcdcd
+  dcdcdcdcdcecdcdc
+  cbcdcdcdcdcdcdcd
+  dcdcdcdcbcdcdcbc
+
+texture basalt
+  a 26262a
+  b 38383e
+  c 45454c
+  d 53535b
+  e 60606a
+  adcbcbadcccbbadc
+  adcccbadcbcbbadc
+  adcbcbadccccbadc
+  adccccadcbcbbadc
+  adcbcbaaaaaaaadc
+  aaaaaaadcccbcadc
+  dcccbbadcbcccadc
+  dcbccbadcccbcadc
+  dcccbbadcbcccadc
+  dcbccbadcccbcaaa
+  dcccbbadcbcbcadc
+  dcbccbadcccbcadc
+  aaaaaaadcbcccadc
+  adcbcbadcccbcadc
+  adcccbadcbcbcadc
+  adcbcbadcccbcadc
+
+texture basalt_top
+  a 26262a
+  b 38383e
+  c 45454c
+  d 53535b
+  e 60606a
+  cccbaddddddabccc
+  ccbaddcdcdcdabcc
+  bbadcdcdcdcdcabb
+  aadcdcdcdcdcdcaa
+  dddcdcdcdcdcdcdd
+  cdcdcdcdcdcdcdcd
+  dcdcdcdcdcdcdcdc
+  aadcdcdcdcdcdcaa
+  bbadcdcdcdcdcabb
+  ccbadcdcdcdcabcc
+  cccbadddddddbccc
+  cccbaaaaaaaaaccc
+  cccbaeeeeeeabccc
+  ccbaeddddddeabcc
+  ccbaddddddddabcc
+  cccbaeddddeabccc
+
+texture slate
+  a 383e4b
+  b 464c5a
+  c 525968
+  d 5e6576
+  e 6b7284
+  cdcdcccdcdcdcccd
+  dcccdcdcccdcdccc
+  bbbbbaabbbbbbbbb
+  cdcdcdcccdcdcdcd
+  ccdcccdcdcccdccc
+  dcdcdcccdcdcdcdc
+  ccceeccccccccccc
+  cdcdcdcdcdcccdcd
+  dcccdcdcccdcdccc
+  bbbbbbbbbbbaabbb
+  cdcdcccdcdcdcdcd
+  dcdcdcdcccdcdccd
+  cccdcccdcdccdccc
+  ccccccccceeccccc
+  cdcdcdcdcdcdcccd
+  dccdcccdcdcdcdcc
+
+texture bedrock
+  a 1a1a1c
+  b 2c2c30
+  c 414146
+  d 595960
+  e 75757c
+  bcadcbaabdcbacdb
+  cdbabcbdcabbcdab
+  aacdcbadebacbaac
+  bdcaabdcbcadcbdc
+  cbabdcbacbbadbac
+  adcbcadbcdcaeacb
+  bcabdbcacbabdcba
+  cdbacbadbadcbcad
+  abdcbacbdcbacbbc
+  dcacbdcabcdaebac
+  bacdabdcabcbdacb
+  cbdbcaebcadcbacd
+  adcabcbdacbcbdab
+  bcbdcacbdbacadcb
+  cabcbdbacdbcbaec
+  dbacdcbabcadcbab
+
+texture polar_ice
+  a 86abd5
+  b 9cbee3
+  c adcbea
+  d bdd7f0
+  e cde2f5
+  cdcdcecdcdcdcdcd
+  dcdcdcdcbcdcdcdc
+  cdcbcdcdcdcdcdec
+  dcdcdcdcdcdcdcdc
+  cdcdcdeadcdcbcdc
+  dcecdcdcdcdcdcdc
+  cdcdcdcdcdcdcdcd
+  dcdcbcdcdcecdcbd
+  cdcdcdcdcdcdcdcd
+  dcdcdcdcdcdcdcdc
+  cecdcdcbcdcdcdcd
+  dcdcdcdcdcdcdaec
+  cdcdbcdcdcdcdcdc
+  dcdcdcdcecdcdcdc
+  cdcdcdcdcdcdbcdc
+  dcbcdcdcdcdcdcdc
+
+texture ice
+  b aed0f2c0
+  c bfdbf5c0
+  d d6e9fac8
+  e eef7fdd8
+  cbcbcbcbcbcbcbce
+  bcbcbcbcbcbcbcdb
+  cbcbcbcbcbcbcecb
+  bcbcbcbcbcbcdcbc
+  cbcbcbcbcbcecbcb
+  bcbcbcbcbcdcbcbc
+  cbcbcbcbcecbcbcb
+  bcbcdcbcdcbcbcbc
+  cbcbcecebcbcbcbc
+  bcbcbcdcbcbcbcbc
+  cbcbcecbcbcbcbcb
+  bcbcdcbcbcbcbcbc
+  cbcecbcbcbcbcbcb
+  bcdcbcbcbcbcbcbc
+  cecbcbcbcbcbcbcb
+  dcbcbcbcbcbcbcbc
+
+texture water
+  a 2a56a2b0
+  b 3060aeb0
+  c 366ab8b0
+  d 4a80c8b8
+  e 6a9ad6c0
+  cbcbcbcbcbcbcbcb
+  bcbcbcbdeebcbcbc
+  cbcbcbcbcbcbcbcb
+  bcbcbcbcbcbcbcbc
+  cbdeecbcbcbcbcbc
+  bcbcbcbcbcbcbcbc
+  cbcbcbcbcbcbdeec
+  bcbcbcbcbcbcbcbc
+  cbcbcbcbcbcbcbcb
+  bcbcbcdeebcbcbcb
+  cbcbcbcbcbcbcbcb
+  ebcbcbcbcbcbcbde
+  cbcbcbcbcbcbcbcb
+  bcbcbcbcbcbdeecb
+  cbcbcbcbcbcbcbcb
+  bcbdeebcbcbcbcbc
+
+# --- trees ------------------------------------------------------------------------------------
+
+texture oak_log
+  a 47341f
+  b 5b4328
+  c 6c5131
+  d 7f603c
+  cadcbcdacbdcdacb
+  cadcbcdacbdcdacb
+  cadcbcdcabdcdacb
+  cdacbcdcabdcdcab
+  cdacbcdcabdcdcab
+  cdacbdcacbdcdcab
+  cdacbdcacbcdcacb
+  cadcbdcacbcdcacb
+  cadcbdcacbcdcacb
+  cadcbcdacbcdacdb
+  cadcbcdacbdcacdb
+  cdacbcdacbdcacdb
+  cdacbcdcabdcdacb
+  cdacbdccabdcdacb
+  cadcbdcacbdcdacb
+  cadcbdcacbdcdacb
+
+texture oak_log_top
+  a 47341f
+  b 6c5131
+  r 8c6c42
+  l b08b59
+  m a07e4e
+  babbabbabbabbabb
+  allllllllllllllb
+  blrrrrrrrrrrrrlb
+  blrmmmmmmmmmmrla
+  blrmlllllllllrlb
+  alrmlrrrrrrlmrlb
+  blrmlrmmmmrlmrlb
+  blrmlrmlrmrlmrla
+  blrmlrmrlmrlmrlb
+  alrmlrmmmmrlmrlb
+  blrmlrrrrrrlmrlb
+  blrmlllllllllrlb
+  blrmmmmmmmmmmrla
+  blrrrrrrrrrrrrlb
+  allllllllllllllb
+  bbabbabbabbabbab
+
+texture oak_planks
+  a 6b5030
+  b 94723e
+  c a7824b
+  d b8925a
+  dccccbbbcccdacdc
+  cbbcccccdccbacbb
+  cccccdccccbbaccc
+  aaaaaaaaaaaaaaaa
+  ccbbbccccacdcccc
+  dccccccbcaccccbb
+  cccdcccccabbcccc
+  aaaaaaaaaaaaaaaa
+  cccccacbbbcccdcc
+  bbcccacccccccccd
+  ccdccaccdccbbbcc
+  aaaaaaaaaaaaaaaa
+  ccacccccdccccbbc
+  ccaccbbbcccccccc
+  dcacccccccdcccbb
+  aaaaaaaaaaaaaaaa
+
+texture oak_leaves
+  a 2c5a1b
+  b 3b7128
+  c 4b8833
+  d 5f9d42
+  cb.dcbc.bcdc.bcd
+  dcbcc.bdcb.dcbc.
+  .bcdbcbc.cdcb.db
+  cbc.dcbdcbc.cbdc
+  bdcbcb.cbdcbcdc.
+  c.bdcdcb.cb.bcdb
+  dcbc.bcdcbcdcb.c
+  cb.dcbc.dcb.dcbc
+  .cdcbcdcbcdcbc.d
+  bcb.dcb.cbcd.cbc
+  dcdcbc.dcbc.bcd.
+  c.cbdcbcb.dcbcbc
+  bdc.cbd.cdcb.dcb
+  cbcdc.bcbcd.cbc.
+  .dcbcbdc.bcbcdcb
+  cbc.dcb.dcbc.bdc
+
+texture pine_log
+  a 3a2418
+  b 4e3020
+  c 5f3b27
+  d 744a32
+  cbadcbcbadcbcbad
+  cbadcbcbadcbcbad
+  cbadcbcbdacbcbad
+  cbdacbcbdacbcbda
+  cbdacbcbdacbcbda
+  cbdacbcbadcbcbda
+  cbadcbcbadcbcbad
+  cbadcbcbadcbcbad
+  cbadcbcbdacbcbad
+  cbadcbcbdacbcbad
+  cbdacbcbdacbcbda
+  cbdacbcbadcbcbda
+  cbdacbcbadcbcbda
+  cbadcbcbadcbcbad
+  cbadcbcbdacbcbad
+  cbadcbcbadcbcbad
+
+texture pine_log_top
+  a 3a2418
+  b 5f3b27
+  r a07d52
+  l c8a674
+  m b4905f
+  babbabbabbabbabb
+  allllllllllllllb
+  blrrrrrrrrrrrrlb
+  blrmmmmmmmmmmrla
+  blrmlllllllllrlb
+  alrmlrrrrrrlmrlb
+  blrmlrmmmmrlmrlb
+  blrmlrmlrmrlmrla
+  blrmlrmrlmrlmrlb
+  alrmlrmmmmrlmrlb
+  blrmlrrrrrrlmrlb
+  blrmlllllllllrlb
+  blrmmmmmmmmmmrla
+  blrrrrrrrrrrrrlb
+  allllllllllllllb
+  bbabbabbabbabbab
+
+texture pine_planks
+  a 85663e
+  b b38f5d
+  c c29e69
+  d d0ad78
+  dccccbbbcccdacdc
+  cbbcccccdccbacbb
+  cccccdccccbbaccc
+  aaaaaaaaaaaaaaaa
+  ccbbbccccacdcccc
+  dccccccbcaccccbb
+  cccdcccccabbcccc
+  aaaaaaaaaaaaaaaa
+  cccccacbbbcccdcc
+  bbcccacccccccccd
+  ccdccaccdccbbbcc
+  aaaaaaaaaaaaaaaa
+  ccacccccdccccbbc
+  ccaccbbbcccccccc
+  dcacccccccdcccbb
+  aaaaaaaaaaaaaaaa
+
+texture pine_needles
+  a 1d4232
+  b 28563f
+  c 33694c
+  d 427c5a
+  c.cb.dc.bc.cd.bc
+  bdc.cbc.dcb.cbd.
+  .cbcdc.bcdcbc.cb
+  cb.cbcdc.bcd.cbc
+  dcb.dc.cbc.cbcd.
+  .bcdc.bcdcbcb.cb
+  cbc.cbd.bc.dcbcd
+  bd.cbcbcd.cbc.bc
+  .cbcd.cbcbcd.cbd
+  cbd.cbc.dc.bcbc.
+  dc.bcdcb.cbcd.cb
+  .cbcb.dcbc.cbcdc
+  bcd.cbcb.dcbc.bc
+  cb.dcbc.cbcbdc.d
+  .dcbc.bdc.cbd.cb
+  cbc.dcb.cbc.cbc.
+
+# --- plants and crafted -----------------------------------------------------------------------
+
+texture tall_grass
+  a 3f6e24
+  b 4d872c
+  c 5b9934
+  d 69a93c
+  e 7aba47
+  ................
+  ................
+  ................
+  .....e..........
+  .....d......e...
+  ..e..d...e..d...
+  ..d..dc..d..d...
+  ..d.cc...d.dc..e
+  ..cd.c..dc.c...d
+  ...c.c.d.c.c..dc
+  ...cbc.c.cbc..c.
+  .e.bc.bc..bc.cb.
+  .dcb.cb..bc..b..
+  ..cb.bb.bbc.bb..
+  ..ab.ab..ab.ab..
+  ..ab.ab..ab.ab..
+
+texture glass
+  f c8dfe4ff
+  h e8f5f8ff
+  ffffffffffffffff
+  f..............f
+  f..h...........f
+  f.h............f
+  fh.............f
+  f..............f
+  f..............f
+  f..............f
+  f..............f
+  f.........h....f
+  f........h.....f
+  f.......h......f
+  f..............f
+  f..............f
+  f..............f
+  ffffffffffffffff
+
+texture torch
+  s 6b4f2c
+  t 87643a
+  w fff6d8
+  y ffe68c
+  o ffb540
+  r f07a28
+  ................
+  ................
+  ................
+  ................
+  .......w........
+  .......yy.......
+  ......oyyo......
+  .......ro.......
+  .......st.......
+  .......st.......
+  .......st.......
+  .......st.......
+  .......st.......
+  .......st.......
+  .......st.......
+  .......st.......
+
+texture missing
+  m ff00ff
+  k 000000
+  mmmmmmmmkkkkkkkk
+  mmmmmmmmkkkkkkkk
+  mmmmmmmmkkkkkkkk
+  mmmmmmmmkkkkkkkk
+  mmmmmmmmkkkkkkkk
+  mmmmmmmmkkkkkkkk
+  mmmmmmmmkkkkkkkk
+  mmmmmmmmkkkkkkkk
+  kkkkkkkkmmmmmmmm
+  kkkkkkkkmmmmmmmm
+  kkkkkkkkmmmmmmmm
+  kkkkkkkkmmmmmmmm
+  kkkkkkkkmmmmmmmm
+  kkkkkkkkmmmmmmmm
+  kkkkkkkkmmmmmmmm
+  kkkkkkkkmmmmmmmm

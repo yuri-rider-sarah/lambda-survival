@@ -1,5 +1,6 @@
 //! The server: owns the world, runs the tick loop, and coordinates chunk streaming and saving.
 
+use crate::clients::Clients;
 use crate::io::{ChunkIo, LoadOutcome};
 use crate::streaming::{Streamer, Ticket, TicketId};
 use crate::world::World;
@@ -7,6 +8,7 @@ use anyhow::{Context, bail};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use lambda_core::time::{TICK_DURATION, TICKS_PER_SECOND};
 use lambda_core::{BlockPos, ChunkPos, Content};
+use lambda_protocol::{ClientEnd, ServerEnd};
 use lambda_save::{WorldMeta, WorldSave};
 use lambda_worldgen::GenParams;
 use rustc_hash::FxHashSet;
@@ -45,12 +47,20 @@ pub enum Command {
 #[derive(Clone)]
 pub struct ServerHandle {
     commands: Sender<Command>,
+    connections: Sender<ServerEnd>,
     stop: Arc<AtomicBool>,
 }
 
 impl ServerHandle {
     pub fn send(&self, command: Command) {
         let _ = self.commands.send(command);
+    }
+
+    /// Opens an in-process connection (single-player).
+    pub fn connect_local(&self) -> ClientEnd {
+        let (client, server) = lambda_protocol::local_pair();
+        let _ = self.connections.send(server);
+        client
     }
 
     /// Requests a graceful shutdown (safe to call from a signal handler thread).
@@ -66,6 +76,7 @@ pub struct Server {
     world: World,
     streamer: Streamer,
     io: ChunkIo,
+    clients: Clients,
     config: ServerConfig,
     /// Chunks that failed to load; not retried until restart.
     failed: FxHashSet<ChunkPos>,
@@ -86,7 +97,9 @@ impl Server {
             streamer.add_ticket(Ticket { center: ChunkPos::new(0, 0), radius: config.spawn_radius });
         }
         let (tx, commands) = unbounded();
+        let (connections, incoming) = unbounded();
         Ok(Self {
+            clients: Clients::new(meta.shape, incoming),
             world: World::new(meta.shape),
             content,
             meta,
@@ -96,7 +109,7 @@ impl Server {
             config,
             failed: FxHashSet::default(),
             commands,
-            handle: ServerHandle { commands: tx, stop: Arc::new(AtomicBool::new(false)) },
+            handle: ServerHandle { commands: tx, connections, stop: Arc::new(AtomicBool::new(false)) },
             last_autosave: Instant::now(),
             fatal: None,
         })
@@ -144,8 +157,11 @@ impl Server {
     /// Advances the server by one tick.
     pub fn tick(&mut self) {
         self.process_commands();
+        self.clients.receive(&mut self.streamer, self.meta.game_time);
         self.stream_chunks();
         self.meta.game_time += 1;
+        let changes = self.world.take_changes();
+        self.clients.sync(&self.world, &changes, self.meta.game_time);
         if self.last_autosave.elapsed() >= self.config.autosave_interval {
             self.autosave();
         }
@@ -264,8 +280,9 @@ impl Server {
     fn execute(&mut self, command: Command) -> anyhow::Result<()> {
         match command {
             Command::Status => log::info!(
-                "time {} | chunks: {} loaded, {} dirty, {} loading, {} saving, {} failed",
+                "time {} | {} clients | chunks: {} loaded, {} dirty, {} loading, {} saving, {} failed",
                 self.meta.game_time,
+                self.clients.count(),
                 self.world.loaded_count(),
                 self.world.dirty_count(),
                 self.io.requested_count(),

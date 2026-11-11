@@ -1,5 +1,7 @@
-// Block definitions. See `BlockDef` in crates/core/src/block.rs for all fields and defaults.
-// Defaults: shape: Cube, opaque: true, solid: true, light: 0, hardness: 1.0, drops: Itself, item: true.
+#![enable(implicit_some)]
+// Block definitions. See `BlockDef` in crates/core/src/block/def.rs for all fields and defaults.
+// Defaults: shape: Cube, opaque: true, solid: true, light: 0, hardness: 1.0, drops: Itself, item: true,
+// layer: Solid if opaque, else Cutout.
 // Ids are persisted in saves: never change one without adding the old id to `aliases`.
 [
     // --- world boundaries ---------------------------------------------------------------------
@@ -7,31 +9,31 @@
     (id: "polar_ice", name: "Polar Ice", textures: All("polar_ice"), hardness: -1.0, drops: Nothing, item: false),
 
     // --- rock ---------------------------------------------------------------------------------
-    (id: "granite", name: "Granite", textures: All("granite"), hardness: 2.0, tool: Some(Pickaxe)),
-    (id: "limestone", name: "Limestone", textures: All("limestone"), hardness: 1.2, tool: Some(Pickaxe)),
-    (id: "sandstone", name: "Sandstone", textures: TopBottomSide(top: "sandstone_top", bottom: "sandstone_top", side: "sandstone"), hardness: 1.0, tool: Some(Pickaxe)),
-    (id: "basalt", name: "Basalt", textures: Column(end: "basalt_top", side: "basalt"), hardness: 2.2, tool: Some(Pickaxe)),
-    (id: "slate", name: "Slate", textures: All("slate"), hardness: 1.5, tool: Some(Pickaxe)),
+    (id: "granite", name: "Granite", textures: All("granite"), hardness: 2.0, tool: Pickaxe),
+    (id: "limestone", name: "Limestone", textures: All("limestone"), hardness: 1.2, tool: Pickaxe),
+    (id: "sandstone", name: "Sandstone", textures: TopBottomSide(top: "sandstone_top", bottom: "sandstone_top", side: "sandstone"), hardness: 1.0, tool: Pickaxe),
+    (id: "basalt", name: "Basalt", textures: Column(end: "basalt_top", side: "basalt"), hardness: 2.2, tool: Pickaxe),
+    (id: "slate", name: "Slate", textures: All("slate"), hardness: 1.5, tool: Pickaxe),
 
     // --- soil and sediment --------------------------------------------------------------------
-    (id: "dirt", name: "Dirt", textures: All("dirt"), hardness: 0.5, tool: Some(Shovel)),
-    (id: "grass", name: "Grass", textures: TopBottomSide(top: "grass_top", bottom: "dirt", side: "grass_side"), hardness: 0.6, tool: Some(Shovel), drops: Item(item: "dirt", count: 1)),
-    (id: "sand", name: "Sand", textures: All("sand"), hardness: 0.5, tool: Some(Shovel)),
-    (id: "gravel", name: "Gravel", textures: All("gravel"), hardness: 0.6, tool: Some(Shovel)),
-    (id: "clay", name: "Clay", textures: All("clay"), hardness: 0.6, tool: Some(Shovel)),
-    (id: "snow", name: "Snow", textures: All("snow"), hardness: 0.2, tool: Some(Shovel)),
-    (id: "ice", name: "Ice", textures: All("ice"), opaque: false, hardness: 0.5, tool: Some(Pickaxe), drops: Nothing),
+    (id: "dirt", name: "Dirt", textures: All("dirt"), hardness: 0.5, tool: Shovel),
+    (id: "grass", name: "Grass", textures: TopBottomSide(top: "grass_top", bottom: "dirt", side: "grass_side"), hardness: 0.6, tool: Shovel, drops: Item(item: "dirt", count: 1)),
+    (id: "sand", name: "Sand", textures: All("sand"), hardness: 0.5, tool: Shovel),
+    (id: "gravel", name: "Gravel", textures: All("gravel"), hardness: 0.6, tool: Shovel),
+    (id: "clay", name: "Clay", textures: All("clay"), hardness: 0.6, tool: Shovel),
+    (id: "snow", name: "Snow", textures: All("snow"), hardness: 0.2, tool: Shovel),
+    (id: "ice", name: "Ice", textures: All("ice"), opaque: false, light_absorption: 1, layer: Translucent, hardness: 0.5, tool: Pickaxe, drops: Nothing),
 
     // --- fluids (placeholder: static until fluid simulation exists) ----------------------------
-    (id: "water", name: "Water", textures: All("water"), opaque: false, solid: false, hardness: -1.0, drops: Nothing, item: false),
+    (id: "water", name: "Water", textures: All("water"), opaque: false, light_absorption: 2, layer: Translucent, solid: false, hardness: -1.0, drops: Nothing, item: false),
 
     // --- trees --------------------------------------------------------------------------------
-    (id: "oak_log", name: "Oak Log", properties: [("axis", ["z", "x", "y"])], textures: Column(end: "oak_log_top", side: "oak_log"), hardness: 2.0, tool: Some(Axe)),
-    (id: "oak_leaves", name: "Oak Leaves", textures: All("oak_leaves"), opaque: false, hardness: 0.2, drops: Nothing),
-    (id: "oak_planks", name: "Oak Planks", textures: All("oak_planks"), hardness: 2.0, tool: Some(Axe)),
-    (id: "pine_log", name: "Pine Log", properties: [("axis", ["z", "x", "y"])], textures: Column(end: "pine_log_top", side: "pine_log"), hardness: 2.0, tool: Some(Axe)),
-    (id: "pine_needles", name: "Pine Needles", textures: All("pine_needles"), opaque: false, hardness: 0.2, drops: Nothing),
-    (id: "pine_planks", name: "Pine Planks", textures: All("pine_planks"), hardness: 2.0, tool: Some(Axe)),
+    (id: "oak_log", name: "Oak Log", properties: [("axis", ["z", "x", "y"])], textures: Column(end: "oak_log_top", side: "oak_log"), hardness: 2.0, tool: Axe),
+    (id: "oak_leaves", name: "Oak Leaves", textures: All("oak_leaves"), opaque: false, light_absorption: 1, hardness: 0.2, drops: Nothing),
+    (id: "oak_planks", name: "Oak Planks", textures: All("oak_planks"), hardness: 2.0, tool: Axe),
+    (id: "pine_log", name: "Pine Log", properties: [("axis", ["z", "x", "y"])], textures: Column(end: "pine_log_top", side: "pine_log"), hardness: 2.0, tool: Axe),
+    (id: "pine_needles", name: "Pine Needles", textures: All("pine_needles"), opaque: false, light_absorption: 1, hardness: 0.2, drops: Nothing),
+    (id: "pine_planks", name: "Pine Planks", textures: All("pine_planks"), hardness: 2.0, tool: Axe),
 
     // --- plants -------------------------------------------------------------------------------
     (id: "tall_grass", name: "Tall Grass", shape: Cross, textures: All("tall_grass"), opaque: false, solid: false, hardness: 0.0, drops: Nothing),

@@ -25,11 +25,13 @@ struct LoadedChunk {
 pub struct World {
     shape: WorldShape,
     chunks: FxHashMap<ChunkPos, LoadedChunk>,
+    /// Block changes since the last [`take_changes`](Self::take_changes), in order.
+    changes: Vec<(BlockPos, BlockState)>,
 }
 
 impl World {
     pub fn new(shape: WorldShape) -> Self {
-        Self { shape, chunks: FxHashMap::default() }
+        Self { shape, chunks: FxHashMap::default(), changes: Vec::new() }
     }
 
     pub fn shape(&self) -> WorldShape {
@@ -51,6 +53,7 @@ impl World {
         let pos = self.check(pos)?;
         let chunk = self.chunks.get_mut(&pos.chunk()).ok_or(BlockAccessError::NotLoaded)?;
         chunk.dirty = true;
+        self.changes.push((pos, state));
         Ok(Arc::make_mut(&mut chunk.column).set(pos.local(), state))
     }
 
@@ -64,6 +67,16 @@ impl World {
     /// A loaded column. `pos` must be canonical.
     pub fn chunk(&self, pos: ChunkPos) -> Option<&ChunkColumn> {
         self.chunks.get(&pos).map(|c| &*c.column)
+    }
+
+    /// A shared snapshot of a loaded column (copy-on-write; cheap).
+    pub(crate) fn snapshot(&self, pos: ChunkPos) -> Option<Arc<ChunkColumn>> {
+        self.chunks.get(&pos).map(|c| c.column.clone())
+    }
+
+    /// Block changes (canonical positions) since the last call, in order.
+    pub(crate) fn take_changes(&mut self) -> Vec<(BlockPos, BlockState)> {
+        std::mem::take(&mut self.changes)
     }
 
     pub fn is_loaded(&self, pos: ChunkPos) -> bool {

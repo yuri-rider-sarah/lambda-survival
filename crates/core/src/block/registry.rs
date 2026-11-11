@@ -1,6 +1,6 @@
 //! The block registry: assigns runtime ids to block types and states.
 
-use super::{BlockDef, BlockShape, BlockState, BlockTypeId};
+use super::{BlockDef, BlockShape, BlockState, BlockTypeId, RenderLayer};
 use crate::names::{NameError, NameTable};
 use std::fmt::Write as _;
 
@@ -14,8 +14,10 @@ pub enum BlockRegistryError {
     EmptyProperty { block: String, property: String },
     #[error("block `{block}`: duplicate property `{property}`")]
     DuplicateProperty { block: String, property: String },
-    #[error("block `{0}`: light must be 0–15")]
+    #[error("block `{0}`: light and light_absorption must be 0–15")]
     BadLight(String),
+    #[error("block `{0}` is opaque, so its render layer must be Solid")]
+    OpaqueNotSolid(String),
     #[error("too many block states (limit {})", u16::MAX)]
     TooManyStates,
 }
@@ -60,6 +62,7 @@ impl BlockType {
 struct StateInfo {
     block: BlockTypeId,
     flags: u8,
+    /// Low nibble: emission. High nibble: absorption (15 for opaque blocks).
     light: u8,
 }
 
@@ -67,6 +70,8 @@ impl StateInfo {
     const OPAQUE: u8 = 1;
     const SOLID: u8 = 2;
     const VISIBLE: u8 = 4;
+    /// Bits 3–4: render layer.
+    const LAYER_SHIFT: u8 = 3;
 
     #[inline]
     fn has(self, flag: u8) -> bool {
@@ -99,7 +104,7 @@ impl BlockRegistry {
     }
 
     fn add(&mut self, def: BlockDef) -> Result<(), BlockRegistryError> {
-        if def.light > 15 {
+        if def.light > 15 || def.light_absorption > 15 {
             return Err(BlockRegistryError::BadLight(def.id));
         }
 
@@ -136,7 +141,13 @@ impl BlockRegistry {
         if def.shape != BlockShape::None {
             flags |= StateInfo::VISIBLE;
         }
-        let info = StateInfo { block: type_id, flags, light: def.light };
+        let layer = def.render_layer();
+        if def.opaque && layer != RenderLayer::Solid {
+            return Err(BlockRegistryError::OpaqueNotSolid(def.id));
+        }
+        flags |= (layer as u8) << StateInfo::LAYER_SHIFT;
+        let absorption = if def.opaque { 15 } else { def.light_absorption };
+        let info = StateInfo { block: type_id, flags, light: def.light | absorption << 4 };
         self.states.extend(std::iter::repeat_n(info, count as usize));
         self.types.push(BlockType { def, first_state: first_state as u16, state_count: count as u16, strides });
         Ok(())
@@ -199,8 +210,24 @@ impl BlockRegistry {
     }
 
     #[inline]
+    pub fn render_layer(&self, state: BlockState) -> RenderLayer {
+        match (self.states[state.index()].flags >> StateInfo::LAYER_SHIFT) & 3 {
+            0 => RenderLayer::Solid,
+            1 => RenderLayer::Cutout,
+            _ => RenderLayer::Translucent,
+        }
+    }
+
+    #[inline]
     pub fn light_emission(&self, state: BlockState) -> u8 {
-        self.states[state.index()].light
+        self.states[state.index()].light & 15
+    }
+
+    /// Light levels lost (beyond the normal 1 per block) when light enters this block.
+    /// 15 for opaque blocks.
+    #[inline]
+    pub fn light_absorption(&self, state: BlockState) -> u8 {
+        self.states[state.index()].light >> 4
     }
 
     // --- properties ---------------------------------------------------------------------------

@@ -1,0 +1,113 @@
+//! The game client. Runs single-player with an integrated server.
+//!
+//! `lambda_client [--world <dir>] [--seed <u64>] [--view-radius <chunks>]`
+//!
+//! Off-screen capture for development: `--screenshot <file.png>` renders one frame once the
+//! view has loaded, then exits. Combine with `--pos x,y,z`, `--look yaw,pitch` (degrees),
+//! `--time-of-day <0–1>` (0.5 = noon) and `--size <w>x<h>`.
+
+mod app;
+mod camera;
+mod game;
+mod headless;
+mod render;
+mod session;
+mod sky;
+mod world;
+
+use anyhow::{Context, bail};
+use game::Game;
+use glam::DVec3;
+use lambda_core::Content;
+use lambda_core::coords::CHUNK_SIZE;
+use session::Session;
+use std::path::PathBuf;
+
+const USAGE: &str = "usage: lambda_client [--world <dir>] [--seed <u64>] [--view-radius <chunks>] \
+[--screenshot <png> [--pos x,y,z] [--look yaw,pitch] [--time-of-day t] [--size WxH]]";
+
+struct Args {
+    world: PathBuf,
+    seed: Option<u64>,
+    view_radius: i32,
+    screenshot: Option<PathBuf>,
+    pos: Option<DVec3>,
+    look: Option<(f32, f32)>,
+    time_of_day: Option<f64>,
+    size: (u32, u32),
+}
+
+fn parse_args() -> anyhow::Result<Args> {
+    let mut a = Args {
+        world: PathBuf::from("worlds/world"),
+        seed: None,
+        view_radius: 12,
+        screenshot: None,
+        pos: None,
+        look: None,
+        time_of_day: None,
+        size: (1280, 720),
+    };
+    let floats = |s: String, n: usize| -> anyhow::Result<Vec<f64>> {
+        let v: Vec<f64> = s.split(',').map(str::parse).collect::<Result<_, _>>()?;
+        if v.len() != n {
+            bail!("expected {n} comma-separated numbers, got `{s}`");
+        }
+        Ok(v)
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        let mut value = || it.next().with_context(|| format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--world" => a.world = value()?.into(),
+            "--seed" => a.seed = Some(value()?.parse()?),
+            "--view-radius" => a.view_radius = value()?.parse()?,
+            "--screenshot" => a.screenshot = Some(value()?.into()),
+            "--pos" => {
+                let v = floats(value()?, 3)?;
+                a.pos = Some(DVec3::new(v[0], v[1], v[2]));
+            }
+            "--look" => {
+                let v = floats(value()?, 2)?;
+                a.look = Some((v[0] as f32, v[1] as f32));
+            }
+            "--time-of-day" => a.time_of_day = Some(value()?.parse()?),
+            "--size" => {
+                let v = value()?;
+                let (w, h) = v.split_once('x').context("--size WxH")?;
+                a.size = (w.parse()?, h.parse()?);
+            }
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                std::process::exit(0);
+            }
+            other => bail!("unknown argument `{other}`\n{USAGE}"),
+        }
+    }
+    Ok(a)
+}
+
+fn main() -> anyhow::Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,wgpu_core=warn,wgpu_hal=warn"))
+        .init();
+    let args = parse_args()?;
+    let content = Content::load_default().context("loading content")?;
+    let (session, welcome) = Session::singleplayer(&content, &args.world, args.seed, "Player", args.view_radius)?;
+    let mut game = Game::new(session, welcome, &content);
+    if let Some(p) = args.pos {
+        game.camera.pos = p;
+    }
+    if let Some((yaw, pitch)) = args.look {
+        game.camera.yaw = yaw.to_radians();
+        game.camera.pitch = pitch.to_radians();
+    }
+    game.time_of_day_override = args.time_of_day;
+    // The outermost ring of columns is never meshed (it lacks neighbours), so fog ends before it.
+    let view_distance = ((args.view_radius - 1) * CHUNK_SIZE) as f32;
+
+    let game = match &args.screenshot {
+        Some(path) => headless::screenshot(game, args.view_radius, args.size, view_distance, path)?,
+        None => app::run(game, view_distance)?,
+    };
+    game.close()
+}

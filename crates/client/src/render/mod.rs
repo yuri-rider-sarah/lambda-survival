@@ -1,0 +1,288 @@
+//! Rendering: sky and terrain into any colour target (a window surface or an off-screen
+//! texture).
+//!
+//! - [`textures`]: block textures, decoded into a texture array.
+//! - [`models`]: per-state face textures and render layers.
+//! - [`mesh`]: CPU meshing of sections; [`meshing`] runs it on worker threads.
+//! - [`terrain`]: section meshes on the GPU, scheduling and drawing.
+//! - `sky_pass`: the sky background.
+//! - [`screenshot`]: off-screen rendering to PNG.
+
+pub mod mesh;
+pub mod meshing;
+pub mod models;
+pub mod screenshot;
+mod sky_pass;
+pub mod terrain;
+pub mod textures;
+
+use crate::camera::Camera;
+use crate::sky::Sky;
+use crate::world::ClientWorld;
+use lambda_core::BlockRegistry;
+use models::BlockModels;
+use sky_pass::SkyPass;
+use std::sync::Arc;
+use terrain::Terrain;
+use textures::{MIP_LEVELS, TEXTURE_SIZE, TextureSet};
+
+pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// Per-frame shader globals; layout matches `Globals` in `shaders/common.wgsl`.
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct Globals {
+    view_proj: [[f32; 4]; 4],
+    inv_view_proj: [[f32; 4]; 4],
+    sun: [f32; 4],
+    pole: [f32; 4],
+    zenith: [f32; 4],
+    horizon: [f32; 4],
+    fog: [f32; 4],
+}
+
+pub struct Renderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    size: (u32, u32),
+    depth: wgpu::TextureView,
+    globals: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    sky: SkyPass,
+    terrain: Terrain,
+    /// Distance at which terrain is fully hidden by fog.
+    view_distance: f32,
+}
+
+impl Renderer {
+    pub fn new(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+        size: (u32, u32),
+        blocks: &BlockRegistry,
+        view_distance: f32,
+    ) -> Self {
+        let textures = TextureSet::load();
+        let models = Arc::new(BlockModels::new(blocks, &textures));
+        let texture_view = upload_textures(&device, &queue, &textures);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("blocks"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let globals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("globals"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("globals"),
+            layout: &bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&texture_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+            ],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("main"),
+            bind_group_layouts: &[Some(&bind_layout)],
+            immediate_size: 0,
+        });
+
+        let common = include_str!("shaders/common.wgsl");
+        let shader = |name: &str, src: &str| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(name),
+                source: wgpu::ShaderSource::Wgsl(format!("{common}\n{src}").into()),
+            })
+        };
+        let terrain_shader = shader("terrain", include_str!("shaders/terrain.wgsl"));
+        let sky_shader = shader("sky", include_str!("shaders/sky.wgsl"));
+        let sky = SkyPass::new(&device, &layout, &sky_shader, format);
+        let terrain = Terrain::new(&device, &layout, &terrain_shader, format, models);
+        let depth = depth_view(&device, size);
+        Self { device, queue, size, depth, globals, bind_group, sky, terrain, view_distance }
+    }
+
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    pub fn resize(&mut self, size: (u32, u32)) {
+        if size != self.size && size.0 > 0 && size.1 > 0 {
+            self.size = size;
+            self.depth = depth_view(&self.device, size);
+        }
+    }
+
+    /// Whether all known changes have been meshed and uploaded.
+    pub fn is_idle(&self) -> bool {
+        self.terrain.is_idle()
+    }
+
+    pub fn section_count(&self) -> usize {
+        self.terrain.section_count()
+    }
+
+    /// (pending, in flight) meshing jobs.
+    pub fn mesh_queue(&self) -> (usize, usize) {
+        self.terrain.queue_stats()
+    }
+
+    /// Processes world changes: schedules meshing and uploads finished meshes.
+    pub fn update(&mut self, world: &mut ClientWorld, camera: &Camera) {
+        self.terrain.update(&self.device, world, camera);
+    }
+
+    /// Renders a frame into `target`.
+    pub fn render(&mut self, target: &wgpu::TextureView, world: &ClientWorld, camera: &Camera, sky: &Sky) {
+        let aspect = self.size.0 as f32 / self.size.1 as f32;
+        let view_proj = camera.view_proj(aspect);
+        let globals = Globals {
+            view_proj: view_proj.to_cols_array_2d(),
+            inv_view_proj: view_proj.inverse().to_cols_array_2d(),
+            sun: sky.sun_dir.extend(sky.daylight).to_array(),
+            pole: sky.pole.extend(0.0).to_array(),
+            zenith: sky.zenith.extend(1.0).to_array(),
+            horizon: sky.horizon.extend(1.0).to_array(),
+            fog: [self.view_distance * 0.6, self.view_distance, 0.0, 0.0],
+        };
+        self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        self.terrain.prepare(&self.device, &self.queue, world, camera, view_proj);
+
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("main"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            self.sky.draw(&mut pass);
+            self.terrain.draw(&mut pass);
+        }
+        self.queue.submit([encoder.finish()]);
+    }
+}
+
+fn depth_view(device: &wgpu::Device, (w, h): (u32, u32)) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("depth"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+fn upload_textures(device: &wgpu::Device, queue: &wgpu::Queue, set: &TextureSet) -> wgpu::TextureView {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("block textures"),
+        size: wgpu::Extent3d { width: TEXTURE_SIZE, height: TEXTURE_SIZE, depth_or_array_layers: set.len() },
+        mip_level_count: MIP_LEVELS,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (layer, mips) in set.mips.iter().enumerate() {
+        for (level, pixels) in mips.iter().enumerate() {
+            let size = TEXTURE_SIZE >> level;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                pixels,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size * 4), rows_per_image: Some(size) },
+                wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+            );
+        }
+    }
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    })
+}
+
+/// Creates a GPU device, compatible with `surface` if given.
+pub fn create_device(
+    instance: &wgpu::Instance,
+    surface: Option<&wgpu::Surface<'_>>,
+) -> anyhow::Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: surface,
+        ..Default::default()
+    }))?;
+    log::info!("GPU: {} ({:?})", adapter.get_info().name, adapter.get_info().backend);
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("device"),
+        required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+        ..Default::default()
+    }))?;
+    Ok((adapter, device, queue))
+}

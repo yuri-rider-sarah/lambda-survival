@@ -8,6 +8,7 @@ license.workspace = true
 lambda_core.workspace = true
 lambda_save.workspace = true
 lambda_worldgen.workspace = true
+lambda_protocol.workspace = true
 log.workspace = true
 env_logger.workspace = true
 anyhow.workspace = true

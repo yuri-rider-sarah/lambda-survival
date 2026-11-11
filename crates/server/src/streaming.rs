@@ -104,24 +104,18 @@ impl Streamer {
 
     fn recompute(&mut self) {
         self.changed = true;
-        let mut dist: FxHashMap<ChunkPos, i64> = FxHashMap::default();
+        let mut dist: FxHashMap<ChunkPos, i32> = FxHashMap::default();
         self.keep.clear();
         for t in self.tickets.values() {
-            let r = t.radius + UNLOAD_MARGIN;
-            for dy in -r..=r {
-                for dx in -r..=r {
-                    let p = self.shape.canonical_chunk(ChunkPos::new(t.center.x + dx, t.center.y + dy));
-                    if !self.shape.contains_chunk(p) {
-                        continue;
-                    }
-                    let d2 = (dx * dx + dy * dy) as i64;
-                    if d2 > (r * r) as i64 {
-                        continue;
-                    }
-                    self.keep.insert(p);
-                    if d2 <= (t.radius * t.radius) as i64 {
-                        dist.entry(p).and_modify(|d| *d = (*d).min(d2)).or_insert(d2);
-                    }
+            for (dx, dy) in disc_offsets(t.radius + UNLOAD_MARGIN) {
+                let p = self.shape.canonical_chunk(ChunkPos::new(t.center.x + dx, t.center.y + dy));
+                if !self.shape.contains_chunk(p) {
+                    continue;
+                }
+                self.keep.insert(p);
+                let d2 = dx * dx + dy * dy;
+                if d2 <= t.radius * t.radius {
+                    dist.entry(p).and_modify(|d| *d = (*d).min(d2)).or_insert(d2);
                 }
             }
         }
@@ -129,6 +123,23 @@ impl Streamer {
         wanted.sort_unstable_by_key(|&(p, d)| (d, p));
         self.wanted = wanted.into_iter().map(|(p, _)| p).collect();
     }
+}
+
+/// Chunk offsets within a disc of `radius`, nearest first.
+pub(crate) fn disc_offsets(radius: i32) -> Vec<(i32, i32)> {
+    let mut v: Vec<_> = (-radius..=radius)
+        .flat_map(|dy| (-radius..=radius).map(move |dx| (dx, dy)))
+        .filter(|&(dx, dy)| dx * dx + dy * dy <= radius * radius)
+        .collect();
+    v.sort_by_key(|&(dx, dy)| (dx * dx + dy * dy, dy, dx));
+    v
+}
+
+/// Whether `p` lies within `radius` chunks of `center`, around the cylinder.
+pub(crate) fn in_disc(shape: WorldShape, center: ChunkPos, p: ChunkPos, radius: i32) -> bool {
+    let dx = shape.delta_chunk_x(center.x, p.x);
+    let dy = p.y - center.y;
+    dx * dx + dy * dy <= radius * radius
 }
 
 #[cfg(test)]

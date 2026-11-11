@@ -57,11 +57,10 @@ Pillars:
 A Cargo workspace. Crates depend only on the public APIs of crates below them.
 
 ```
-lambda_client ──┐
-                ├──> lambda_server (lib) ──> lambda_worldgen ──┐
-lambda_server ──┘          │                                    ├──> lambda_core
-   (bin)                   └──> lambda_save ────────────────────┘
-                           (lambda_protocol: later, shared by client/server)
+lambda_client ──┬──────────────────────────> lambda_protocol ──┐
+                └──> lambda_server (lib) ──┬─> lambda_protocol  │
+lambda_server (bin) ──┘                    ├─> lambda_worldgen ─┼──> lambda_core
+                                           └─> lambda_save ─────┘
 ```
 
 | Crate             | Responsibility |
@@ -70,8 +69,8 @@ lambda_server ──┘          │                                    ├─�
 | `lambda_save`     | World metadata, chunk serialisation (codec + migrations), the chunk store backend. |
 | `lambda_worldgen` | The `WorldGenerator` trait, generation passes, and the noise and climate/geology models. |
 | `lambda_server`   | The authoritative simulation: loaded world, chunk loading/generation/saving, players, ticking. A library plus a dedicated-server binary. |
-| `lambda_protocol` | (Milestone 5) The network message definitions. |
-| `lambda_client`   | (Milestone 3+) Rendering (wgpu + winit), input, UI. Single-player runs an internal server. |
+| `lambda_protocol` | Client/server messages and transports (in-process now; network in milestone 5). |
+| `lambda_client`   | Client world copy with lighting, rendering (wgpu + winit), input. Single-player runs an integrated server on a background thread. |
 
 The server is always authoritative. Single-player is just a local server, so multiplayer is
 never retrofitted.
@@ -90,8 +89,12 @@ Target platforms: Linux and Windows.
 - Block properties (e.g. `axis=x|y|z`) multiply out into states, mixed-radix, with each block
   owning a contiguous state range. The on-disk name of a state is `id[prop=value,...]`.
 - `aliases` on a block definition let it be renamed without breaking saves.
-- Hot per-state flags (opaque, solid, light emission …) are stored in flat arrays indexed by
-  state, for meshing and lighting performance.
+- Hot per-state data (opaque, solid, render layer, light emission and absorption) is packed
+  into 4 bytes per state in a flat array, for meshing and lighting performance.
+- **Render layers:** `Solid` (opaque), `Cutout` (fully transparent pixels: leaves, glass,
+  plants) and `Translucent` (blended: water, ice). Non-opaque blocks default to `Cutout`.
+- `light_absorption` (0–15) dims light passing through a non-opaque block (water 2, leaves 1).
+- Content files enable RON's `implicit_some`, so optional fields are written without `Some(…)`.
 - Every block gets an item automatically unless `item: false`. Extra items go in
   `assets/content/items.ron`.
 
@@ -180,10 +183,60 @@ Rules:
   - **I/O errors** leave the chunk unavailable (it is never overwritten).
   - A **newer data version** stops the server.
 - `WorldMeta` (seed, shape, game time) is owned by the server and written on every save.
-- Chunk loading is independent of simulation. Future network simulation (§9) must not keep
+- Chunk loading is independent of simulation. Future network simulation (§10) must not keep
   chunks loaded.
 
-## 9. Long-distance networks (future)
+### Clients
+
+- Clients connect through `ServerHandle::connect_local` (in-process) and the `lambda_protocol`
+  messages. A client says `Hello` (with name and view radius) and receives `Welcome`
+  (world shape, time, spawn).
+- Each player holds a streaming ticket at their position. Loaded chunks within the view radius
+  are sent nearest first, at most 16 per tick per client. Chunks beyond radius + 2 are unloaded
+  on the client.
+- Block changes are logged by `World` and broadcast each tick to clients that have the chunk.
+  Time is re-synchronised every second.
+- Messages carry runtime block ids, so both sides need identical content (to be verified by
+  the network handshake).
+
+## 9. Client
+
+- **World copy** (`world`): received columns plus light. The client computes lighting itself.
+  - Sky light (high nibble) and block light (low nibble), each 0–15, stored per section
+    (uniform or dense).
+  - Light spreads by breadth-first search, losing 1 per block plus the entered block's
+    absorption. Full sky light travels straight down without loss.
+  - Block changes update light incrementally (removal, then refill).
+  - Light crosses column borders. A newly loaded column pulls light in from its neighbours.
+- **Meshing:**
+  - A section is meshed only when its column and all 8 neighbouring columns are loaded.
+    Each column is marked exactly once, when it becomes meshable.
+  - The main thread copies a padded 34³ snapshot (block and light). Worker threads build
+    quads with per-vertex smooth lighting and ambient occlusion.
+  - Vertices are packed into 8 bytes.
+- **Rendering** (wgpu):
+  - Block textures live in a 16×16 texture array with mipmaps (no atlas bleeding).
+  - Terrain is drawn per section with a camera-relative origin, so the X wrap is invisible.
+  - Depth is reversed with an infinite far plane.
+  - Each frame draws the sky first, then the solid, cutout and translucent passes
+    (translucent back to front).
+  - Fog uses horizontal distance and ends one chunk inside the view radius.
+- **Sky:**
+  - Local time of day depends on longitude.
+  - The sun's path depends on latitude: overhead at equatorial noon, low near the poles.
+  - Daylight scales sky light in the shader, so day and night need no relighting.
+  - The sun is a square, its edges kept parallel to its path (via the celestial pole axis).
+  - A day is 20 minutes. There are no seasons yet.
+- **Development aids:**
+  - `--screenshot <png>` renders off-screen once the view has loaded. Pose and time are set
+    with `--pos`, `--look`, `--time-of-day` and `--size`.
+  - Textures are hand-written pixel art (palette + 16 rows of characters) in
+    `assets/textures/src/*.txt`, converted to PNGs by `tools/pixelart.py`. Edit the text
+    source, or replace a PNG directly and remove its source entry.
+- Known cost: lighting a new column takes about 3 ms on the main thread (time-budgeted per
+  frame). Move it to workers if loading becomes a bottleneck.
+
+## 10. Long-distance networks (future)
 
 Signal and mechanical-power networks are **compiled into graphs** when the blocks forming them
 are placed or changed. The server simulates the graph directly, without loading the chunks it
@@ -200,12 +253,12 @@ block-update code must not assume that simulation requires loaded chunks.
 - Long wires (telegraph) can have length-dependent delay, so signals are fast but not
   necessarily instantaneous across the planet.
 
-## 10. Milestones for v0.1
+## 11. Milestones for v0.1
 
 1. ~~Workspace, registries, chunk storage, save format.~~ Done.
 2. ~~Server world container: chunk loading/generation/saving around players, ticking skeleton.~~ Done.
-3. Client renderer: window, chunk meshing, texture atlas, lighting (sky and block), fog, day/night. ← *next*
-4. Player: movement and physics, breaking and placing blocks, inventory, basic crafting.
+3. ~~Client renderer: window, chunk meshing, textures, lighting (sky and block), fog, day/night.~~ Done.
+4. Player: movement and physics, breaking and placing blocks, inventory, basic crafting. ← *next*
 5. Networking: dedicated server plus multiple clients, persistence of players.
 6. World generation: regions/climate/geology, terrain, caves, ores, vegetation, plus a debug
    map viewer.
