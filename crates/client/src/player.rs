@@ -1,11 +1,12 @@
 //! The local player's movement: walking with physics, or free flight (a debug mode).
 //!
 //! Physics runs at the fixed game tick rate; the camera is interpolated between ticks so
-//! movement looks smooth at any frame rate.
+//! movement looks smooth at any frame rate. When the player changes pose (standing up from
+//! swimming, say), the eyes glide to their new height instead of jumping.
 
 use crate::world::ClientWorld;
 use glam::{DVec2, DVec3};
-use lambda_core::physics::{self, Body, MoveIntent, PLAYER_EYE_HEIGHT};
+use lambda_core::physics::{self, Body, MoveIntent, Pose};
 use lambda_core::time::TICK_DURATION;
 
 /// Free-flight speeds (blocks/s).
@@ -14,13 +15,15 @@ const FLY_SPEED_FAST: f64 = 60.0;
 /// Most physics ticks run in one frame; after a longer stall the player just slows down
 /// rather than the game freezing to catch up.
 const MAX_TICKS_PER_FRAME: u32 = 10;
+/// Time constant of the eyes gliding to their new height after a pose change (seconds).
+const POSE_EYE_SMOOTHING: f64 = 0.08;
 
 /// Movement keys for one frame, relative to where the player looks.
 #[derive(Default, Clone, Copy)]
 pub struct MoveInput {
     pub forward: f32,
     pub right: f32,
-    /// Jump / swim up (walking), or up and down (flying).
+    /// Up (Space: jump, swim up, fly up) or down (Shift: dive, fly down).
     pub up: f32,
     /// Faster flight.
     pub fast: bool,
@@ -35,8 +38,11 @@ pub enum MoveMode {
 pub struct Player {
     pub body: Body,
     pub mode: MoveMode,
-    /// Feet position at the previous tick, for interpolation.
-    previous: DVec3,
+    /// Eye position at the previous tick, for interpolation.
+    previous_eye: DVec3,
+    /// How far the eyes are drawn above where the pose puts them (blocks): the part of a
+    /// pose change's eye jump not yet glided through.
+    eye_lag: f64,
     /// Time not yet simulated, in seconds (less than one tick).
     accumulator: f64,
 }
@@ -44,20 +50,28 @@ pub struct Player {
 impl Player {
     /// A player standing (or hanging) with feet at `feet`.
     pub fn new(feet: DVec3) -> Self {
-        Self { body: Body::player(feet), mode: MoveMode::Walk, previous: feet, accumulator: 0.0 }
+        let body = Body::player(feet);
+        let previous_eye = feet + DVec3::Z * body.eye_height();
+        Self { body, mode: MoveMode::Walk, previous_eye, eye_lag: 0.0, accumulator: 0.0 }
     }
 
     /// Moves the player so their eyes are at `eye`.
     pub fn place_eye(&mut self, eye: DVec3) {
-        let feet = eye - DVec3::Z * PLAYER_EYE_HEIGHT;
-        self.body.pos = feet;
+        self.body.pos = eye - DVec3::Z * self.body.eye_height();
         self.body.vel = DVec3::ZERO;
-        self.previous = feet;
+        self.eye_lag = 0.0;
+        self.previous_eye = eye;
     }
 
     pub fn toggle_fly(&mut self) {
         self.mode = match self.mode {
-            MoveMode::Walk => MoveMode::Fly,
+            MoveMode::Walk => {
+                // Flight ignores collisions, so it can always stand.
+                self.body.pos.z += self.body.eye_height() + self.eye_lag - Pose::Standing.eye_height();
+                self.body.pose = Pose::Standing;
+                self.eye_lag = 0.0;
+                MoveMode::Fly
+            }
             MoveMode::Fly => MoveMode::Walk,
         };
         self.body.vel = DVec3::ZERO;
@@ -76,7 +90,7 @@ impl Player {
                 self.accumulator = 0.0;
                 break;
             }
-            self.previous = self.body.pos;
+            self.previous_eye = self.current_eye();
             self.tick(tick, input, yaw, world);
         }
     }
@@ -85,10 +99,16 @@ impl Player {
     pub fn eye(&self, world: &ClientWorld) -> DVec3 {
         let alpha = self.accumulator / TICK_DURATION.as_secs_f64();
         let shape = world.shape();
-        let mut p = self.previous.lerp(self.body.pos, alpha);
+        let current = self.current_eye();
+        let mut p = self.previous_eye.lerp(current, alpha);
         // Interpolate X the short way round, in case a tick crossed the world seam.
-        p.x = self.previous.x + shape.delta_x_f64(self.previous.x, self.body.pos.x) * alpha;
-        p + DVec3::Z * PLAYER_EYE_HEIGHT
+        p.x = self.previous_eye.x + shape.delta_x_f64(self.previous_eye.x, current.x) * alpha;
+        p
+    }
+
+    /// Eye position at the latest tick.
+    fn current_eye(&self) -> DVec3 {
+        self.body.pos + DVec3::Z * (self.body.eye_height() + self.eye_lag)
     }
 
     fn tick(&mut self, dt: f64, input: MoveInput, yaw: f32, world: &ClientWorld) {
@@ -108,13 +128,19 @@ impl Player {
                 if !world.is_loaded_at(self.body.pos.x, self.body.pos.y) {
                     return;
                 }
-                let intent = MoveIntent { direction, jump: input.up > 0.0 };
+                let intent = MoveIntent { direction, jump: input.up > 0.0, dive: input.up < 0.0 };
+                let (pose, eye) = (self.body.pose, self.current_eye().z);
                 physics::step(&mut self.body, intent, dt, world, world.blocks());
+                if self.body.pose != pose {
+                    // Keep the eyes where they were (give or take this tick's movement).
+                    self.eye_lag = eye - self.body.pos.z - self.body.eye_height();
+                }
+                self.eye_lag *= (-dt / POSE_EYE_SMOOTHING).exp();
             }
         }
         let shape = world.shape();
         let wrapped = shape.wrap_x_f64(self.body.pos.x);
-        self.previous.x += wrapped - self.body.pos.x;
+        self.previous_eye.x += wrapped - self.body.pos.x;
         self.body.pos.x = wrapped;
         let (min_y, max_y) = (shape.min_block_y() as f64 + 1.0, shape.max_block_y() as f64 - 1.0);
         self.body.pos.y = self.body.pos.y.clamp(min_y, max_y);
@@ -153,7 +179,7 @@ mod tests {
         }
         assert!(player.body.on_ground);
         assert!((player.body.pos.z - 11.0).abs() < 1e-3, "feet on the top block: {}", player.body.pos.z);
-        assert!((player.eye(&world).z - 11.0 - PLAYER_EYE_HEIGHT).abs() < 1e-3);
+        assert!((player.eye(&world).z - 11.0 - physics::PLAYER_EYE_HEIGHT).abs() < 1e-3);
 
         // Facing north (yaw 90°), walking forward for half a second.
         let forward = MoveInput { forward: 1.0, ..Default::default() };

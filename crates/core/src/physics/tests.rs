@@ -46,7 +46,7 @@ fn falls_and_lands_on_the_ground() {
 fn walks_at_walking_speed_and_stops() {
     let (content, world) = setup();
     let mut body = Body::player(DVec3::new(0.5, 0.5, 0.0));
-    let east = MoveIntent { direction: DVec2::X, jump: false };
+    let east = MoveIntent { direction: DVec2::X, jump: false, dive: false };
     run(&mut body, east, 1.0, &world, &content);
     assert!((body.vel.x - WALK_SPEED).abs() < 1e-9);
     assert!(body.pos.x > 0.5 + WALK_SPEED * 0.8);
@@ -63,7 +63,7 @@ fn walls_block_and_bodies_slide_along_them() {
         }
     }
     let mut body = Body::player(DVec3::new(0.5, 0.5, 0.0));
-    let north_east = MoveIntent { direction: DVec2::new(1.0, 1.0).normalize(), jump: false };
+    let north_east = MoveIntent { direction: DVec2::new(1.0, 1.0).normalize(), jump: false, dive: false };
     run(&mut body, north_east, 1.0, &world, &content);
     assert!((body.pos.x - (3.0 - PLAYER_HALF_WIDTH)).abs() < 1e-3, "stopped at the wall: {}", body.pos.x);
     assert!(body.pos.y > 2.0, "kept moving along it: {}", body.pos.y);
@@ -74,7 +74,7 @@ fn jumps_onto_one_block_but_not_two() {
     let (content, mut world) = setup();
     world.blocks.insert(BlockPos::new(2, 0, 0), world.stone);
     let mut body = Body::player(DVec3::new(0.5, 0.5, 0.0));
-    let jump_east = MoveIntent { direction: DVec2::X, jump: true };
+    let jump_east = MoveIntent { direction: DVec2::X, jump: true, dive: false };
     run(&mut body, jump_east, 1.5, &world, &content);
     assert!(body.pos.x > 2.5, "got over one block: {}", body.pos.x);
 
@@ -88,7 +88,7 @@ fn jumps_onto_one_block_but_not_two() {
 fn unknown_blocks_are_solid() {
     let (content, world) = setup();
     let mut body = Body::player(DVec3::new(1000.5, 0.5, 0.0));
-    run(&mut body, MoveIntent { direction: DVec2::X, jump: false }, 1.0, &world, &content);
+    run(&mut body, MoveIntent { direction: DVec2::X, jump: false, dive: false }, 1.0, &world, &content);
     assert!(body.pos.x <= 1001.0 - PLAYER_HALF_WIDTH + 1e-3);
 }
 
@@ -108,18 +108,18 @@ fn swimming() {
     assert!(body.submersion > 0.0);
     assert!(body.vel.z > -GRAVITY * 0.1, "sinks slowly: {}", body.vel.z);
     let z = body.pos.z;
-    run(&mut body, MoveIntent { direction: DVec2::ZERO, jump: true }, 1.0, &world, &content);
+    run(&mut body, MoveIntent { direction: DVec2::ZERO, jump: true, dive: false }, 1.0, &world, &content);
     assert!(body.pos.z > z, "swims up");
     // Holding swim-up at the surface keeps the swimmer in the water, head above it.
-    let swim_up = MoveIntent { direction: DVec2::ZERO, jump: true };
+    let swim_up = MoveIntent { direction: DVec2::ZERO, jump: true, dive: false };
     let mut highest: f64 = 0.0;
     for _ in 0..600 {
         step(&mut body, swim_up, DT, &world, &content.blocks);
         highest = highest.max(body.pos.z);
     }
     let surface = 10.0;
-    assert!(highest < surface - 0.5, "feet stay well under the surface: {highest}");
-    assert!(body.pos.z + PLAYER_EYE_HEIGHT > surface, "eyes above the surface: {}", body.pos.z);
+    assert_eq!(body.pose, Pose::Swimming);
+    assert!(body.pos.z + body.eye_height() > surface, "eyes above the surface: {}", body.pos.z);
     assert!(
         (body.pos.z - (surface - SWIM_FLOAT_DEPTH)).abs() < 0.01,
         "settles at the float depth: {} (submersion {}, vel {})",
@@ -131,28 +131,38 @@ fn swimming() {
 }
 
 #[test]
-fn climbs_out_of_water_onto_a_bank() {
+fn jumps_out_of_deep_water_onto_a_level_bank() {
     let (content, mut world) = setup();
     let water = content.blocks.default_state_of("water");
-    // Ground up to z = 2 (top at 2). For x < 0, a pool with its surface at z = 1, one block
-    // below the bank, and open air above it.
-    world.ground = 2;
+    // Ground up to z = 1 (top at 1). For x < 0, a deep pool with its surface level with the
+    // bank.
+    world.ground = 1;
     for x in -6..0 {
         for y in -3..3 {
             for z in -3..1 {
                 world.blocks.insert(BlockPos::new(x, y, z), water);
             }
-            world.blocks.insert(BlockPos::new(x, y, 1), BlockState::AIR);
         }
     }
     let mut body = Body::player(DVec3::new(-3.5, 0.5, -1.0));
-    let out = MoveIntent { direction: DVec2::X, jump: true };
-    run(&mut body, out, 4.0, &world, &content);
-    assert!(body.pos.x > 0.5 && body.pos.z >= 2.0 - 1e-3, "on the bank: {:?}", body.pos);
+    let out = MoveIntent { direction: DVec2::X, jump: true, dive: false };
+    // Until landing on the bank (after which Space jumps on land).
+    let mut highest: f64 = f64::MIN;
+    for _ in 0..240 {
+        step(&mut body, out, DT, &world, &content.blocks);
+        highest = highest.max(body.pos.z);
+        if body.on_ground && body.pos.x > 0.0 {
+            break;
+        }
+    }
+    assert!(body.pos.x > 0.0 && (body.pos.z - 1.0).abs() < 1e-3, "on the bank: {:?}", body.pos);
+    assert_eq!(body.pose, Pose::Standing, "stood up on the bank");
+    let float = 1.0 - SWIM_FLOAT_DEPTH;
+    assert!(highest < float + JUMP_HEIGHT, "no higher than a jump: {highest}");
 }
 
 #[test]
-fn no_climbing_underwater_walls() {
+fn no_jumping_against_walls_without_a_bank() {
     let (content, mut world) = setup();
     let water = content.blocks.default_state_of("water");
     // A deep pool (surface at z = 20) next to a wall rising far above it at x = 0.
@@ -169,17 +179,17 @@ fn no_climbing_underwater_walls() {
         }
     }
     let mut body = Body::player(DVec3::new(-2.5, 0.5, 2.0));
-    let up_the_wall = MoveIntent { direction: DVec2::X, jump: true };
+    let up_the_wall = MoveIntent { direction: DVec2::X, jump: true, dive: false };
     let mut highest: f64 = 0.0;
     for _ in 0..600 {
         step(&mut body, up_the_wall, DT, &world, &content.blocks);
         highest = highest.max(body.pos.z);
     }
-    assert!(highest < 20.0 - SWIM_FLOAT_DEPTH + 0.02, "no climbing out without a bank: {highest}");
+    assert!(highest < 20.0 - SWIM_FLOAT_DEPTH + 0.02, "no jumping without a bank: {highest}");
 }
 
 #[test]
-fn no_climbing_into_shallower_water() {
+fn floats_into_shallower_water() {
     let (content, mut world) = setup();
     let water = content.blocks.default_state_of("water");
     // Surface at z = 0. Water two deep for x < 0 (floor top at -2), one deep for
@@ -196,14 +206,209 @@ fn no_climbing_into_shallower_water() {
         }
     }
     let mut body = Body::player(DVec3::new(-2.5, 0.5, -1.5));
-    let onwards = MoveIntent { direction: DVec2::X, jump: true };
+    let onwards = MoveIntent { direction: DVec2::X, jump: true, dive: false };
     let mut highest: f64 = f64::MIN;
     for _ in 0..240 {
         step(&mut body, onwards, DT, &world, &content.blocks);
         highest = highest.max(body.pos.z);
     }
-    assert!(highest < -0.5, "no jump out of the water: {highest}");
+    assert!(highest < -SWIM_FLOAT_DEPTH + 0.02, "no jump out of the water: {highest}");
     assert!(body.pos.x > 2.0, "floated over into the shallows: {:?}", body.pos);
+    assert_eq!(body.pose, Pose::Swimming, "still swimming while swimming up");
+
+    // Letting go of Space stands the swimmer on the floor of the shallows, and they wade on.
+    let wade = MoveIntent { direction: DVec2::X, jump: false, dive: false };
+    step(&mut body, wade, DT, &world, &content.blocks);
+    assert_eq!(body.pose, Pose::Standing);
+    assert!((body.pos.z + 1.0).abs() < 1e-3, "on the floor: {}", body.pos.z);
+    let x = body.pos.x;
+    run(&mut body, wade, 1.0, &world, &content);
+    assert!(body.pos.x > x + SWIM_SPEED * 0.8, "wades at swimming speed: {}", body.pos.x - x);
+    assert_eq!(body.pose, Pose::Standing);
+}
+
+/// A pool with its surface at z = 0 and its floor at z = -`depth`, everywhere around the
+/// origin.
+fn pool(depth: i32) -> (Content, TestWorld) {
+    let (content, mut world) = setup();
+    let water = content.blocks.default_state_of("water");
+    world.ground = -depth;
+    for x in -20..20 {
+        for y in -20..20 {
+            for z in -depth..0 {
+                world.blocks.insert(BlockPos::new(x, y, z), water);
+            }
+        }
+    }
+    (content, world)
+}
+
+#[test]
+fn swims_only_while_swimming_up_or_diving() {
+    let (content, world) = pool(5);
+    let mut body = Body::player(DVec3::new(0.5, 0.5, -2.0));
+    let eyes = |body: &Body| body.pos.z + body.eye_height();
+
+    // Sinking: standing, all the way to the bottom.
+    run(&mut body, MoveIntent::default(), 0.5, &world, &content);
+    assert_eq!(body.pose, Pose::Standing);
+    let z = body.pos.z;
+    run(&mut body, MoveIntent::default(), 5.0, &world, &content);
+    assert!(body.pos.z < z, "sank");
+    assert!(body.on_ground && (body.pos.z + 5.0).abs() < 1e-3, "on the bottom: {:?}", body);
+    assert_eq!(body.pose, Pose::Standing);
+
+    // Swimming up lies down, keeping the eyes level.
+    let up = MoveIntent { jump: true, ..Default::default() };
+    let eye = eyes(&body);
+    step(&mut body, up, DT, &world, &content.blocks);
+    assert_eq!(body.pose, Pose::Swimming);
+    assert!((eyes(&body) - eye).abs() < 0.05, "eyes stay put");
+    run(&mut body, up, 1.0, &world, &content);
+
+    // Letting go stands up again mid-water, eyes level.
+    let eye = eyes(&body);
+    step(&mut body, MoveIntent::default(), DT, &world, &content.blocks);
+    assert_eq!(body.pose, Pose::Standing);
+    assert!((eyes(&body) - eye).abs() < 0.05, "eyes stay put");
+
+    // So does diving.
+    step(&mut body, MoveIntent { dive: true, ..Default::default() }, DT, &world, &content.blocks);
+    assert_eq!(body.pose, Pose::Swimming);
+}
+
+#[test]
+fn wades_in_shallow_water() {
+    let (content, world) = pool(1);
+    let mut body = Body::player(DVec3::new(0.5, 0.5, 0.0));
+    run(&mut body, MoveIntent::default(), 1.0, &world, &content);
+    assert_eq!(body.pose, Pose::Standing);
+    assert!(body.on_ground && (body.pos.z + 1.0).abs() < 1e-3, "standing on the floor: {}", body.pos.z);
+}
+
+#[test]
+fn swimming_up_in_shallows_jumps_without_lowering_the_eyes() {
+    let (content, world) = pool(1);
+    let mut body = Body::player(DVec3::new(0.5, 0.5, -1.0));
+    run(&mut body, MoveIntent::default(), 0.2, &world, &content);
+    let eye = body.pos.z + body.eye_height();
+    let up = MoveIntent { jump: true, ..Default::default() };
+    let (mut lowest, mut highest) = (f64::MAX, f64::MIN);
+    for _ in 0..60 {
+        step(&mut body, up, DT, &world, &content.blocks);
+        assert_eq!(body.pose, Pose::Standing);
+        lowest = lowest.min(body.pos.z + body.eye_height());
+        highest = highest.max(body.pos.z);
+    }
+    assert!(lowest > eye - 1e-3, "eyes never drop: {lowest} vs {eye}");
+    assert!(highest > -0.5, "jumped: {highest}");
+}
+
+#[test]
+fn diving_sinks_faster() {
+    let sink = |dive| {
+        let (content, world) = pool(30);
+        let mut body = Body::player(DVec3::new(0.5, 0.5, -3.0));
+        run(&mut body, MoveIntent { dive, ..Default::default() }, 2.0, &world, &content);
+        -3.0 - body.pos.z
+    };
+    let (sinking, diving) = (sink(false), sink(true));
+    assert!(diving > sinking * 1.4, "diving {diving} vs sinking {sinking}");
+}
+
+#[test]
+fn swims_through_one_block_gaps_and_stands_up_when_there_is_room() {
+    // Water two deep (surface at z = 0, floor at -2), with a stone ceiling over -1..0 for
+    // 0 <= x < 8, leaving a one-block gap at the bottom. The gap is flooded for x < 4 and dry
+    // after that; at x >= 8 it opens into dry air.
+    let (content, mut world) = pool(2);
+    for y in -20..20 {
+        for x in 0..8 {
+            world.blocks.insert(BlockPos::new(x, y, -1), world.stone);
+        }
+        for x in 4..20 {
+            world.blocks.insert(BlockPos::new(x, y, -2), BlockState::AIR);
+        }
+        for x in 8..20 {
+            world.blocks.insert(BlockPos::new(x, y, -1), BlockState::AIR);
+        }
+    }
+    // Standing on the bottom, then diving through.
+    let mut body = Body::player(DVec3::new(-2.5, 0.5, -2.0));
+    let east = MoveIntent { direction: DVec2::X, dive: true, ..Default::default() };
+    step(&mut body, east, DT, &world, &content.blocks);
+    assert_eq!(body.pose, Pose::Swimming);
+    run(&mut body, east, 3.0, &world, &content);
+    assert!(body.pos.x > 4.5, "through the gap: {:?}", body.pos);
+    let mut stood_in_tunnel = false;
+    for _ in 0..(2.0 / DT) as usize {
+        step(&mut body, east, DT, &world, &content.blocks);
+        stood_in_tunnel |= body.pose == Pose::Standing && body.pos.x < 8.0 - PLAYER_HALF_WIDTH;
+    }
+    assert!(!stood_in_tunnel, "no standing up under the tunnel roof");
+    assert!(body.pos.x > 8.5, "through the tunnel: {:?}", body.pos);
+    assert_eq!(body.pose, Pose::Standing, "stood up in the room");
+}
+
+/// One-deep shallows (surface at z = 0, floor at -1) next to a bank at x >= 0 with its top at
+/// `top`.
+fn shallows_with_bank(top: i32) -> (Content, TestWorld) {
+    let (content, mut world) = pool(1);
+    for y in -20..20 {
+        for x in 0..20 {
+            for z in -1..top {
+                world.blocks.insert(BlockPos::new(x, y, z), world.stone);
+            }
+        }
+    }
+    (content, world)
+}
+
+#[test]
+fn jumps_out_of_shallows_onto_a_low_bank() {
+    let (content, world) = shallows_with_bank(0);
+    let mut body = Body::player(DVec3::new(-2.5, 0.5, -1.0));
+    run(&mut body, MoveIntent { direction: DVec2::X, jump: true, dive: false }, 3.0, &world, &content);
+    assert!(body.pos.x > 0.5 && body.pos.z > -1e-3, "on the bank: {:?}", body.pos);
+}
+
+#[test]
+fn jumps_out_while_sinking_into_shallows() {
+    // Falling into one-deep shallows next to a level bank, holding Space and pushing against
+    // it: out before reaching the bottom.
+    let (content, world) = shallows_with_bank(0);
+    let mut body = Body::player(DVec3::new(-0.3 - 1e-3, 0.5, 1.0));
+    let out = MoveIntent { direction: DVec2::X, jump: true, dive: false };
+    let mut lowest: f64 = f64::MAX;
+    for _ in 0..120 {
+        step(&mut body, out, DT, &world, &content.blocks);
+        lowest = lowest.min(body.pos.z);
+        if body.on_ground && body.pos.x > 0.0 {
+            break;
+        }
+    }
+    assert!(body.pos.x > 0.0 && body.pos.z.abs() < 1e-3, "on the bank: {:?}", body.pos);
+    assert!(lowest > -1.0 + 0.05, "jumped before the bottom: {lowest}");
+}
+
+#[test]
+fn no_getting_out_onto_banks_higher_than_a_jump() {
+    let (content, world) = shallows_with_bank(1);
+    // Standing and jumping.
+    let mut body = Body::player(DVec3::new(-2.5, 0.5, -1.0));
+    let jump_east = MoveIntent { direction: DVec2::X, jump: true, dive: false };
+    run(&mut body, jump_east, 3.0, &world, &content);
+    assert!(body.pos.x < 0.0, "still in the water: {:?}", body.pos);
+    // Lying down (diving), then swimming up against the bank.
+    step(&mut body, MoveIntent { dive: true, ..jump_east }, DT, &world, &content.blocks);
+    assert_eq!(body.pose, Pose::Swimming);
+    let mut highest: f64 = f64::MIN;
+    for _ in 0..180 {
+        step(&mut body, jump_east, DT, &world, &content.blocks);
+        highest = highest.max(body.pos.z);
+    }
+    assert!(body.pos.x < 0.0, "still in the water: {:?}", body.pos);
+    assert!(highest < -SWIM_FLOAT_DEPTH + 0.02, "no pointless jumps: {highest}");
 }
 
 #[test]
@@ -223,8 +428,8 @@ fn no_jumping_near_submerged_walls() {
     }
     // Swim up along the wall, pushing against it: only ever at swimming speed, then over the
     // top once clear of it.
-    let mut body = Body::player(DVec3::new(-0.5, 0.5, 2.0));
-    let up_and_on = MoveIntent { direction: DVec2::X, jump: true };
+    let mut body = Body { pose: Pose::Swimming, ..Body::player(DVec3::new(-0.5, 0.5, 2.0)) };
+    let up_and_on = MoveIntent { direction: DVec2::X, jump: true, dive: false };
     let mut largest_rise: f64 = 0.0;
     for _ in 0..600 {
         let z = body.pos.z;

@@ -73,3 +73,8 @@ pub(super) fn for_each_cell(lo: DVec3, hi: DVec3, mut f: impl FnMut(BlockPos)) {
         }
     }
 }
+
+/// Whether the body overlaps no solid block.
+pub(super) fn fits(body: &Body, world: &impl BlockSource, blocks: &BlockRegistry) -> bool {
+    !any_cell(body.min(), body.max(), world, |s| is_solid(s, blocks))
+}

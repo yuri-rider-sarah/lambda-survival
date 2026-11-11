@@ -1,56 +1,67 @@
-//! Movement in liquids: how deep a body is, swimming, and climbing out onto a bank.
+//! Movement in liquids: how deep a body is, swimming, and when a body can jump out onto a
+//! bank.
 
 use super::collision::{any_cell, for_each_cell, is_solid};
 use super::{
-    BlockSource, Body, CLIMB_OUT_DEPTH_TOLERANCE, CLIMB_OUT_HEIGHT, GRAVITY, LIQUID_DRAG, LIQUID_GRAVITY_FACTOR,
-    SWIM_FLOAT_DEPTH, SWIM_FLOAT_STIFFNESS, SWIM_UP_ACCELERATION,
+    BlockSource, Body, GRAVITY, JUMP_OUT_DEPTH, LIQUID_DRAG, LIQUID_GRAVITY_FACTOR, MoveIntent, Pose,
+    SWIM_DOWN_ACCELERATION, SWIM_FLOAT_DEPTH, SWIM_FLOAT_STIFFNESS, SWIM_UP_ACCELERATION,
 };
 use crate::{BlockRegistry, BlockState};
 use glam::{DVec2, DVec3};
 
-/// How far above a bank's top a climbing swimmer aims, so they clear the edge (blocks).
-const CLIMB_CLEARANCE: f64 = 0.05;
+/// Deepest submersion measured (blocks). Anything deeper behaves the same (fully under, too
+/// deep to jump out, swimming up at full strength), so the search stops there.
+const MAX_SUBMERSION: f64 = 3.0;
 
-/// Vertical velocity change for a body in a liquid over `dt` seconds. `swim_up` is whether
-/// Space is held.
-pub(super) fn vertical(body: &mut Body, swim_up: bool, dt: f64, world: &impl BlockSource, blocks: &BlockRegistry) {
+/// Vertical velocity change for a body in a liquid over `dt` seconds: sinking, swimming up
+/// (swimmers only) and diving.
+pub(super) fn vertical(body: &mut Body, intent: MoveIntent, dt: f64) {
     let gravity = GRAVITY * LIQUID_GRAVITY_FACTOR;
     let rising = body.vel.z;
     body.vel.z -= gravity * dt;
-    let bank = swim_up.then(|| climbable_bank(body, world, blocks)).flatten();
-    if bank.is_none() && swim_up {
+    if intent.jump && body.pose == Pose::Swimming {
         // A damped spring towards the float depth: balances gravity there, pushes harder
         // when deeper, and brakes vertical motion so the swimmer settles without bouncing.
+        // (It never pushes down, so it doesn't brake a jump.)
         let damping = (2.0 * SWIM_FLOAT_STIFFNESS.sqrt() - LIQUID_DRAG).max(0.0);
         let push = gravity + SWIM_FLOAT_STIFFNESS * (body.submersion - SWIM_FLOAT_DEPTH) - damping * rising;
         body.vel.z += push.clamp(0.0, SWIM_UP_ACCELERATION) * dt;
     }
-    body.vel.z *= (-LIQUID_DRAG * dt).exp();
-    // Climbing out: rise just fast enough to reach the top of the bank (after drag, so the
-    // swimmer doesn't fall short once out of the water).
-    if let Some(top) = bank {
-        let rise = (top + CLIMB_CLEARANCE - body.pos.z).max(0.0);
-        body.vel.z = body.vel.z.max((2.0 * GRAVITY * rise).sqrt());
+    if intent.dive {
+        body.vel.z -= SWIM_DOWN_ACCELERATION * dt;
     }
+    body.vel.z *= (-LIQUID_DRAG * dt).exp();
 }
 
-/// Height of the highest liquid surface above the feet among the liquid blocks the body
-/// overlaps; 0 if it overlaps none.
+/// Height above the feet of the surface of the liquid the body is in (the highest, following
+/// the liquid up from the blocks it overlaps), capped at [`MAX_SUBMERSION`]; 0 if it overlaps
+/// no liquid.
 pub(super) fn submersion(body: &Body, world: &impl BlockSource, blocks: &BlockRegistry) -> f64 {
+    let is_liquid = |cell| world.block_at(cell).is_some_and(|s| blocks.is_liquid(s));
     let mut top = f64::NEG_INFINITY;
     for_each_cell(body.min(), body.max(), |cell| {
-        if world.block_at(cell).is_some_and(|s| blocks.is_liquid(s)) {
-            top = top.max(cell.z as f64 + 1.0);
+        if is_liquid(cell) {
+            let mut above = cell.offset(0, 0, 1);
+            while (above.z as f64) < body.pos.z + MAX_SUBMERSION && is_liquid(above) {
+                above.z += 1;
+            }
+            top = top.max(above.z as f64);
         }
     });
-    (top - body.pos.z).max(0.0)
+    (top - body.pos.z).clamp(0.0, MAX_SUBMERSION)
 }
 
-/// The height of the top of the bank a swimmer pushing against a wall can climb out onto (see
-/// [`CLIMB_OUT_HEIGHT`]), if any.
-fn climbable_bank(body: &Body, world: &impl BlockSource, blocks: &BlockRegistry) -> Option<f64> {
-    if body.wall == DVec2::ZERO || body.submersion > SWIM_FLOAT_DEPTH + CLIMB_OUT_DEPTH_TOLERANCE {
-        return None;
+/// Whether a body in a liquid (in any pose, not already jumping) can jump out: no deeper than
+/// [`JUMP_OUT_DEPTH`], and pushing against a wall with a bank of dry ground level with the
+/// surface. Jumping anywhere else in a liquid would just bob.
+///
+/// Only level banks count: a jump from in the liquid doesn't clear anything higher (even from
+/// the floor of one-deep shallows it peaks 0.15 above the surface). Higher banks would only be
+/// in reach of a body falling back near the surface, and jumping again there would be a double
+/// jump.
+pub(super) fn can_jump_out(body: &Body, world: &impl BlockSource, blocks: &BlockRegistry) -> bool {
+    if body.wall == DVec2::ZERO || body.submersion > JUMP_OUT_DEPTH {
+        return false;
     }
     // Liquid surfaces lie on block boundaries; rounding undoes floating-point error.
     let surface = (body.pos.z + body.submersion).round();
@@ -58,17 +69,9 @@ fn climbable_bank(body: &Body, world: &impl BlockSource, blocks: &BlockRegistry)
     let reach = (body.wall.normalize() * 0.5).extend(0.0);
     let solid = |s: Option<BlockState>| is_solid(s, blocks);
     let wet_or_solid = |s: Option<BlockState>| is_solid(s, blocks) || s.is_some_and(|s| blocks.is_liquid(s));
-    // Bank tops lie on block boundaries; try them from the surface up. The spot must be dry
-    // ground with room to stand.
-    let mut top = surface;
-    while top <= surface + CLIMB_OUT_HEIGHT {
-        let at = Body { pos: DVec3::new(body.pos.x, body.pos.y, top) + reach, ..*body };
-        let room = !any_cell(at.min(), at.max(), world, wet_or_solid);
-        let ground = any_cell(at.min() - DVec3::Z, at.max().with_z(top), world, solid);
-        if room && ground {
-            return Some(top);
-        }
-        top += 1.0;
-    }
-    None
+    // The spot on the bank must be dry ground with room for the body.
+    let at = Body { pos: DVec3::new(body.pos.x, body.pos.y, surface) + reach, ..*body };
+    let room = !any_cell(at.min(), at.max(), world, wet_or_solid);
+    let ground = any_cell(at.min() - DVec3::Z, at.max().with_z(surface), world, solid);
+    room && ground
 }

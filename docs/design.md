@@ -252,20 +252,44 @@ Rules:
   horizon. Fog takes the sky colour in its direction, so it picks up the glow too. The sun is
   clipped at the horizon.
 - **Player movement** (`lambda_core::physics`, shared with the server for later validation):
-  - The player is a 0.6 × 0.6 × 1.8 box with eyes at 1.62.
+  - The player is a 0.6 × 0.6 × 1.8 box with eyes at 1.62 when standing, and 0.6 × 0.6 × 0.9
+    with eyes at 0.8 when swimming (lying in the water; boxes don't rotate, so a short box
+    stands in for the lying body).
   - Each step integrates velocity, then moves one axis at a time (Z first), stopping at solid
     blocks, so the player slides along walls. Unknown (unloaded) blocks count as solid.
   - Walking accelerates towards 4.3 blocks/s, with weaker control in the air. A jump rises
     1.25 blocks. Gravity is 32 blocks/s².
-  - In liquids (the block's `liquid` flag): reduced gravity, drag and slower movement.
-    Holding Space acts like buoyancy: a critically damped spring towards a float depth, so
-    swimmers rise and settle without bouncing. The float depth (feet 0.95 blocks under the
-    surface) is just under a block, so floating swimmers pass over the floor of one-deep
-    shallows.
-  - **Climbing out:** a floating swimmer holding Space and pushing against a bank, with dry
-    ground at most 1 block above the water, rises towards its top. The rise speed is the one
-    that would just reach the top if thrown upward (√(2·g·height), re-evaluated each tick),
-    so it's smooth. There's no climbing underwater.
+  - **Pose:** the player swims (lies down) only while in a liquid and swimming up (Space) or
+    diving (Shift), and stands otherwise: sinking, on the bottom, wading, or out of the
+    liquid. Lying down keeps the eyes level (but no higher than floating). Swimming up never
+    lowers the eyes: where lying down would (shallows, where a swimmer floats lower than a
+    stander's eyes), the player stays standing and Space jumps. Diving lies down at the float
+    depth there instead. Standing up needs room; in a liquid it keeps the eyes level unless
+    the floor is in the way, and out of it keeps the feet put. So swimmers pass through
+    one-block gaps (diving into ones underwater) and stay low in one-high spaces until they
+    reach headroom. The client glides the camera to the new eye height (time constant
+    0.08 s). Crawling on land could reuse this later.
+  - **In liquids** (the block's `liquid` flag), in either pose: reduced gravity, drag and
+    slower movement. Holding Space acts like buoyancy for swimmers: a critically damped
+    spring towards a float depth, so they rise and settle without bouncing. At the float
+    depth the swimming box is half under (bottom 0.45 below the surface, eyes 0.35 above it)
+    and clears the floor of one-deep shallows. Holding Shift dives (extra downward
+    acceleration). Submersion follows the liquid up to its surface (up to 3 blocks), not
+    just the blocks the box overlaps.
+  - **Getting out** is by jumping, the same jump as on land (slowed a little by drag while
+    in the liquid), so nothing higher than a jump is reachable. In a liquid, in either pose,
+    Space jumps when standing on the bottom of shallows, or when pushing against a wall with
+    a dry bank level with the surface, feet at most 1 block under (the floor of one-deep
+    shallows, from which the jump still clears the bank). So a player sinking into shallows
+    next to a bank jumps out without touching the bottom. Banks a block above the surface
+    aren't reachable: only a body falling back near the surface could reach them, and that
+    would be a double jump. Elsewhere, against plain walls or underwater, Space just swims
+    up.
+  - **Jumping is a state:** from a jump's start until it touches down (on the ground, back
+    into a liquid from the air, or against a ceiling) the body can't jump again, so a jump
+    under way isn't boosted. Prefer explicit states like this (and the pose) to piles of
+    conditions on velocity or position.
+  - Pose isn't sent to the server yet; it will need to be once other players are drawn.
   - The client steps physics at the 60 Hz tick rate and interpolates the camera between
     ticks. It doesn't simulate while the player's own column is unloaded.
   - F toggles free flight (debug). Screenshot mode always flies.
