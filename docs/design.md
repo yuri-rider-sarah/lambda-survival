@@ -306,6 +306,16 @@ Rules:
     ticks. It doesn't simulate while the player's own column is unloaded.
   - F toggles free flight (debug). Screenshot mode always flies.
   - For now the server trusts the client's position.
+- **Input** has three layers:
+  - Reading keys (client `input`): keys map to actions (one key each, in `BINDINGS`), and
+    `Controls` records which actions are held and in what order they were pressed. Key
+    repeats don't count as presses. Losing focus releases everything.
+  - Opposing pairs resolve the same way everywhere: the most recently pressed of the held
+    ones wins (W, A, then D walks forward-right; releasing D goes back to forward-left).
+  - Meaning depends on context: up and down (Space, Shift) reach the physics as
+    `physics::UpDown`, which keeps both held states and which was pressed last. Flight,
+    swimming and standing use whichever was pressed last; crawling uses both (down keeps
+    crawling, up drops off a ledge).
 - **Development aids:**
   - `--screenshot <png>` renders off-screen once the view has loaded. Pose and time are set
     with `--pos`, `--look`, `--time-of-day`, `--day-of-year` and `--size`.

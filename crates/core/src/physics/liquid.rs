@@ -19,7 +19,7 @@ pub(super) fn vertical(body: &mut Body, intent: MoveIntent, dt: f64) {
     let gravity = GRAVITY * LIQUID_GRAVITY_FACTOR;
     let rising = body.vel.z;
     body.vel.z -= gravity * dt;
-    if intent.jump && body.state == BodyState::Swimming {
+    if intent.vertical.wants_up() && body.state == BodyState::Swimming {
         // A damped spring towards the float depth: balances gravity there, pushes harder
         // when deeper, and brakes vertical motion so the swimmer settles without bouncing.
         // (It never pushes down, so it doesn't brake a jump.)
@@ -27,7 +27,7 @@ pub(super) fn vertical(body: &mut Body, intent: MoveIntent, dt: f64) {
         let push = gravity + SWIM_FLOAT_STIFFNESS * (body.submersion - SWIM_FLOAT_DEPTH) - damping * rising;
         body.vel.z += push.clamp(0.0, SWIM_UP_ACCELERATION) * dt;
     }
-    if intent.dive {
+    if intent.vertical.wants_down() {
         body.vel.z -= SWIM_DOWN_ACCELERATION * dt;
     }
     body.vel.z *= (-LIQUID_DRAG * dt).exp();

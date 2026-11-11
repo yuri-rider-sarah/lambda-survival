@@ -45,7 +45,7 @@ fn falls_and_lands_on_the_ground() {
 #[test]
 fn a_jump_lasts_until_it_touches_down() {
     let (content, mut world) = setup();
-    let jump = MoveIntent { jump: true, ..Default::default() };
+    let jump = MoveIntent { vertical: UpDown::UP, ..Default::default() };
     // From the ground until landing.
     let mut body = Body::player(DVec3::new(0.5, 0.5, 0.0));
     step(&mut body, MoveIntent::default(), DT, &world, &content.blocks);
@@ -71,7 +71,7 @@ fn a_jump_lasts_until_it_touches_down() {
 fn walks_at_walking_speed_and_stops() {
     let (content, world) = setup();
     let mut body = Body::player(DVec3::new(0.5, 0.5, 0.0));
-    let east = MoveIntent { direction: DVec2::X, jump: false, dive: false };
+    let east = MoveIntent { direction: DVec2::X, vertical: UpDown::NEITHER };
     run(&mut body, east, 1.0, &world, &content);
     assert!((body.vel.x - WALK_SPEED).abs() < 1e-9);
     assert!(body.pos.x > 0.5 + WALK_SPEED * 0.8);
@@ -88,7 +88,7 @@ fn walls_block_and_bodies_slide_along_them() {
         }
     }
     let mut body = Body::player(DVec3::new(0.5, 0.5, 0.0));
-    let north_east = MoveIntent { direction: DVec2::new(1.0, 1.0).normalize(), jump: false, dive: false };
+    let north_east = MoveIntent { direction: DVec2::new(1.0, 1.0).normalize(), vertical: UpDown::NEITHER };
     run(&mut body, north_east, 1.0, &world, &content);
     assert!((body.pos.x - (3.0 - PLAYER_HALF_WIDTH)).abs() < 1e-3, "stopped at the wall: {}", body.pos.x);
     assert!(body.pos.y > 2.0, "kept moving along it: {}", body.pos.y);
@@ -99,7 +99,7 @@ fn jumps_onto_one_block_but_not_two() {
     let (content, mut world) = setup();
     world.blocks.insert(BlockPos::new(2, 0, 0), world.stone);
     let mut body = Body::player(DVec3::new(0.5, 0.5, 0.0));
-    let jump_east = MoveIntent { direction: DVec2::X, jump: true, dive: false };
+    let jump_east = MoveIntent { direction: DVec2::X, vertical: UpDown::UP };
     run(&mut body, jump_east, 1.5, &world, &content);
     assert!(body.pos.x > 2.5, "got over one block: {}", body.pos.x);
 
@@ -113,7 +113,7 @@ fn jumps_onto_one_block_but_not_two() {
 fn unknown_blocks_are_solid() {
     let (content, world) = setup();
     let mut body = Body::player(DVec3::new(1000.5, 0.5, 0.0));
-    run(&mut body, MoveIntent { direction: DVec2::X, jump: false, dive: false }, 1.0, &world, &content);
+    run(&mut body, MoveIntent { direction: DVec2::X, vertical: UpDown::NEITHER }, 1.0, &world, &content);
     assert!(body.pos.x <= 1001.0 - PLAYER_HALF_WIDTH + 1e-3);
 }
 
@@ -133,10 +133,10 @@ fn swimming() {
     assert!(body.submersion > 0.0);
     assert!(body.vel.z > -GRAVITY * 0.1, "sinks slowly: {}", body.vel.z);
     let z = body.pos.z;
-    run(&mut body, MoveIntent { direction: DVec2::ZERO, jump: true, dive: false }, 1.0, &world, &content);
+    run(&mut body, MoveIntent { direction: DVec2::ZERO, vertical: UpDown::UP }, 1.0, &world, &content);
     assert!(body.pos.z > z, "swims up");
     // Holding swim-up at the surface keeps the swimmer in the water, head above it.
-    let swim_up = MoveIntent { direction: DVec2::ZERO, jump: true, dive: false };
+    let swim_up = MoveIntent { direction: DVec2::ZERO, vertical: UpDown::UP };
     let mut highest: f64 = 0.0;
     for _ in 0..600 {
         step(&mut body, swim_up, DT, &world, &content.blocks);
@@ -173,7 +173,7 @@ fn no_jumping_against_walls_without_a_bank() {
         }
     }
     let mut body = Body::player(DVec3::new(-2.5, 0.5, 2.0));
-    let up_the_wall = MoveIntent { direction: DVec2::X, jump: true, dive: false };
+    let up_the_wall = MoveIntent { direction: DVec2::X, vertical: UpDown::UP };
     let mut highest: f64 = 0.0;
     for _ in 0..600 {
         step(&mut body, up_the_wall, DT, &world, &content.blocks);
@@ -200,7 +200,7 @@ fn floats_into_shallower_water() {
         }
     }
     let mut body = Body::player(DVec3::new(-2.5, 0.5, -1.5));
-    let onwards = MoveIntent { direction: DVec2::X, jump: true, dive: false };
+    let onwards = MoveIntent { direction: DVec2::X, vertical: UpDown::UP };
     let mut highest: f64 = f64::MIN;
     for _ in 0..240 {
         step(&mut body, onwards, DT, &world, &content.blocks);
@@ -211,7 +211,7 @@ fn floats_into_shallower_water() {
     assert_eq!(body.state, BodyState::Swimming, "still swimming while swimming up");
 
     // Letting go of Space stands the swimmer on the floor of the shallows, and they wade on.
-    let wade = MoveIntent { direction: DVec2::X, jump: false, dive: false };
+    let wade = MoveIntent { direction: DVec2::X, vertical: UpDown::NEITHER };
     step(&mut body, wade, DT, &world, &content.blocks);
     assert_eq!(body.state, BodyState::Standing);
     assert!((body.pos.z + 1.0).abs() < 1e-3, "on the floor: {}", body.pos.z);
@@ -253,7 +253,7 @@ fn swims_only_while_swimming_up_or_diving() {
     assert_eq!(body.state, BodyState::Standing);
 
     // Swimming up lies down, keeping the eyes level.
-    let up = MoveIntent { jump: true, ..Default::default() };
+    let up = MoveIntent { vertical: UpDown::UP, ..Default::default() };
     let eye = eyes(&body);
     step(&mut body, up, DT, &world, &content.blocks);
     assert_eq!(body.state, BodyState::Swimming);
@@ -267,7 +267,7 @@ fn swims_only_while_swimming_up_or_diving() {
     assert!((eyes(&body) - eye).abs() < 0.05, "eyes stay put");
 
     // So does diving.
-    step(&mut body, MoveIntent { dive: true, ..Default::default() }, DT, &world, &content.blocks);
+    step(&mut body, MoveIntent { vertical: UpDown::DOWN, ..Default::default() }, DT, &world, &content.blocks);
     assert_eq!(body.state, BodyState::Swimming);
 }
 
@@ -286,7 +286,7 @@ fn swimming_up_in_shallows_jumps_without_lowering_the_eyes() {
     let mut body = Body::player(DVec3::new(0.5, 0.5, -1.0));
     run(&mut body, MoveIntent::default(), 0.2, &world, &content);
     let eye = body.pos.z + body.eye_height();
-    let up = MoveIntent { jump: true, ..Default::default() };
+    let up = MoveIntent { vertical: UpDown::UP, ..Default::default() };
     let (mut lowest, mut highest) = (f64::MAX, f64::MIN);
     for _ in 0..60 {
         step(&mut body, up, DT, &world, &content.blocks);
@@ -299,11 +299,29 @@ fn swimming_up_in_shallows_jumps_without_lowering_the_eyes() {
 }
 
 #[test]
+fn swimming_follows_the_last_pressed_of_up_and_down() {
+    let (content, world) = pool(10);
+    let mut body = Body::player(DVec3::new(0.5, 0.5, -5.0));
+    let both = |up_last| MoveIntent { vertical: UpDown { up: true, down: true, up_last }, ..Default::default() };
+    run(&mut body, both(true), 1.0, &world, &content);
+    assert!(body.vel.z > 0.5, "Space pressed last: rising at {}", body.vel.z);
+    run(&mut body, both(false), 1.0, &world, &content);
+    assert!(body.vel.z < -0.5, "Shift pressed last: diving at {}", body.vel.z);
+    assert_eq!(body.state, BodyState::Swimming);
+}
+
+#[test]
 fn diving_sinks_faster() {
     let sink = |dive| {
         let (content, world) = pool(30);
         let mut body = Body::player(DVec3::new(0.5, 0.5, -3.0));
-        run(&mut body, MoveIntent { dive, ..Default::default() }, 2.0, &world, &content);
+        run(
+            &mut body,
+            MoveIntent { vertical: if dive { UpDown::DOWN } else { UpDown::NEITHER }, ..Default::default() },
+            2.0,
+            &world,
+            &content,
+        );
         -3.0 - body.pos.z
     };
     let (sinking, diving) = (sink(false), sink(true));
@@ -329,7 +347,7 @@ fn swims_through_one_block_gaps_and_stands_up_when_there_is_room() {
     }
     // Standing on the bottom, then diving through.
     let mut body = Body::player(DVec3::new(-2.5, 0.5, -2.0));
-    let east = MoveIntent { direction: DVec2::X, dive: true, ..Default::default() };
+    let east = MoveIntent { direction: DVec2::X, vertical: UpDown::DOWN };
     step(&mut body, east, DT, &world, &content.blocks);
     assert_eq!(body.state, BodyState::Swimming);
     run(&mut body, east, 3.0, &world, &content);
@@ -364,7 +382,7 @@ fn shallows_with_bank(top: i32) -> (Content, TestWorld) {
 fn jumps_out_of_shallows_onto_a_low_bank() {
     let (content, world) = shallows_with_bank(0);
     let mut body = Body::player(DVec3::new(-2.5, 0.5, -1.0));
-    run(&mut body, MoveIntent { direction: DVec2::X, jump: true, dive: false }, 3.0, &world, &content);
+    run(&mut body, MoveIntent { direction: DVec2::X, vertical: UpDown::UP }, 3.0, &world, &content);
     assert!(body.pos.x > 0.5 && body.pos.z > -1e-3, "on the bank: {:?}", body.pos);
 }
 
@@ -374,7 +392,7 @@ fn jumps_out_while_sinking_into_shallows() {
     // it: out before reaching the bottom.
     let (content, world) = shallows_with_bank(0);
     let mut body = Body::player(DVec3::new(-0.3 - 1e-3, 0.5, 1.0));
-    let out = MoveIntent { direction: DVec2::X, jump: true, dive: false };
+    let out = MoveIntent { direction: DVec2::X, vertical: UpDown::UP };
     let mut lowest: f64 = f64::MAX;
     for _ in 0..120 {
         step(&mut body, out, DT, &world, &content.blocks);
@@ -409,7 +427,7 @@ fn deep_water_with_level_bank(overhang: bool) -> (Content, TestWorld) {
 /// once it has landed on the bank.
 fn climb_out(world: &TestWorld, content: &Content, while_jumping: MoveIntent) -> Body {
     let mut body = Body::player(DVec3::new(-2.5, 0.5, -1.0));
-    let out = MoveIntent { direction: DVec2::X, jump: true, dive: false };
+    let out = MoveIntent { direction: DVec2::X, vertical: UpDown::UP };
     let mut previous = body.state;
     for _ in 0..600 {
         let intent = if body.state == BodyState::ClimbingOut { while_jumping } else { out };
@@ -432,7 +450,7 @@ fn climbs_out_onto_a_level_bank_standing_or_crawling() {
     let east = MoveIntent { direction: DVec2::X, ..Default::default() };
     let (content, world) = deep_water_with_level_bank(false);
     assert_eq!(climb_out(&world, &content, east).state, BodyState::Standing);
-    let crawl_east = MoveIntent { dive: true, ..east };
+    let crawl_east = MoveIntent { vertical: UpDown::DOWN, ..east };
     assert_eq!(climb_out(&world, &content, crawl_east).state, BodyState::Crawling, "Shift held");
     // Under an overhang: no room to stand.
     let (content, world) = deep_water_with_level_bank(true);
@@ -444,14 +462,20 @@ fn crawls_with_shift_and_stands_up_without() {
     let (content, world) = setup();
     let mut body = Body::player(DVec3::new(0.5, 0.5, 0.0));
     step(&mut body, MoveIntent::default(), DT, &world, &content.blocks);
-    let crawl = MoveIntent { direction: DVec2::X, dive: true, ..Default::default() };
+    let crawl = MoveIntent { direction: DVec2::X, vertical: UpDown::DOWN };
     step(&mut body, crawl, DT, &world, &content.blocks);
     assert_eq!(body.state, BodyState::Crawling);
     assert!(body.pos.z.abs() < 1e-3, "feet stay put: {}", body.pos.z);
     run(&mut body, crawl, 1.0, &world, &content);
     assert!((body.vel.x - CRAWL_SPEED).abs() < 1e-9, "crawling speed: {}", body.vel.x);
-    // Space doesn't jump while crawling.
-    step(&mut body, MoveIntent { jump: true, ..crawl }, DT, &world, &content.blocks);
+    // Pressing Space while crawling doesn't jump or stand up.
+    step(
+        &mut body,
+        MoveIntent { vertical: UpDown { up: true, down: true, up_last: true }, ..crawl },
+        DT,
+        &world,
+        &content.blocks,
+    );
     assert_eq!(body.state, BodyState::Crawling);
     step(&mut body, MoveIntent::default(), DT, &world, &content.blocks);
     assert_eq!(body.state, BodyState::Standing);
@@ -472,14 +496,14 @@ fn crawlers_dont_fall_off_edges() {
     let mut body = Body::player(DVec3::new(0.5, 0.5, 0.0));
     step(&mut body, MoveIntent::default(), DT, &world, &content.blocks);
     // Crawling diagonally at the edge: stops at it, and slides along it.
-    let crawl = MoveIntent { direction: DVec2::new(1.0, 1.0).normalize(), dive: true, ..Default::default() };
+    let crawl = MoveIntent { direction: DVec2::new(1.0, 1.0).normalize(), vertical: UpDown::DOWN };
     run(&mut body, crawl, 4.0, &world, &content);
     assert_eq!(body.state, BodyState::Crawling);
     assert!(body.on_ground && body.pos.z.abs() < 1e-3, "still on the platform: {:?}", body.pos);
     assert!(body.pos.x > 3.0 && body.pos.x < 3.0 + PLAYER_HALF_WIDTH, "at the very edge: {}", body.pos.x);
     assert!(body.pos.y > 3.0, "slid along the edge: {}", body.pos.y);
-    // Holding Space drops off it, still crawling.
-    let drop = MoveIntent { direction: DVec2::X, jump: true, dive: true };
+    // Pressing Space too drops off it, still crawling.
+    let drop = MoveIntent { direction: DVec2::X, vertical: UpDown { up: true, down: true, up_last: true } };
     run(&mut body, drop, 1.0, &world, &content);
     assert!(body.on_ground && (body.pos.z + 5.0).abs() < 1e-3, "dropped down: {:?}", body.pos);
     assert_eq!(body.state, BodyState::Crawling);
@@ -490,11 +514,17 @@ fn no_getting_out_onto_banks_higher_than_a_jump() {
     let (content, world) = shallows_with_bank(1);
     // Standing and jumping.
     let mut body = Body::player(DVec3::new(-2.5, 0.5, -1.0));
-    let jump_east = MoveIntent { direction: DVec2::X, jump: true, dive: false };
+    let jump_east = MoveIntent { direction: DVec2::X, vertical: UpDown::UP };
     run(&mut body, jump_east, 3.0, &world, &content);
     assert!(body.pos.x < 0.0, "still in the water: {:?}", body.pos);
     // Lying down (diving), then swimming up against the bank.
-    step(&mut body, MoveIntent { dive: true, ..jump_east }, DT, &world, &content.blocks);
+    step(
+        &mut body,
+        MoveIntent { vertical: UpDown { up: true, down: true, up_last: false }, ..jump_east },
+        DT,
+        &world,
+        &content.blocks,
+    );
     assert_eq!(body.state, BodyState::Swimming);
     let mut highest: f64 = f64::MIN;
     for _ in 0..180 {
@@ -523,7 +553,7 @@ fn no_jumping_near_submerged_walls() {
     // Swim up along the wall, pushing against it: only ever at swimming speed, then over the
     // top once clear of it.
     let mut body = Body { state: BodyState::Swimming, ..Body::player(DVec3::new(-0.5, 0.5, 2.0)) };
-    let up_and_on = MoveIntent { direction: DVec2::X, jump: true, dive: false };
+    let up_and_on = MoveIntent { direction: DVec2::X, vertical: UpDown::UP };
     let mut largest_rise: f64 = 0.0;
     for _ in 0..600 {
         let z = body.pos.z;

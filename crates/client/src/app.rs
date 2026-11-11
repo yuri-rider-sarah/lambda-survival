@@ -1,16 +1,16 @@
-//! The windowed client: window, input and the frame loop.
+//! The windowed client: window, input events and the frame loop.
 
 use crate::game::Game;
+use crate::input::{Action, Controls};
 use crate::player::{MoveInput, MoveMode};
 use crate::render::{self, Renderer};
-use rustc_hash::FxHashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::PhysicalKey;
 use winit::window::{CursorGrabMode, Window, WindowId};
 
 /// Radians of rotation per pixel of mouse movement.
@@ -29,7 +29,7 @@ struct App {
     game: Game,
     view_distance: f32,
     running: Option<Running>,
-    keys: FxHashSet<KeyCode>,
+    controls: Controls,
     grabbed: bool,
     last_frame: Instant,
     frames: u32,
@@ -52,7 +52,7 @@ pub fn run(game: Game, view_distance: f32) -> anyhow::Result<Game> {
         game,
         view_distance,
         running: None,
-        keys: FxHashSet::default(),
+        controls: Controls::default(),
         grabbed: false,
         last_frame: Instant::now(),
         frames: 0,
@@ -118,15 +118,12 @@ impl App {
     }
 
     fn move_input(&self) -> MoveInput {
-        let axis = |pos: KeyCode, neg: KeyCode| {
-            self.keys.contains(&pos) as i32 as f32 - self.keys.contains(&neg) as i32 as f32
-        };
+        let c = &self.controls;
         MoveInput {
-            forward: axis(KeyCode::KeyW, KeyCode::KeyS),
-            right: axis(KeyCode::KeyD, KeyCode::KeyA),
-            up: self.keys.contains(&KeyCode::Space),
-            down: self.keys.contains(&KeyCode::ShiftLeft),
-            fast: self.keys.contains(&KeyCode::ControlLeft),
+            forward: c.axis(Action::Forward, Action::Back),
+            right: c.axis(Action::Right, Action::Left),
+            vertical: c.up_down(),
+            fast: c.held(Action::Fast),
         }
     }
 
@@ -206,20 +203,14 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::KeyboardInput {
-                event: KeyEvent { physical_key: PhysicalKey::Code(code), state, repeat, .. },
-                ..
+                event: KeyEvent { physical_key: PhysicalKey::Code(code), state, .. }, ..
             } => match state {
-                ElementState::Pressed => {
-                    match code {
-                        KeyCode::Escape => self.set_grab(false),
-                        KeyCode::KeyF if !repeat => self.game.player.toggle_fly(),
-                        _ => {}
-                    }
-                    self.keys.insert(code);
-                }
-                ElementState::Released => {
-                    self.keys.remove(&code);
-                }
+                ElementState::Pressed => match self.controls.key_down(code) {
+                    Some(Action::ReleaseMouse) => self.set_grab(false),
+                    Some(Action::ToggleFlight) => self.game.player.toggle_fly(),
+                    _ => {}
+                },
+                ElementState::Released => self.controls.key_up(code),
             },
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 if !self.grabbed {
@@ -227,7 +218,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(false) => {
-                self.keys.clear();
+                self.controls.release_all();
                 self.set_grab(false);
             }
             WindowEvent::RedrawRequested => {

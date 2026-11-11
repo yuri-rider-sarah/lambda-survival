@@ -6,7 +6,7 @@
 
 use crate::world::ClientWorld;
 use glam::{DVec2, DVec3};
-use lambda_core::physics::{self, Body, BodyState, MoveIntent};
+use lambda_core::physics::{self, Body, BodyState, MoveIntent, UpDown};
 use lambda_core::time::TICK_DURATION;
 
 /// Free-flight speeds (blocks/s).
@@ -18,16 +18,15 @@ const MAX_TICKS_PER_FRAME: u32 = 10;
 /// Time constant of the eyes gliding to their new height after it changes (seconds).
 const EYE_HEIGHT_SMOOTHING: f64 = 0.08;
 
-/// Movement keys for one frame, relative to where the player looks.
+/// Movement controls for one frame. Horizontal movement is relative to where the player looks;
+/// what up and down mean depends on the movement mode and the body's state.
 #[derive(Default, Clone, Copy)]
 pub struct MoveInput {
+    /// Forward (1), back (-1) or neither.
     pub forward: f32,
+    /// Right (1), left (-1) or neither.
     pub right: f32,
-    /// Space: jump, swim up, drop off a ledge while crawling, fly up. Separate from `down`, since
-    /// both can be held at once.
-    pub up: bool,
-    /// Shift: crawl, dive, fly down.
-    pub down: bool,
+    pub vertical: UpDown,
     /// Faster flight.
     pub fast: bool,
 }
@@ -123,8 +122,7 @@ impl Player {
         match self.mode {
             MoveMode::Fly => {
                 let speed = if input.fast { FLY_SPEED_FAST } else { FLY_SPEED };
-                let vertical = input.up as i32 - input.down as i32;
-                let velocity = direction.extend(vertical as f64).normalize_or_zero() * speed;
+                let velocity = direction.extend(input.vertical.net() as f64).normalize_or_zero() * speed;
                 self.body.pos += velocity * dt;
             }
             MoveMode::Walk => {
@@ -132,7 +130,7 @@ impl Player {
                 if !world.is_loaded_at(self.body.pos.x, self.body.pos.y) {
                     return;
                 }
-                let intent = MoveIntent { direction, jump: input.up, dive: input.down };
+                let intent = MoveIntent { direction, vertical: input.vertical };
                 let (eye_height, eye) = (self.body.eye_height(), self.current_eye().z);
                 physics::step(&mut self.body, intent, dt, world, world.blocks());
                 if self.body.eye_height() != eye_height {
@@ -202,7 +200,7 @@ mod tests {
         assert_eq!(player.body.pos, start, "no falling into unloaded terrain");
 
         player.toggle_fly();
-        let up = MoveInput { up: true, ..Default::default() };
+        let up = MoveInput { vertical: UpDown::UP, ..Default::default() };
         for _ in 0..30 {
             player.update(1.0 / 60.0, up, 0.0, &world);
         }

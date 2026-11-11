@@ -4,6 +4,7 @@
 //! Each step integrates velocity, then moves the box one axis at a time (Z first), stopping at
 //! solid blocks, so bodies slide along walls instead of sticking to them.
 //!
+//! - `intent`: the movement controls, as the physics sees them.
 //! - `collision`: sweeping boxes against solid blocks, and box/cell queries.
 //! - `liquid`: submersion, swimming, and when bodies can jump out of liquids.
 //! - `state`: the body's state machine: standing, jumping, swimming, crawling, climbing out.
@@ -12,11 +13,14 @@
 //! non-canonical, since block lookups wrap it.
 
 mod collision;
+mod intent;
 mod liquid;
 mod state;
 
 use crate::{BlockPos, BlockRegistry, BlockState};
 use glam::{DVec2, DVec3};
+
+pub use intent::{MoveIntent, UpDown};
 
 /// Gravitational acceleration (blocks/s²).
 pub const GRAVITY: f64 = 32.0;
@@ -73,17 +77,6 @@ pub const JUMP_OUT_DEPTH: f64 = 1.0;
 /// blocks as solid.
 pub trait BlockSource {
     fn block_at(&self, pos: BlockPos) -> Option<BlockState>;
-}
-
-/// What the body wants to do this step.
-#[derive(Copy, Clone, Debug, Default)]
-pub struct MoveIntent {
-    /// Desired horizontal direction in world space (x east, y north); length ≤ 1.
-    pub direction: DVec2,
-    /// Jump (on the ground), swim up (in liquid), or drop off a ledge (crawling).
-    pub jump: bool,
-    /// Dive (swim down faster, in liquid) or crawl (on the ground).
-    pub dive: bool,
 }
 
 /// What a body is doing, which also sets the size of its box. The moves between states are in
@@ -212,7 +205,8 @@ pub fn step(body: &mut Body, intent: MoveIntent, dt: f64, world: &impl BlockSour
         if moved != wanted && axis != 2 {
             body.wall[axis] = wanted.signum();
         }
-        if axis != 2 && body.state == BodyState::Crawling && body.on_ground && !intent.jump {
+        // Holding up (even if down was pressed later) drops a crawler off ledges.
+        if axis != 2 && body.state == BodyState::Crawling && body.on_ground && !intent.vertical.up {
             moved = collision::keep_supported(body, axis, moved, CRAWL_EDGE_DROP, world, blocks);
         }
         body.pos[axis] += moved;

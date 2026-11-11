@@ -90,33 +90,36 @@ pub(super) fn touch_down(
     }
 }
 
+/// Up and down are exclusive here: whichever was pressed last counts.
 fn standing(body: &mut Body, intent: MoveIntent, world: &impl BlockSource, blocks: &BlockRegistry) -> bool {
+    let (up, down) = (intent.vertical.wants_up(), intent.vertical.wants_down());
     if body.submersion > 0.0 {
         // Lying down to swim takes precedence; where it doesn't happen (shallows), Space jumps
         // if it can.
-        if (intent.jump || intent.dive) && lie_down_to_swim(body, intent.dive) {
+        if (up || down) && lie_down_to_swim(body, down) {
             return true;
         }
-        if intent.jump && (body.on_ground || liquid::can_jump_out(body, world, blocks)) {
+        if up && (body.on_ground || liquid::can_jump_out(body, world, blocks)) {
             jump(body, BodyState::Jumping);
         }
         false
-    } else if intent.dive && body.on_ground {
+    } else if down && body.on_ground {
         body.state = BodyState::Crawling; // Lying down with the feet put always fits.
         true
     } else {
-        if intent.jump && body.on_ground {
+        if up && body.on_ground {
             jump(body, BodyState::Jumping);
         }
         false
     }
 }
 
+/// Up and down are exclusive here: whichever was pressed last counts.
 fn swimming(body: &mut Body, intent: MoveIntent, world: &impl BlockSource, blocks: &BlockRegistry) -> bool {
-    if intent.jump && liquid::can_jump_out(body, world, blocks) {
+    if intent.vertical.wants_up() && liquid::can_jump_out(body, world, blocks) {
         jump(body, BodyState::ClimbingOut);
         false
-    } else if !intent.jump && !intent.dive {
+    } else if intent.vertical.net() == 0 {
         // Stand with the eyes level, unless the floor is in the way.
         let drop = sweep(body, 2, -EYE_DROP, world, blocks);
         stand_up(body, drop, world, blocks)
@@ -125,10 +128,10 @@ fn swimming(body: &mut Body, intent: MoveIntent, world: &impl BlockSource, block
     }
 }
 
-/// A lying body out of liquids: stands up (feet put) unless Shift is held or there's no room,
-/// and crawls otherwise.
+/// A lying body out of liquids: stands up (feet put) unless Shift is held (even if Space was
+/// pressed later: that drops off ledges) or there's no room, and crawls otherwise.
 fn lying_on_land(body: &mut Body, intent: MoveIntent, world: &impl BlockSource, blocks: &BlockRegistry) -> bool {
-    if !intent.dive && stand_up(body, 0.0, world, blocks) {
+    if !intent.vertical.down && stand_up(body, 0.0, world, blocks) {
         return true;
     }
     body.state = BodyState::Crawling;

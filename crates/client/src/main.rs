@@ -14,6 +14,7 @@ mod app;
 mod camera;
 mod game;
 mod headless;
+mod input;
 mod player;
 mod render;
 mod session;
