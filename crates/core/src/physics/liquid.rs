@@ -69,8 +69,9 @@ pub(super) fn can_jump_out(body: &Body, world: &impl BlockSource, blocks: &Block
     let reach = (body.wall.normalize() * 0.5).extend(0.0);
     let solid = |s: Option<BlockState>| is_solid(s, blocks);
     let wet_or_solid = |s: Option<BlockState>| is_solid(s, blocks) || s.is_some_and(|s| blocks.is_liquid(s));
-    // The spot on the bank must be dry ground with room for the body (jumping, so upright).
-    let at = Body { pos: DVec3::new(body.pos.x, body.pos.y, surface) + reach, state: BodyState::Jumping, ..*body };
+    // The spot on the bank must be dry ground with room for the body (in its current box:
+    // swimmers climb out lying, so they fit under overhangs).
+    let at = Body { pos: DVec3::new(body.pos.x, body.pos.y, surface) + reach, ..*body };
     let room = !any_cell(at.min(), at.max(), world, wet_or_solid);
     let ground = any_cell(at.min() - DVec3::Z, at.max().with_z(surface), world, solid);
     room && ground

@@ -2,8 +2,8 @@
 //!
 //! `lambda_client [--world <dir>] [--seed <u64>] [--view-radius <chunks>]`
 //!
-//! Controls: WASD walk, Space jump / swim up, Shift dive, mouse look (click to capture, Esc to
-//! release), F toggles free flight (Space/Shift up and down, Ctrl faster).
+//! Controls: WASD walk, Space jump / swim up, Shift crawl / dive (Space drops off ledges while
+//! crawling), mouse look (click to capture, Esc to release), F toggles free flight (Space/Shift up and down, Ctrl faster).
 //!
 //! Off-screen capture for development: `--screenshot <file.png>` renders one frame once the
 //! view has loaded, then exits. Combine with `--pos x,y,z`, `--look yaw,pitch` (degrees),

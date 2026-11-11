@@ -6,7 +6,7 @@
 //!
 //! - `collision`: sweeping boxes against solid blocks, and box/cell queries.
 //! - `liquid`: submersion, swimming, and when bodies can jump out of liquids.
-//! - `state`: the body's state machine: standing, jumping and swimming.
+//! - `state`: the body's state machine: standing, jumping, swimming, crawling, climbing out.
 //!
 //! Units: blocks and seconds. Positions are `f64` (the world is large); X may be
 //! non-canonical, since block lookups wrap it.
@@ -28,15 +28,20 @@ pub const TERMINAL_VELOCITY: f64 = 90.0;
 pub const PLAYER_HALF_WIDTH: f64 = 0.3;
 pub const PLAYER_HEIGHT: f64 = 1.8;
 pub const PLAYER_EYE_HEIGHT: f64 = 1.62;
-/// The player's height and eye height while swimming (blocks). A swimmer lies in the water;
-/// the box approximates that with a short box, since boxes don't rotate. Short enough to float
-/// over the floor of one-block shallows and to fit through one-block gaps. The eyes are kept
-/// 0.1 under the top so the camera doesn't poke into a ceiling.
-pub const SWIM_HEIGHT: f64 = 0.9;
-pub const SWIM_EYE_HEIGHT: f64 = 0.8;
+/// The player's height and eye height while lying (swimming or crawling; blocks). The box
+/// approximates the lying body with a short box, since boxes don't rotate. Short enough to
+/// float over the floor of one-block shallows and to fit through one-block gaps. The eyes are
+/// kept 0.1 under the top so the camera doesn't poke into a ceiling.
+pub const LYING_HEIGHT: f64 = 0.9;
+pub const LYING_EYE_HEIGHT: f64 = 0.8;
 
-/// Walking speed (blocks/s).
+/// Walking and crawling speed (blocks/s).
 pub const WALK_SPEED: f64 = 4.3;
+pub const CRAWL_SPEED: f64 = 1.5;
+/// Deepest drop a crawler on the ground moves over (blocks): they stop at deeper edges instead
+/// of falling off, unless they hold Space to drop. Under a block, so any one-block edge stops
+/// them.
+pub const CRAWL_EDGE_DROP: f64 = 0.5;
 /// How quickly walking velocity follows the input on the ground and in the air (blocks/s²).
 /// On the ground this also brakes when no key is held.
 pub const GROUND_ACCELERATION: f64 = 50.0;
@@ -75,9 +80,9 @@ pub trait BlockSource {
 pub struct MoveIntent {
     /// Desired horizontal direction in world space (x east, y north); length ≤ 1.
     pub direction: DVec2,
-    /// Jump (on the ground) or swim up (in liquid).
+    /// Jump (on the ground), swim up (in liquid), or drop off a ledge (crawling).
     pub jump: bool,
-    /// Dive: swim down faster (in liquid).
+    /// Dive (swim down faster, in liquid) or crawl (on the ground).
     pub dive: bool,
 }
 
@@ -90,9 +95,14 @@ pub enum BodyState {
     Standing,
     /// Upright, in a jump from its start until it touches down. Can't jump again meanwhile.
     Jumping,
-    /// Lying in a liquid while swimming up or diving (see [`SWIM_HEIGHT`]). Swimmers stay in
+    /// Lying in a liquid while swimming up or diving (see [`LYING_HEIGHT`]). Swimmers stay in
     /// this state until they have room to stand.
     Swimming,
+    /// Lying on land, out of liquids: while Shift is held, or until there's room to stand.
+    /// Crawlers don't fall off edges unless they hold Space (see [`CRAWL_EDGE_DROP`]).
+    Crawling,
+    /// Lying, in a jump out of a liquid onto a bank, until it touches down.
+    ClimbingOut,
 }
 
 impl BodyState {
@@ -100,7 +110,7 @@ impl BodyState {
     pub fn height(self) -> f64 {
         match self {
             BodyState::Standing | BodyState::Jumping => PLAYER_HEIGHT,
-            BodyState::Swimming => SWIM_HEIGHT,
+            BodyState::Swimming | BodyState::Crawling | BodyState::ClimbingOut => LYING_HEIGHT,
         }
     }
 
@@ -108,7 +118,7 @@ impl BodyState {
     pub fn eye_height(self) -> f64 {
         match self {
             BodyState::Standing | BodyState::Jumping => PLAYER_EYE_HEIGHT,
-            BodyState::Swimming => SWIM_EYE_HEIGHT,
+            BodyState::Swimming | BodyState::Crawling | BodyState::ClimbingOut => LYING_EYE_HEIGHT,
         }
     }
 }
@@ -173,13 +183,12 @@ pub fn step(body: &mut Body, intent: MoveIntent, dt: f64, world: &impl BlockSour
     let in_liquid = body.submersion > 0.0;
 
     // Horizontal: accelerate towards the desired velocity.
-    let (speed, acceleration) = if in_liquid {
-        (SWIM_SPEED, GROUND_ACCELERATION)
-    } else if body.on_ground {
-        (WALK_SPEED, GROUND_ACCELERATION)
-    } else {
-        (WALK_SPEED, AIR_ACCELERATION)
+    let speed = match body.state {
+        _ if in_liquid => SWIM_SPEED,
+        BodyState::Crawling => CRAWL_SPEED,
+        _ => WALK_SPEED,
     };
+    let acceleration = if in_liquid || body.on_ground { GROUND_ACCELERATION } else { AIR_ACCELERATION };
     let desired = intent.direction.clamp_length_max(1.0) * speed;
     let horizontal = body.vel.truncate();
     let change = (desired - horizontal).clamp_length_max(acceleration * dt);
@@ -199,17 +208,20 @@ pub fn step(body: &mut Body, intent: MoveIntent, dt: f64, world: &impl BlockSour
     body.wall = DVec2::ZERO;
     for axis in [2, 0, 1] {
         let wanted = body.vel[axis] * dt;
-        let moved = collision::sweep(body, axis, wanted, world, blocks);
+        let mut moved = collision::sweep(body, axis, wanted, world, blocks);
+        if moved != wanted && axis != 2 {
+            body.wall[axis] = wanted.signum();
+        }
+        if axis != 2 && body.state == BodyState::Crawling && body.on_ground && !intent.jump {
+            moved = collision::keep_supported(body, axis, moved, CRAWL_EDGE_DROP, world, blocks);
+        }
         body.pos[axis] += moved;
         if moved != wanted {
+            body.vel[axis] = 0.0;
             if axis == 2 {
                 body.on_ground = wanted < 0.0;
-                state::touch_down(body);
+                state::touch_down(body, intent, world, blocks);
             }
-            if axis != 2 {
-                body.wall[axis] = wanted.signum();
-            }
-            body.vel[axis] = 0.0;
         }
     }
 }

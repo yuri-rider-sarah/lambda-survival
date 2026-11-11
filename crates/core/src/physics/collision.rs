@@ -4,6 +4,10 @@ use super::{BlockSource, Body};
 use crate::{BlockPos, BlockRegistry, BlockState};
 use glam::DVec3;
 
+/// Bisection steps when finding how far a body can move before losing support (each halves
+/// the uncertainty).
+const SUPPORT_SEARCH_STEPS: u32 = 12;
+
 /// Gap kept between a body and the blocks it touches, so it never ends up inside them through
 /// rounding.
 const SKIN: f64 = 1e-4;
@@ -77,4 +81,35 @@ pub(super) fn for_each_cell(lo: DVec3, hi: DVec3, mut f: impl FnMut(BlockPos)) {
 /// Whether the body overlaps no solid block.
 pub(super) fn fits(body: &Body, world: &impl BlockSource, blocks: &BlockRegistry) -> bool {
     !any_cell(body.min(), body.max(), world, |s| is_solid(s, blocks))
+}
+
+/// How much of a horizontal move `delta` along `axis` the body can make while keeping ground
+/// within `max_drop` under it (so it doesn't walk off an edge). Assumes it has ground now.
+pub(super) fn keep_supported(
+    body: &Body,
+    axis: usize,
+    delta: f64,
+    max_drop: f64,
+    world: &impl BlockSource,
+    blocks: &BlockRegistry,
+) -> f64 {
+    let supported = |d: f64| {
+        let mut moved = *body;
+        moved.pos[axis] += d;
+        sweep(&moved, 2, -max_drop, world, blocks) > -max_drop
+    };
+    if delta == 0.0 || supported(delta) {
+        return delta;
+    }
+    // Bisect on the fraction of the move: `lo` keeps support, `hi` doesn't.
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..SUPPORT_SEARCH_STEPS {
+        let mid = (lo + hi) / 2.0;
+        if supported(delta * mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    delta * lo
 }

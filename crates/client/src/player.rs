@@ -23,8 +23,11 @@ const EYE_HEIGHT_SMOOTHING: f64 = 0.08;
 pub struct MoveInput {
     pub forward: f32,
     pub right: f32,
-    /// Up (Space: jump, swim up, fly up) or down (Shift: dive, fly down).
-    pub up: f32,
+    /// Space: jump, swim up, drop off a ledge while crawling, fly up. Separate from `down`, since
+    /// both can be held at once.
+    pub up: bool,
+    /// Shift: crawl, dive, fly down.
+    pub down: bool,
     /// Faster flight.
     pub fast: bool,
 }
@@ -120,7 +123,8 @@ impl Player {
         match self.mode {
             MoveMode::Fly => {
                 let speed = if input.fast { FLY_SPEED_FAST } else { FLY_SPEED };
-                let velocity = direction.extend(input.up as f64).normalize_or_zero() * speed;
+                let vertical = input.up as i32 - input.down as i32;
+                let velocity = direction.extend(vertical as f64).normalize_or_zero() * speed;
                 self.body.pos += velocity * dt;
             }
             MoveMode::Walk => {
@@ -128,7 +132,7 @@ impl Player {
                 if !world.is_loaded_at(self.body.pos.x, self.body.pos.y) {
                     return;
                 }
-                let intent = MoveIntent { direction, jump: input.up > 0.0, dive: input.up < 0.0 };
+                let intent = MoveIntent { direction, jump: input.up, dive: input.down };
                 let (eye_height, eye) = (self.body.eye_height(), self.current_eye().z);
                 physics::step(&mut self.body, intent, dt, world, world.blocks());
                 if self.body.eye_height() != eye_height {
@@ -198,7 +202,7 @@ mod tests {
         assert_eq!(player.body.pos, start, "no falling into unloaded terrain");
 
         player.toggle_fly();
-        let up = MoveInput { up: 1.0, ..Default::default() };
+        let up = MoveInput { up: true, ..Default::default() };
         for _ in 0..30 {
             player.update(1.0 / 60.0, up, 0.0, &world);
         }

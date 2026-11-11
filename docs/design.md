@@ -252,27 +252,37 @@ Rules:
   horizon. Fog takes the sky colour in its direction, so it picks up the glow too. The sun is
   clipped at the horizon.
 - **Player movement** (`lambda_core::physics`, shared with the server for later validation):
-  - The player is a 0.6 × 0.6 × 1.8 box with eyes at 1.62 when standing, and 0.6 × 0.6 × 0.9
-    with eyes at 0.8 when swimming (lying in the water; boxes don't rotate, so a short box
+  - The player is a 0.6 × 0.6 × 1.8 box with eyes at 1.62 when upright, and 0.6 × 0.6 × 0.9
+    with eyes at 0.8 when lying (swimming or crawling; boxes don't rotate, so a short box
     stands in for the lying body).
   - Each step integrates velocity, then moves one axis at a time (Z first), stopping at solid
     blocks, so the player slides along walls. Unknown (unloaded) blocks count as solid.
   - Walking accelerates towards 4.3 blocks/s, with weaker control in the air. A jump rises
     1.25 blocks. Gravity is 32 blocks/s².
-  - **State machine** (`BodyState`: standing, jumping, swimming; the box depends on it):
-    the player swims (lies down) only while in a liquid and swimming up (Space) or
-    diving (Shift), and stands otherwise: sinking, on the bottom, wading, or out of the
-    liquid. Lying down keeps the eyes level (but no higher than floating). Swimming up never
-    lowers the eyes: where lying down would (shallows, where a swimmer floats lower than a
-    stander's eyes), the player stays standing and Space jumps. Diving lies down at the float
-    depth there instead. Standing up needs room; in a liquid it keeps the eyes level unless
-    the floor is in the way, and out of it keeps the feet put. So swimmers pass through
-    one-block gaps (diving into ones underwater) and stay low in one-high spaces until they
-    reach headroom. The client glides the camera to the new eye height (time constant
-    0.08 s). Crawling on land could reuse this later. A jump is its own state (upright): from
-    its start until it touches down (on the ground, back into a liquid from the air, or
-    against a ceiling) the body can't jump again or swim, so a jump under way isn't boosted.
-    A swimmer jumping out stands up (feet put) as the jump starts.
+  - **State machine** (`BodyState`, in `physics::state`; the box depends on the state).
+    Prefer explicit states like this to piles of conditions on velocity or position.
+    - *Standing* (upright): on the ground, falling, sinking or wading.
+    - *Jumping* (upright): from a jump's start until it touches down (on the ground, back
+      into a liquid from the air, or against a ceiling). No jumping again or lying down
+      meanwhile, so a jump under way isn't boosted.
+    - *Swimming* (lying, only in a liquid): while swimming up (Space) or diving (Shift).
+      Lying down keeps the eyes level (but no higher than floating). Swimming up never
+      lowers the eyes: where lying down would (shallows, where a swimmer floats lower than
+      a stander's eyes), the player stays standing and Space jumps. Diving lies down at the
+      float depth there instead. Letting go stands up with the eyes level (unless the floor
+      is in the way), once there's room.
+    - *Crawling* (lying, only out of liquids): Shift on the ground lies down with the feet
+      put; letting go stands up once there's room. Crawling is slower (1.5 blocks/s), can't
+      jump, and a crawler on the ground doesn't move anywhere without ground within half a
+      block below, so they stop at edges (sliding along them) instead of falling off, unless
+      they hold Space to drop down. A swimmer leaving the liquid crawls if Shift is held or
+      there's no room to stand, and stands otherwise; a crawler entering a liquid swims.
+    - *Climbing out* (lying): a swimmer's jump out of a liquid (see below). Lying, so it fits
+      under overhangs. It lands crawling if Shift is held or there's no room to stand, and
+      standing otherwise.
+    - So players pass through one-block gaps (diving into ones underwater, crawling on land)
+      and stay low in one-high spaces until they reach headroom. The client glides the
+      camera to the new eye height (time constant 0.08 s).
   - **In liquids** (the block's `liquid` flag), in any state: reduced gravity, drag and
     slower movement. Holding Space acts like buoyancy for swimmers: a critically damped
     spring towards a float depth, so they rise and settle without bouncing. At the float
@@ -282,15 +292,16 @@ Rules:
     just the blocks the box overlaps.
   - **Getting out** is by jumping, the same jump as on land (slowed a little by drag while
     in the liquid), so nothing higher than a jump is reachable. In a liquid, standing or
-    swimming, Space jumps when standing on the bottom of shallows, or when pushing against a wall with
-    a dry bank level with the surface, feet at most 1 block under (the floor of one-deep
-    shallows, from which the jump still clears the bank). So a player sinking into shallows
+    swimming (which climbs out lying), Space jumps when standing on the bottom of shallows,
+    or when pushing against a wall with a dry bank level with the surface, feet at most 1
+    block under (the floor of one-deep shallows, from which the jump still clears the
+    bank). So a player sinking into shallows
     next to a bank jumps out without touching the bottom. Banks a block above the surface
     aren't reachable: only a body falling back near the surface could reach them, and that
     would be a double jump. Elsewhere, against plain walls or underwater, Space just swims
     up.
-  - Prefer explicit states like `BodyState` to piles of conditions on velocity or position.
-  - The body state isn't sent to the server yet; it will need to be once other players are drawn.
+  - The body state isn't sent to the server yet; it will need to be once other players are
+    drawn.
   - The client steps physics at the 60 Hz tick rate and interpolates the camera between
     ticks. It doesn't simulate while the player's own column is unloaded.
   - F toggles free flight (debug). Screenshot mode always flies.

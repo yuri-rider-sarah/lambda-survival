@@ -156,42 +156,6 @@ fn swimming() {
 }
 
 #[test]
-fn jumps_out_of_deep_water_onto_a_level_bank() {
-    let (content, mut world) = setup();
-    let water = content.blocks.default_state_of("water");
-    // Ground up to z = 1 (top at 1). For x < 0, a deep pool with its surface level with the
-    // bank.
-    world.ground = 1;
-    for x in -6..0 {
-        for y in -3..3 {
-            for z in -3..1 {
-                world.blocks.insert(BlockPos::new(x, y, z), water);
-            }
-        }
-    }
-    let mut body = Body::player(DVec3::new(-3.5, 0.5, -1.0));
-    let out = MoveIntent { direction: DVec2::X, jump: true, dive: false };
-    // Until landing on the bank (after which Space jumps on land).
-    let mut highest: f64 = f64::MIN;
-    let mut previous = body.state;
-    for _ in 0..240 {
-        step(&mut body, out, DT, &world, &content.blocks);
-        highest = highest.max(body.pos.z);
-        if previous == BodyState::Swimming && body.state != BodyState::Swimming {
-            assert_eq!(body.state, BodyState::Jumping, "jumps straight out of swimming");
-        }
-        previous = body.state;
-        if body.on_ground && body.pos.x > 0.0 {
-            break;
-        }
-    }
-    assert!(body.pos.x > 0.0 && (body.pos.z - 1.0).abs() < 1e-3, "on the bank: {:?}", body.pos);
-    assert_eq!(body.state, BodyState::Standing, "stood up on the bank");
-    let float = 1.0 - SWIM_FLOAT_DEPTH;
-    assert!(highest < float + JUMP_HEIGHT, "no higher than a jump: {highest}");
-}
-
-#[test]
 fn no_jumping_against_walls_without_a_bank() {
     let (content, mut world) = setup();
     let water = content.blocks.default_state_of("water");
@@ -370,12 +334,14 @@ fn swims_through_one_block_gaps_and_stands_up_when_there_is_room() {
     assert_eq!(body.state, BodyState::Swimming);
     run(&mut body, east, 3.0, &world, &content);
     assert!(body.pos.x > 4.5, "through the gap: {:?}", body.pos);
-    let mut stood_in_tunnel = false;
-    for _ in 0..(2.0 / DT) as usize {
+    // Letting go of Shift in the dry tunnel: crawling until there's room to stand.
+    let east = MoveIntent { direction: DVec2::X, ..Default::default() };
+    for _ in 0..(4.0 / DT) as usize {
         step(&mut body, east, DT, &world, &content.blocks);
-        stood_in_tunnel |= body.state == BodyState::Standing && body.pos.x < 8.0 - PLAYER_HALF_WIDTH;
+        if body.pos.x < 8.0 - PLAYER_HALF_WIDTH && body.submersion == 0.0 {
+            assert_eq!(body.state, BodyState::Crawling, "crawls under the tunnel roof");
+        }
     }
-    assert!(!stood_in_tunnel, "no standing up under the tunnel roof");
     assert!(body.pos.x > 8.5, "through the tunnel: {:?}", body.pos);
     assert_eq!(body.state, BodyState::Standing, "stood up in the room");
 }
@@ -419,6 +385,104 @@ fn jumps_out_while_sinking_into_shallows() {
     }
     assert!(body.pos.x > 0.0 && body.pos.z.abs() < 1e-3, "on the bank: {:?}", body.pos);
     assert!(lowest > -1.0 + 0.05, "jumped before the bottom: {lowest}");
+}
+
+/// Deep water (surface at z = 0) for x < 0, and a bank at x >= 0 with its top level with the
+/// surface. With `overhang`, a stone roof over the bank leaves only a one-block gap on it.
+fn deep_water_with_level_bank(overhang: bool) -> (Content, TestWorld) {
+    let (content, mut world) = pool(3);
+    for y in -20..20 {
+        for x in 0..20 {
+            for z in -3..0 {
+                world.blocks.insert(BlockPos::new(x, y, z), world.stone);
+            }
+            if overhang {
+                world.blocks.insert(BlockPos::new(x, y, 1), world.stone);
+            }
+        }
+    }
+    (content, world)
+}
+
+/// Swims up to the bank and jumps out, holding `while_jumping` from take-off until landing.
+/// Checks the swimmer goes straight to climbing out, no higher than a jump. Returns the body
+/// once it has landed on the bank.
+fn climb_out(world: &TestWorld, content: &Content, while_jumping: MoveIntent) -> Body {
+    let mut body = Body::player(DVec3::new(-2.5, 0.5, -1.0));
+    let out = MoveIntent { direction: DVec2::X, jump: true, dive: false };
+    let mut previous = body.state;
+    for _ in 0..600 {
+        let intent = if body.state == BodyState::ClimbingOut { while_jumping } else { out };
+        step(&mut body, intent, DT, world, &content.blocks);
+        if previous == BodyState::Swimming && body.state != BodyState::Swimming {
+            assert_eq!(body.state, BodyState::ClimbingOut, "jumps straight out of swimming");
+        }
+        previous = body.state;
+        assert!(body.pos.z < -SWIM_FLOAT_DEPTH + JUMP_HEIGHT, "no higher than a jump: {:?}", body.pos);
+        if body.pos.x > 0.0 && body.on_ground {
+            assert!(body.pos.z.abs() < 1e-3, "on the bank: {:?}", body.pos);
+            return body;
+        }
+    }
+    panic!("never got out: {body:?}");
+}
+
+#[test]
+fn climbs_out_onto_a_level_bank_standing_or_crawling() {
+    let east = MoveIntent { direction: DVec2::X, ..Default::default() };
+    let (content, world) = deep_water_with_level_bank(false);
+    assert_eq!(climb_out(&world, &content, east).state, BodyState::Standing);
+    let crawl_east = MoveIntent { dive: true, ..east };
+    assert_eq!(climb_out(&world, &content, crawl_east).state, BodyState::Crawling, "Shift held");
+    // Under an overhang: no room to stand.
+    let (content, world) = deep_water_with_level_bank(true);
+    assert_eq!(climb_out(&world, &content, east).state, BodyState::Crawling, "no room");
+}
+
+#[test]
+fn crawls_with_shift_and_stands_up_without() {
+    let (content, world) = setup();
+    let mut body = Body::player(DVec3::new(0.5, 0.5, 0.0));
+    step(&mut body, MoveIntent::default(), DT, &world, &content.blocks);
+    let crawl = MoveIntent { direction: DVec2::X, dive: true, ..Default::default() };
+    step(&mut body, crawl, DT, &world, &content.blocks);
+    assert_eq!(body.state, BodyState::Crawling);
+    assert!(body.pos.z.abs() < 1e-3, "feet stay put: {}", body.pos.z);
+    run(&mut body, crawl, 1.0, &world, &content);
+    assert!((body.vel.x - CRAWL_SPEED).abs() < 1e-9, "crawling speed: {}", body.vel.x);
+    // Space doesn't jump while crawling.
+    step(&mut body, MoveIntent { jump: true, ..crawl }, DT, &world, &content.blocks);
+    assert_eq!(body.state, BodyState::Crawling);
+    step(&mut body, MoveIntent::default(), DT, &world, &content.blocks);
+    assert_eq!(body.state, BodyState::Standing);
+}
+
+#[test]
+fn crawlers_dont_fall_off_edges() {
+    // A platform at x < 3 (top at z = 0) with a drop to z = -5 beyond it.
+    let (content, mut world) = setup();
+    world.ground = -5;
+    for x in -20..3 {
+        for y in -20..20 {
+            for z in -5..0 {
+                world.blocks.insert(BlockPos::new(x, y, z), world.stone);
+            }
+        }
+    }
+    let mut body = Body::player(DVec3::new(0.5, 0.5, 0.0));
+    step(&mut body, MoveIntent::default(), DT, &world, &content.blocks);
+    // Crawling diagonally at the edge: stops at it, and slides along it.
+    let crawl = MoveIntent { direction: DVec2::new(1.0, 1.0).normalize(), dive: true, ..Default::default() };
+    run(&mut body, crawl, 4.0, &world, &content);
+    assert_eq!(body.state, BodyState::Crawling);
+    assert!(body.on_ground && body.pos.z.abs() < 1e-3, "still on the platform: {:?}", body.pos);
+    assert!(body.pos.x > 3.0 && body.pos.x < 3.0 + PLAYER_HALF_WIDTH, "at the very edge: {}", body.pos.x);
+    assert!(body.pos.y > 3.0, "slid along the edge: {}", body.pos.y);
+    // Holding Space drops off it, still crawling.
+    let drop = MoveIntent { direction: DVec2::X, jump: true, dive: true };
+    run(&mut body, drop, 1.0, &world, &content);
+    assert!(body.on_ground && (body.pos.z + 5.0).abs() < 1e-3, "dropped down: {:?}", body.pos);
+    assert_eq!(body.state, BodyState::Crawling);
 }
 
 #[test]

@@ -124,7 +124,8 @@ impl App {
         MoveInput {
             forward: axis(KeyCode::KeyW, KeyCode::KeyS),
             right: axis(KeyCode::KeyD, KeyCode::KeyA),
-            up: axis(KeyCode::Space, KeyCode::ShiftLeft),
+            up: self.keys.contains(&KeyCode::Space),
+            down: self.keys.contains(&KeyCode::ShiftLeft),
             fast: self.keys.contains(&KeyCode::ControlLeft),
         }
     }

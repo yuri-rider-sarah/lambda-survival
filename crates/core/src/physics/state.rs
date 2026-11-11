@@ -1,31 +1,39 @@
-//! The body's state machine ([`BodyState`]): standing, jumping and swimming, and the moves
-//! between them.
+//! The body's state machine ([`BodyState`]) and the moves between states.
 //!
-//! - Standing → Jumping: Space, from the ground, or in a liquid from the bottom of shallows or
-//!   near the surface against a bank (see [`liquid::can_jump_out`]).
-//! - Jumping → Standing: touching down: on the ground, back into a liquid from the air, or
-//!   against a ceiling.
-//! - Standing → Swimming: swimming up (Space) or diving (Shift) in a liquid. Lying down keeps
-//!   the eyes level and never lowers them for swimming up: in water too shallow to float
+//! Upright states (standing box):
+//! - **Standing** → Jumping: Space, from the ground, or in a liquid from the bottom of shallows
+//!   or near the surface against a bank (see [`liquid::can_jump_out`]).
+//! - **Standing** → Swimming: swimming up (Space) or diving (Shift) in a liquid. Lying down
+//!   keeps the eyes level and never lowers them for swimming up: in water too shallow to float
 //!   higher than standing, the body stays standing (and can jump). A diver lies down anyway.
-//! - Swimming → Standing: neither swimming up nor diving, or out of the liquid, once there's
-//!   room.
-//! - Swimming → Jumping: jumping out near the surface against a bank, standing up (feet put)
-//!   to do so.
+//! - **Standing** → Crawling: Shift on the ground, out of liquids. The feet stay put.
+//! - **Jumping** → Standing: touching down: on the ground, back into a liquid from the air, or
+//!   against a ceiling.
+//!
+//! Lying states (lying box):
+//! - **Swimming** (only in a liquid) → ClimbingOut: Space near the surface against a bank.
+//! - **Swimming** → Standing: neither swimming up nor diving, once there's room. The eyes stay
+//!   level unless the floor is in the way.
+//! - **Swimming** → Crawling or Standing: out of the liquid, as when a climb out lands.
+//! - **Crawling** (only out of liquids) → Standing: Shift released, once there's room. The feet
+//!   stay put. Space doesn't jump; it lets the crawler drop off ledges (see `step`).
+//! - **Crawling** → Swimming: into a liquid.
+//! - **ClimbingOut** → Crawling or Standing: touching down (as for Jumping). Crawling if Shift
+//!   is held or there's no room to stand, so climbing out under an overhang works.
 
 use super::collision::{fits, sweep};
 use super::{
-    BlockSource, Body, BodyState, MoveIntent, PLAYER_EYE_HEIGHT, PLAYER_HEIGHT, SWIM_EYE_HEIGHT, SWIM_FLOAT_DEPTH,
-    SWIM_HEIGHT, jump_speed, liquid,
+    BlockSource, Body, BodyState, LYING_EYE_HEIGHT, LYING_HEIGHT, MoveIntent, PLAYER_EYE_HEIGHT, PLAYER_HEIGHT,
+    SWIM_FLOAT_DEPTH, jump_speed, liquid,
 };
 use crate::BlockRegistry;
 use glam::DVec3;
 
-/// How much lower the eyes sit above the feet when swimming than when standing (blocks).
-const EYE_DROP: f64 = PLAYER_EYE_HEIGHT - SWIM_EYE_HEIGHT;
+/// How much lower the eyes sit above the feet when lying than when upright (blocks).
+const EYE_DROP: f64 = PLAYER_EYE_HEIGHT - LYING_EYE_HEIGHT;
 
-// Lying down with the eyes level keeps the swimming box within the standing one, so it fits.
-const _: () = assert!(EYE_DROP >= 0.0 && EYE_DROP + SWIM_HEIGHT <= PLAYER_HEIGHT);
+// Lying down with the eyes level keeps the lying box within the upright one, so it fits.
+const _: () = assert!(EYE_DROP >= 0.0 && EYE_DROP + LYING_HEIGHT <= PLAYER_HEIGHT);
 
 /// Makes the moves the body's situation and `intent` call for, at the start of a step (a jump
 /// sets the vertical velocity). `was_in_liquid` is whether the body was in a liquid at the
@@ -39,62 +47,103 @@ pub(super) fn update(
     blocks: &BlockRegistry,
 ) -> bool {
     let in_liquid = body.submersion > 0.0;
-    if body.state == BodyState::Jumping && in_liquid && !was_in_liquid {
-        body.state = BodyState::Standing; // Splashed down.
+    let mut changed = false;
+    if in_liquid && !was_in_liquid {
+        changed = touch_down(body, intent, world, blocks); // Splashed down.
     }
-    let swimming = in_liquid && (intent.jump || intent.dive);
+    changed
+        | match body.state {
+            BodyState::Standing => standing(body, intent, world, blocks),
+            BodyState::Swimming if in_liquid => swimming(body, intent, world, blocks),
+            BodyState::Swimming => lying_on_land(body, intent, world, blocks),
+            BodyState::Crawling if in_liquid => {
+                body.state = BodyState::Swimming;
+                swimming(body, intent, world, blocks)
+            }
+            BodyState::Crawling => lying_on_land(body, intent, world, blocks),
+            BodyState::Jumping | BodyState::ClimbingOut => false,
+        }
+}
+
+/// Ends a jump (after landing, hitting a ceiling, or splashing down). Returns whether the box
+/// changed.
+pub(super) fn touch_down(
+    body: &mut Body,
+    intent: MoveIntent,
+    world: &impl BlockSource,
+    blocks: &BlockRegistry,
+) -> bool {
     match body.state {
-        BodyState::Standing => {
-            // Lying down to swim takes precedence; where it doesn't happen (shallows), Space
-            // jumps if it can.
-            if swimming && lie_down(body, intent.dive) {
-                return true;
-            }
-            if intent.jump && can_jump_standing(body, world, blocks) {
-                jump(body);
-            }
+        BodyState::Jumping => {
+            body.state = BodyState::Standing;
             false
         }
-        BodyState::Swimming if intent.jump && in_liquid && liquid::can_jump_out(body, world, blocks) => {
-            jump_out_swimming(body, world, blocks)
+        BodyState::ClimbingOut if body.submersion > 0.0 => {
+            body.state = BodyState::Swimming;
+            false
         }
-        BodyState::Swimming if !swimming => stand_up(body, world, blocks),
+        BodyState::ClimbingOut => {
+            body.state = BodyState::Crawling;
+            lying_on_land(body, intent, world, blocks)
+        }
         _ => false,
     }
 }
 
-/// After moving: a body blocked vertically (landed, or hit a ceiling) ends its jump.
-pub(super) fn touch_down(body: &mut Body) {
-    if body.state == BodyState::Jumping {
-        body.state = BodyState::Standing;
+fn standing(body: &mut Body, intent: MoveIntent, world: &impl BlockSource, blocks: &BlockRegistry) -> bool {
+    if body.submersion > 0.0 {
+        // Lying down to swim takes precedence; where it doesn't happen (shallows), Space jumps
+        // if it can.
+        if (intent.jump || intent.dive) && lie_down_to_swim(body, intent.dive) {
+            return true;
+        }
+        if intent.jump && (body.on_ground || liquid::can_jump_out(body, world, blocks)) {
+            jump(body, BodyState::Jumping);
+        }
+        false
+    } else if intent.dive && body.on_ground {
+        body.state = BodyState::Crawling; // Lying down with the feet put always fits.
+        true
+    } else {
+        if intent.jump && body.on_ground {
+            jump(body, BodyState::Jumping);
+        }
+        false
     }
 }
 
-fn can_jump_standing(body: &Body, world: &impl BlockSource, blocks: &BlockRegistry) -> bool {
-    body.on_ground || (body.submersion > 0.0 && liquid::can_jump_out(body, world, blocks))
+fn swimming(body: &mut Body, intent: MoveIntent, world: &impl BlockSource, blocks: &BlockRegistry) -> bool {
+    if intent.jump && liquid::can_jump_out(body, world, blocks) {
+        jump(body, BodyState::ClimbingOut);
+        false
+    } else if !intent.jump && !intent.dive {
+        // Stand with the eyes level, unless the floor is in the way.
+        let drop = sweep(body, 2, -EYE_DROP, world, blocks);
+        stand_up(body, drop, world, blocks)
+    } else {
+        false
+    }
 }
 
-fn jump(body: &mut Body) {
+/// A lying body out of liquids: stands up (feet put) unless Shift is held or there's no room,
+/// and crawls otherwise.
+fn lying_on_land(body: &mut Body, intent: MoveIntent, world: &impl BlockSource, blocks: &BlockRegistry) -> bool {
+    if !intent.dive && stand_up(body, 0.0, world, blocks) {
+        return true;
+    }
+    body.state = BodyState::Crawling;
+    false
+}
+
+fn jump(body: &mut Body, state: BodyState) {
     body.vel.z = jump_speed();
-    body.state = BodyState::Jumping;
+    body.state = state;
 }
 
-/// Stands up with the feet put (so the jump starts no deeper than the swimmer was) and jumps,
-/// if there's room. Returns whether it did.
-fn jump_out_swimming(body: &mut Body, world: &impl BlockSource, blocks: &BlockRegistry) -> bool {
-    let jumping = Body { state: BodyState::Jumping, ..*body };
-    let room = fits(&jumping, world, blocks);
-    if room {
-        *body = jumping;
-        jump(body);
-    }
-    room
-}
-
-/// Lies down with the eyes level, unless that would put the body higher than floating. Then a
-/// diver lies down at the float depth instead (the eyes drop), and anyone else stays standing.
-/// Returns whether it lay down.
-fn lie_down(body: &mut Body, dive: bool) -> bool {
+/// Lies down in a liquid with the eyes level, unless that would put the body higher than
+/// floating. Then a diver lies down at the float depth instead (the eyes drop), and anyone else
+/// stays standing. Returns whether it lay down.
+fn lie_down_to_swim(body: &mut Body, dive: bool) -> bool {
     let eyes_level = body.pos.z + EYE_DROP;
     let floating = body.pos.z + body.submersion - SWIM_FLOAT_DEPTH;
     if eyes_level > floating && !dive {
@@ -105,11 +154,9 @@ fn lie_down(body: &mut Body, dive: bool) -> bool {
     true
 }
 
-/// Stands up, if there's room. In a liquid the eyes stay level unless the floor is in the way
-/// (then the head rises instead); out of it, the feet stay put. Returns whether it stood up.
-fn stand_up(body: &mut Body, world: &impl BlockSource, blocks: &BlockRegistry) -> bool {
-    let drop = if body.submersion > 0.0 { sweep(body, 2, -EYE_DROP, world, blocks) } else { 0.0 };
-    let standing = Body { pos: body.pos + DVec3::Z * drop, state: BodyState::Standing, ..*body };
+/// Stands up with the feet moved by `dz`, if there's room. Returns whether it stood up.
+fn stand_up(body: &mut Body, dz: f64, world: &impl BlockSource, blocks: &BlockRegistry) -> bool {
+    let standing = Body { pos: body.pos + DVec3::Z * dz, state: BodyState::Standing, ..*body };
     let room = fits(&standing, world, blocks);
     if room {
         *body = standing;
