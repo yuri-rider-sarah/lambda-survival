@@ -1,14 +1,8 @@
 // Sky: a full-screen triangle drawn behind everything.
 
-// Half the side of the square sun, as a fraction of the distance to it (about 2.6°).
-const SUN_HALF_SIZE: f32 = 0.045;
-const SUN_COLOR: vec3<f32> = vec3<f32>(1.0, 0.97, 0.88);
-// The glow around the sun: colour, intensity and tightness (higher = smaller).
-const SUN_GLOW_COLOR: vec3<f32> = vec3<f32>(1.0, 0.8, 0.55);
+// The halo around the sun: intensity and tightness (higher = smaller).
 const SUN_GLOW_STRENGTH: f32 = 0.35;
 const SUN_GLOW_TIGHTNESS: f32 = 48.0;
-// Sun elevation range over which it fades in at sunrise and out at sunset.
-const SUN_FADE_ELEVATION: f32 = 0.05;
 
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
@@ -32,13 +26,13 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var color = sky_color(d);
     let sun = g.sun.xyz;
     let s = dot(d, sun);
-    let sun_up = smoothstep(-SUN_FADE_ELEVATION, SUN_FADE_ELEVATION, sun.z);
-    color += SUN_GLOW_COLOR * pow(max(s, 0.0), SUN_GLOW_TIGHTNESS) * SUN_GLOW_STRENGTH * sun_up;
-    // A square sun: edges parallel and perpendicular to its path across the sky.
+    color += g.sun_color.rgb * pow(max(s, 0.0), SUN_GLOW_TIGHTNESS) * SUN_GLOW_STRENGTH;
+    // A square sun: edges parallel and perpendicular to its path across the sky, hidden below
+    // the horizon.
     let along = normalize(cross(g.pole.xyz, sun));
     let across = cross(sun, along);
-    if s > 0.0 && max(abs(dot(d, along)), abs(dot(d, across))) < SUN_HALF_SIZE {
-        color = mix(color, SUN_COLOR, sun_up);
+    if s > 0.0 && d.z > 0.0 && max(abs(dot(d, along)), abs(dot(d, across))) < g.pole.w {
+        color = max(color, g.sun_color.rgb);
     }
     return vec4<f32>(color, 1.0);
 }

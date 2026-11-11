@@ -3,7 +3,7 @@
 
 use crate::camera::Camera;
 use crate::session::{Session, Welcome};
-use crate::sky::{self, Sky};
+use crate::sky::{self, Sky, SolarTime};
 use crate::world::ClientWorld;
 use glam::{DVec3, Vec3};
 use lambda_core::time::TICKS_PER_SECOND;
@@ -37,6 +37,8 @@ pub struct Game {
     pub game_time: f64,
     /// Fixed local time of day (0–1) overriding the clock, for screenshots.
     pub time_of_day_override: Option<f64>,
+    /// Fixed day of the year overriding the calendar, for screenshots.
+    pub day_of_year_override: Option<f64>,
     /// Messages received but not yet applied (chunk integration is time-budgeted).
     backlog: std::collections::VecDeque<ServerMessage>,
     last_position_sent: Instant,
@@ -51,6 +53,7 @@ impl Game {
             camera: Camera::new(DVec3::new(x, y, z)),
             game_time: welcome.game_time as f64,
             time_of_day_override: None,
+            day_of_year_override: None,
             backlog: Default::default(),
             last_position_sent: Instant::now() - POSITION_INTERVAL,
         }
@@ -82,10 +85,14 @@ impl Game {
     pub fn sky(&self) -> Sky {
         let shape = self.world.shape();
         let p = self.camera.pos;
-        match self.time_of_day_override {
-            Some(tod) => sky::sky_at_local_time(tod, p.y, shape),
-            None => sky::sky_at(self.game_time, p.x, p.y, shape),
+        let mut time = SolarTime::at(self.game_time, p.x, shape);
+        if let Some(t) = self.time_of_day_override {
+            time.time_of_day = t;
         }
+        if let Some(day) = self.day_of_year_override {
+            time = time.with_day_of_year(day);
+        }
+        sky::sky(time, p.y, shape)
     }
 
     pub fn close(self) -> anyhow::Result<()> {

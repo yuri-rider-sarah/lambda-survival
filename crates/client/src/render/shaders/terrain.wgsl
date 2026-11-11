@@ -7,11 +7,27 @@
 const LIGHT_FALLOFF: f32 = 0.8;
 // Brightness of unlit surfaces, so caves are dark but not pitch black.
 const MIN_BRIGHTNESS: f32 = 0.02;
-// Tints of daylight and of block light (torches).
-const SKY_LIGHT_TINT: vec3<f32> = vec3<f32>(0.95, 0.97, 1.0);
+// Tint of block light (torches).
 const BLOCK_LIGHT_TINT: vec3<f32> = vec3<f32>(1.0, 0.86, 0.68);
-// Directional shading per face: east, west, north, south, up, down, plants.
+// Shading of block light per face, so block shapes stay readable in torchlight:
+// east, west, north, south, up, down, plants.
 const FACE_SHADE: array<f32, 7> = array<f32, 7>(0.8, 0.8, 0.9, 0.9, 1.0, 0.55, 0.92);
+// How much sky-dome light reaches each face: the sky is above, so tops get all of it, sides
+// see half the dome and bottoms only light reflected from the ground. Same face order.
+const SKY_DOME: array<f32, 7> = array<f32, 7>(0.8, 0.8, 0.8, 0.8, 1.0, 0.5, 0.85);
+// Outward normals, same face order. Plants (index 6) take sunlight from any direction at a
+// fixed fraction instead (see PLANT_SUN).
+const NORMALS: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
+    vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(-1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0),
+    vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 0.0, -1.0),
+);
+// Fraction of direct sunlight that plant quads receive, regardless of the sun's direction.
+const PLANT_SUN: f32 = 0.6;
+// Direct sunlight stands in for "can see the sun" with "can see the sky straight up", which is
+// what full sky light (15) means. Surfaces whose sky light is at or below this level (it arrived
+// sideways, or through leaves or water) are in shade; between it and 15 the sun fades in, which
+// softens shadow edges where vertex light is averaged over several blocks.
+const SHADE_AT_SKY_LIGHT: f32 = 14.0;
 // Ambient occlusion: brightness of a fully occluded vertex, and the gain per open side (0–3).
 const AO_MIN: f32 = 0.55;
 const AO_STEP: f32 = 0.15;
@@ -46,13 +62,20 @@ fn vs_main(@location(0) data: vec2<u32>, @location(1) origin: vec3<f32>) -> Vert
     }
 
     var face_shade = FACE_SHADE;
+    var sky_dome = SKY_DOME;
+    var normals = NORMALS;
     let sky = f32((w1 >> 12u) & 255u) / 255.0;
     let block = f32((w1 >> 20u) & 255u) / 255.0;
     let ao = AO_MIN + AO_STEP * f32((w1 >> 28u) & 3u);
 
-    let sky_light = light_curve(sky) * g.sun.w * SKY_LIGHT_TINT;
-    let block_light = light_curve(block) * BLOCK_LIGHT_TINT;
-    let light = max(max(sky_light, block_light), vec3<f32>(MIN_BRIGHTNESS)) * face_shade[face] * ao;
+    var facing_sun = PLANT_SUN;
+    if face < 6u {
+        facing_sun = max(dot(normals[face], g.sun.xyz), 0.0);
+    }
+    let in_sun = clamp(sky * 15.0 - SHADE_AT_SKY_LIGHT, 0.0, 1.0) / (15.0 - SHADE_AT_SKY_LIGHT);
+    let sky_light = light_curve(sky) * (g.ambient.rgb * sky_dome[face] + g.sunlight.rgb * facing_sun * in_sun);
+    let block_light = light_curve(block) * BLOCK_LIGHT_TINT * face_shade[face];
+    let light = max(max(sky_light, block_light), vec3<f32>(MIN_BRIGHTNESS)) * ao;
 
     let pos = origin + local;
     var out: VertexOut;

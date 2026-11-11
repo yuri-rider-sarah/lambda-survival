@@ -4,7 +4,8 @@
 //!
 //! Off-screen capture for development: `--screenshot <file.png>` renders one frame once the
 //! view has loaded, then exits. Combine with `--pos x,y,z`, `--look yaw,pitch` (degrees),
-//! `--time-of-day <0–1>` (0.5 = noon) and `--size <w>x<h>`.
+//! `--time-of-day <0–1>` (0.5 = noon), `--day-of-year <0–80>` (0 = northern spring equinox) and
+//! `--size <w>x<h>`.
 
 mod app;
 mod camera;
@@ -24,7 +25,7 @@ use session::Session;
 use std::path::PathBuf;
 
 const USAGE: &str = "usage: lambda_client [--world <dir>] [--seed <u64>] [--view-radius <chunks>] \
-[--screenshot <png> [--pos x,y,z] [--look yaw,pitch] [--time-of-day t] [--size WxH]]";
+[--screenshot <png> [--pos x,y,z] [--look yaw,pitch] [--time-of-day t] [--day-of-year d] [--size WxH]]";
 
 /// Default view radius (distance rendered), in chunks.
 const DEFAULT_VIEW_RADIUS: i32 = 12;
@@ -39,6 +40,7 @@ struct Args {
     pos: Option<DVec3>,
     look: Option<(f32, f32)>,
     time_of_day: Option<f64>,
+    day_of_year: Option<f64>,
     size: (u32, u32),
 }
 
@@ -51,6 +53,7 @@ fn parse_args() -> anyhow::Result<Args> {
         pos: None,
         look: None,
         time_of_day: None,
+        day_of_year: None,
         size: DEFAULT_SCREENSHOT_SIZE,
     };
     let floats = |s: String, n: usize| -> anyhow::Result<Vec<f64>> {
@@ -77,6 +80,7 @@ fn parse_args() -> anyhow::Result<Args> {
                 a.look = Some((v[0] as f32, v[1] as f32));
             }
             "--time-of-day" => a.time_of_day = Some(value()?.parse()?),
+            "--day-of-year" => a.day_of_year = Some(value()?.parse()?),
             "--size" => {
                 let v = value()?;
                 let (w, h) = v.split_once('x').context("--size WxH")?;
@@ -108,6 +112,7 @@ fn main() -> anyhow::Result<()> {
         game.camera.pitch = pitch.to_radians();
     }
     game.time_of_day_override = args.time_of_day;
+    game.day_of_year_override = args.day_of_year;
     let view_distance = (args.view_radius * CHUNK_SIZE) as f32;
 
     let game = match &args.screenshot {

@@ -225,15 +225,35 @@ Rules:
   the server for `view radius + LOAD_MARGIN` (3) chunks. Meshing a column needs its 8
   neighbours, and chunk selection uses chunk-centre distances, which together cost up to
   2 + √2 chunks at the edge. A test checks the coverage.
-- **Sky:**
+- **Sun and seasons** (`sky.rs`):
   - Local time of day depends on longitude.
-  - The sun's path depends on latitude: overhead at equatorial noon, low near the poles.
-  - Daylight scales sky light in the shader, so day and night need no relighting.
+  - The axis is tilted 23.44° (as on Earth) and a year is 80 days. The sun's declination
+    swings with the seasons, which gives solstices and equinoxes, day length that varies with
+    latitude, and midnight sun / polar night beyond the polar circles (±66.6°).
+  - A day is 20 minutes. The world starts 8 days into northern spring.
   - The sun is a square, its edges kept parallel to its path (via the celestial pole axis).
-  - A day is 20 minutes. There are no seasons yet.
+- **Sunlight** follows a simple physical atmosphere model instead of hand-tuned ramps:
+  - **Beam:** the sun's light is attenuated per colour channel by `exp(-optical_depth ×
+    air_mass)`. Air mass comes from the Kasten–Young formula (1 at the zenith, about 38 at the
+    horizon), and the optical depth is larger for blue (Rayleigh scattering). So the low sun
+    is dimmer and orange to red. The sun disc, its halo and the sunset glow all use this colour.
+  - **Sky (ambient) brightness:** sunlight per unit of ground area (∝ sin elevation) × the
+    fraction scattered (1 − transmittance) × √transmittance (the scattered light crosses
+    about half the atmosphere again). Ambient light and sky colours scale with it, so
+    sunrise and sunset are dim. Below the horizon, twilight fades over 6° (civil twilight).
+  - **Surfaces** open to the sky get ambient light weighted by how much of the sky dome they
+    face (tops most), plus the beam in proportion to how squarely they face the sun.
+  - **Shade:** direct sun needs full sky light (an open view straight up). Surfaces at sky
+    light 14 or less (under leaves, overhangs) are in shade. Shadow edges blend because
+    vertex light averages several blocks. These are not angle-dependent cast shadows; those
+    would need shadow mapping.
+  - Block light (torches) uses fixed per-face shading.
+- **Sky:** a zenith-to-horizon gradient, plus the sunrise/sunset glow on the sun's side of the
+  horizon. Fog takes the sky colour in its direction, so it picks up the glow too. The sun is
+  clipped at the horizon.
 - **Development aids:**
   - `--screenshot <png>` renders off-screen once the view has loaded. Pose and time are set
-    with `--pos`, `--look`, `--time-of-day` and `--size`.
+    with `--pos`, `--look`, `--time-of-day`, `--day-of-year` and `--size`.
   - Textures are hand-written pixel art (palette + 16 rows of characters) in
     `assets/textures/src/*.txt`, converted to PNGs by `tools/pixelart.py`. Edit the text
     source, or replace a PNG directly and remove its source entry.

@@ -41,8 +41,12 @@ struct Globals {
     inv_view_proj: [[f32; 4]; 4],
     sun: [f32; 4],
     pole: [f32; 4],
+    sun_color: [f32; 4],
+    sunlight: [f32; 4],
+    ambient: [f32; 4],
     zenith: [f32; 4],
     horizon: [f32; 4],
+    glow: [f32; 4],
     fog: [f32; 4],
 }
 
@@ -190,10 +194,14 @@ impl Renderer {
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
-            sun: sky.sun_dir.extend(sky.daylight).to_array(),
-            pole: sky.pole.extend(0.0).to_array(),
+            sun: sky.sun_dir.extend(0.0).to_array(),
+            pole: sky.pole.extend(sky.sun_half_size).to_array(),
+            sun_color: sky.sun_color.extend(0.0).to_array(),
+            sunlight: sky.sunlight.extend(0.0).to_array(),
+            ambient: sky.ambient.extend(0.0).to_array(),
             zenith: sky.zenith.extend(1.0).to_array(),
             horizon: sky.horizon.extend(1.0).to_array(),
+            glow: sky.glow.extend(0.0).to_array(),
             fog: [self.view_distance - self.fog_depth(), self.view_distance, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
