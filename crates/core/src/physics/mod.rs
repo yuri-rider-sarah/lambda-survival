@@ -6,14 +6,14 @@
 //!
 //! - `collision`: sweeping boxes against solid blocks, and box/cell queries.
 //! - `liquid`: submersion, swimming, and when bodies can jump out of liquids.
-//! - `pose`: lying down to swim and standing up again, which changes the body's box.
+//! - `state`: the body's state machine: standing, jumping and swimming.
 //!
 //! Units: blocks and seconds. Positions are `f64` (the world is large); X may be
 //! non-canonical, since block lookups wrap it.
 
 mod collision;
 mod liquid;
-mod pose;
+mod state;
 
 use crate::{BlockPos, BlockRegistry, BlockState};
 use glam::{DVec2, DVec3};
@@ -81,30 +81,34 @@ pub struct MoveIntent {
     pub dive: bool,
 }
 
-/// How a body holds itself, which sets the size of its box.
+/// What a body is doing, which also sets the size of its box. The moves between states are in
+/// the `state` module.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-pub enum Pose {
+pub enum BodyState {
+    /// Upright: on the ground, falling, sinking or wading.
     #[default]
     Standing,
+    /// Upright, in a jump from its start until it touches down. Can't jump again meanwhile.
+    Jumping,
     /// Lying in a liquid while swimming up or diving (see [`SWIM_HEIGHT`]). Swimmers stay in
-    /// this pose until they have room to stand.
+    /// this state until they have room to stand.
     Swimming,
 }
 
-impl Pose {
+impl BodyState {
     /// Height of the body's box (blocks).
     pub fn height(self) -> f64 {
         match self {
-            Pose::Standing => PLAYER_HEIGHT,
-            Pose::Swimming => SWIM_HEIGHT,
+            BodyState::Standing | BodyState::Jumping => PLAYER_HEIGHT,
+            BodyState::Swimming => SWIM_HEIGHT,
         }
     }
 
     /// Height of the eyes above the bottom of the box (blocks).
     pub fn eye_height(self) -> f64 {
         match self {
-            Pose::Standing => PLAYER_EYE_HEIGHT,
-            Pose::Swimming => SWIM_EYE_HEIGHT,
+            BodyState::Standing | BodyState::Jumping => PLAYER_EYE_HEIGHT,
+            BodyState::Swimming => SWIM_EYE_HEIGHT,
         }
     }
 }
@@ -115,13 +119,10 @@ pub struct Body {
     pub pos: DVec3,
     pub vel: DVec3,
     pub half_width: f64,
-    /// Sets the box's height (changed by [`step`]).
-    pub pose: Pose,
+    /// Also sets the box's height (changed by [`step`]).
+    pub state: BodyState,
     /// Standing on something (set by [`step`]).
     pub on_ground: bool,
-    /// In a jump, from its start until it touches down: on the ground, back into a liquid from
-    /// the air, or against a ceiling. A body can't jump again meanwhile (set by [`step`]).
-    pub jumping: bool,
     /// Horizontal direction(s) in which movement was blocked during the last step (set by
     /// [`step`]); zero if none.
     pub wall: DVec2,
@@ -136,9 +137,8 @@ impl Body {
             pos,
             vel: DVec3::ZERO,
             half_width: PLAYER_HALF_WIDTH,
-            pose: Pose::Standing,
+            state: BodyState::Standing,
             on_ground: false,
-            jumping: false,
             wall: DVec2::ZERO,
             submersion: 0.0,
         }
@@ -146,12 +146,12 @@ impl Body {
 
     /// Height of the box (blocks).
     pub fn height(&self) -> f64 {
-        self.pose.height()
+        self.state.height()
     }
 
     /// Height of the eyes above `pos` (blocks).
     pub fn eye_height(&self) -> f64 {
-        self.pose.eye_height()
+        self.state.eye_height()
     }
 
     fn min(&self) -> DVec3 {
@@ -167,13 +167,10 @@ impl Body {
 pub fn step(body: &mut Body, intent: MoveIntent, dt: f64, world: &impl BlockSource, blocks: &BlockRegistry) {
     let was_in_liquid = body.submersion > 0.0;
     body.submersion = liquid::submersion(body, world, blocks);
-    if pose::update(body, intent, world, blocks) {
+    if state::update(body, intent, was_in_liquid, world, blocks) {
         body.submersion = liquid::submersion(body, world, blocks);
     }
     let in_liquid = body.submersion > 0.0;
-    if in_liquid && !was_in_liquid {
-        body.jumping = false; // Splashed down.
-    }
 
     // Horizontal: accelerate towards the desired velocity.
     let (speed, acceleration) = if in_liquid {
@@ -189,18 +186,7 @@ pub fn step(body: &mut Body, intent: MoveIntent, dt: f64, world: &impl BlockSour
     body.vel.x += change.x;
     body.vel.y += change.y;
 
-    // Vertical. Space jumps from the ground; in a liquid, from the bottom of shallows (see
-    // `pose`) or from near the surface against a bank. Otherwise in a liquid, swimmers swim up.
-    let can_jump = !body.jumping
-        && if in_liquid {
-            (body.on_ground && body.pose == Pose::Standing) || liquid::can_jump_out(body, world, blocks)
-        } else {
-            body.on_ground
-        };
-    if intent.jump && can_jump {
-        body.vel.z = jump_speed();
-        body.jumping = true;
-    }
+    // Vertical (jumps were started by `state::update`).
     if in_liquid {
         liquid::vertical(body, intent, dt);
     } else {
@@ -217,9 +203,8 @@ pub fn step(body: &mut Body, intent: MoveIntent, dt: f64, world: &impl BlockSour
         body.pos[axis] += moved;
         if moved != wanted {
             if axis == 2 {
-                // Landed, or hit a ceiling: either ends a jump.
                 body.on_ground = wanted < 0.0;
-                body.jumping = false;
+                state::touch_down(body);
             }
             if axis != 2 {
                 body.wall[axis] = wanted.signum();

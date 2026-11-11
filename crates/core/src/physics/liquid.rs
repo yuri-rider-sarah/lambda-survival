@@ -3,7 +3,7 @@
 
 use super::collision::{any_cell, for_each_cell, is_solid};
 use super::{
-    BlockSource, Body, GRAVITY, JUMP_OUT_DEPTH, LIQUID_DRAG, LIQUID_GRAVITY_FACTOR, MoveIntent, Pose,
+    BlockSource, Body, BodyState, GRAVITY, JUMP_OUT_DEPTH, LIQUID_DRAG, LIQUID_GRAVITY_FACTOR, MoveIntent,
     SWIM_DOWN_ACCELERATION, SWIM_FLOAT_DEPTH, SWIM_FLOAT_STIFFNESS, SWIM_UP_ACCELERATION,
 };
 use crate::{BlockRegistry, BlockState};
@@ -19,7 +19,7 @@ pub(super) fn vertical(body: &mut Body, intent: MoveIntent, dt: f64) {
     let gravity = GRAVITY * LIQUID_GRAVITY_FACTOR;
     let rising = body.vel.z;
     body.vel.z -= gravity * dt;
-    if intent.jump && body.pose == Pose::Swimming {
+    if intent.jump && body.state == BodyState::Swimming {
         // A damped spring towards the float depth: balances gravity there, pushes harder
         // when deeper, and brakes vertical motion so the swimmer settles without bouncing.
         // (It never pushes down, so it doesn't brake a jump.)
@@ -51,7 +51,7 @@ pub(super) fn submersion(body: &Body, world: &impl BlockSource, blocks: &BlockRe
     (top - body.pos.z).clamp(0.0, MAX_SUBMERSION)
 }
 
-/// Whether a body in a liquid (in any pose, not already jumping) can jump out: no deeper than
+/// Whether a body in a liquid (standing or swimming) can jump out: no deeper than
 /// [`JUMP_OUT_DEPTH`], and pushing against a wall with a bank of dry ground level with the
 /// surface. Jumping anywhere else in a liquid would just bob.
 ///
@@ -69,8 +69,8 @@ pub(super) fn can_jump_out(body: &Body, world: &impl BlockSource, blocks: &Block
     let reach = (body.wall.normalize() * 0.5).extend(0.0);
     let solid = |s: Option<BlockState>| is_solid(s, blocks);
     let wet_or_solid = |s: Option<BlockState>| is_solid(s, blocks) || s.is_some_and(|s| blocks.is_liquid(s));
-    // The spot on the bank must be dry ground with room for the body.
-    let at = Body { pos: DVec3::new(body.pos.x, body.pos.y, surface) + reach, ..*body };
+    // The spot on the bank must be dry ground with room for the body (jumping, so upright).
+    let at = Body { pos: DVec3::new(body.pos.x, body.pos.y, surface) + reach, state: BodyState::Jumping, ..*body };
     let room = !any_cell(at.min(), at.max(), world, wet_or_solid);
     let ground = any_cell(at.min() - DVec3::Z, at.max().with_z(surface), world, solid);
     room && ground

@@ -1,12 +1,12 @@
 //! The local player's movement: walking with physics, or free flight (a debug mode).
 //!
 //! Physics runs at the fixed game tick rate; the camera is interpolated between ticks so
-//! movement looks smooth at any frame rate. When the player changes pose (standing up from
-//! swimming, say), the eyes glide to their new height instead of jumping.
+//! movement looks smooth at any frame rate. When the player's eye height changes (standing up
+//! from swimming, say), the eyes glide to their new height instead of jumping.
 
 use crate::world::ClientWorld;
 use glam::{DVec2, DVec3};
-use lambda_core::physics::{self, Body, MoveIntent, Pose};
+use lambda_core::physics::{self, Body, BodyState, MoveIntent};
 use lambda_core::time::TICK_DURATION;
 
 /// Free-flight speeds (blocks/s).
@@ -15,8 +15,8 @@ const FLY_SPEED_FAST: f64 = 60.0;
 /// Most physics ticks run in one frame; after a longer stall the player just slows down
 /// rather than the game freezing to catch up.
 const MAX_TICKS_PER_FRAME: u32 = 10;
-/// Time constant of the eyes gliding to their new height after a pose change (seconds).
-const POSE_EYE_SMOOTHING: f64 = 0.08;
+/// Time constant of the eyes gliding to their new height after it changes (seconds).
+const EYE_HEIGHT_SMOOTHING: f64 = 0.08;
 
 /// Movement keys for one frame, relative to where the player looks.
 #[derive(Default, Clone, Copy)]
@@ -40,8 +40,8 @@ pub struct Player {
     pub mode: MoveMode,
     /// Eye position at the previous tick, for interpolation.
     previous_eye: DVec3,
-    /// How far the eyes are drawn above where the pose puts them (blocks): the part of a
-    /// pose change's eye jump not yet glided through.
+    /// How far the eyes are drawn above where the body's state puts them (blocks): the part of
+    /// an eye height change not yet glided through.
     eye_lag: f64,
     /// Time not yet simulated, in seconds (less than one tick).
     accumulator: f64,
@@ -67,8 +67,8 @@ impl Player {
         self.mode = match self.mode {
             MoveMode::Walk => {
                 // Flight ignores collisions, so it can always stand.
-                self.body.pos.z += self.body.eye_height() + self.eye_lag - Pose::Standing.eye_height();
-                self.body.pose = Pose::Standing;
+                self.body.pos.z += self.body.eye_height() + self.eye_lag - BodyState::Standing.eye_height();
+                self.body.state = BodyState::Standing;
                 self.eye_lag = 0.0;
                 MoveMode::Fly
             }
@@ -129,13 +129,13 @@ impl Player {
                     return;
                 }
                 let intent = MoveIntent { direction, jump: input.up > 0.0, dive: input.up < 0.0 };
-                let (pose, eye) = (self.body.pose, self.current_eye().z);
+                let (eye_height, eye) = (self.body.eye_height(), self.current_eye().z);
                 physics::step(&mut self.body, intent, dt, world, world.blocks());
-                if self.body.pose != pose {
+                if self.body.eye_height() != eye_height {
                     // Keep the eyes where they were (give or take this tick's movement).
                     self.eye_lag = eye - self.body.pos.z - self.body.eye_height();
                 }
-                self.eye_lag *= (-dt / POSE_EYE_SMOOTHING).exp();
+                self.eye_lag *= (-dt / EYE_HEIGHT_SMOOTHING).exp();
             }
         }
         let shape = world.shape();
