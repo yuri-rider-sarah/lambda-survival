@@ -34,12 +34,6 @@ impl Camera {
         Vec3::new(cp * cy, cp * sy, sp)
     }
 
-    /// Unit vector to the right, in the horizontal plane.
-    pub fn right(&self) -> Vec3 {
-        let (sy, cy) = self.yaw.sin_cos();
-        Vec3::new(sy, -cy, 0.0)
-    }
-
     pub fn rotate(&mut self, d_yaw: f32, d_pitch: f32) {
         self.yaw = (self.yaw + d_yaw).rem_euclid(std::f32::consts::TAU);
         let limit = std::f32::consts::FRAC_PI_2 - PITCH_MARGIN;

@@ -2,6 +2,9 @@
 //!
 //! `lambda_client [--world <dir>] [--seed <u64>] [--view-radius <chunks>]`
 //!
+//! Controls: WASD walk, Space jump / swim up, mouse look (click to capture, Esc to release),
+//! F toggles free flight (Space/Shift up and down, Ctrl faster).
+//!
 //! Off-screen capture for development: `--screenshot <file.png>` renders one frame once the
 //! view has loaded, then exits. Combine with `--pos x,y,z`, `--look yaw,pitch` (degrees),
 //! `--time-of-day <0–1>` (0.5 = noon), `--day-of-year <0–80>` (0 = northern spring equinox) and
@@ -11,6 +14,7 @@ mod app;
 mod camera;
 mod game;
 mod headless;
+mod player;
 mod render;
 mod session;
 mod sky;
@@ -105,7 +109,7 @@ fn main() -> anyhow::Result<()> {
     let (session, welcome) = Session::singleplayer(&content, &args.world, args.seed, "Player", load_radius)?;
     let mut game = Game::new(session, welcome, &content);
     if let Some(p) = args.pos {
-        game.camera.pos = p;
+        game.player.place_eye(p);
     }
     if let Some((yaw, pitch)) = args.look {
         game.camera.yaw = yaw.to_radians();

@@ -1,6 +1,7 @@
 //! Running without a window: loading the view and capturing it to a file.
 
-use crate::game::{Game, MoveInput};
+use crate::game::Game;
+use crate::player::{MoveInput, MoveMode};
 use crate::render::{self, Renderer};
 use lambda_core::ChunkPos;
 use lambda_core::coords::CHUNK_SHIFT;
@@ -33,6 +34,8 @@ pub fn screenshot(
         .flat_map(|y| (-r..=r).map(move |x| (x, y)))
         .filter(|&(x, y)| x * x + y * y <= r * r && shape.contains_chunk(ChunkPos::new(0, center_y + y)))
         .count();
+    // Hold the camera where it was placed.
+    game.player.mode = MoveMode::Fly;
     let start = Instant::now();
     let mut quiet_since = Instant::now();
     loop {

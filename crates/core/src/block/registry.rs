@@ -16,6 +16,8 @@ pub enum BlockRegistryError {
     DuplicateProperty { block: String, property: String },
     #[error("block `{0}`: light and light_absorption must be 0–15")]
     BadLight(String),
+    #[error("block `{0}` cannot be both solid and liquid")]
+    SolidLiquid(String),
     #[error("block `{0}` is opaque, so its render layer must be Solid")]
     OpaqueNotSolid(String),
     #[error("too many block states (limit {})", u16::MAX)]
@@ -72,6 +74,7 @@ impl StateInfo {
     const VISIBLE: u8 = 4;
     /// Bits 3–4: render layer.
     const LAYER_SHIFT: u8 = 3;
+    const LIQUID: u8 = 32;
 
     #[inline]
     fn has(self, flag: u8) -> bool {
@@ -146,6 +149,12 @@ impl BlockRegistry {
             return Err(BlockRegistryError::OpaqueNotSolid(def.id));
         }
         flags |= (layer as u8) << StateInfo::LAYER_SHIFT;
+        if def.liquid {
+            if def.solid {
+                return Err(BlockRegistryError::SolidLiquid(def.id));
+            }
+            flags |= StateInfo::LIQUID;
+        }
         let absorption = if def.opaque { 15 } else { def.light_absorption };
         let info = StateInfo { block: type_id, flags, light: def.light | absorption << 4 };
         self.states.extend(std::iter::repeat_n(info, count as usize));
@@ -202,6 +211,11 @@ impl BlockRegistry {
     #[inline]
     pub fn is_solid(&self, state: BlockState) -> bool {
         self.states[state.index()].has(StateInfo::SOLID)
+    }
+
+    #[inline]
+    pub fn is_liquid(&self, state: BlockState) -> bool {
+        self.states[state.index()].has(StateInfo::LIQUID)
     }
 
     #[inline]

@@ -40,8 +40,9 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
 - `cargo build` / `cargo test --workspace`
 - `cargo clippy --workspace --all-targets`
 - `cargo fmt --all` (config in `rustfmt.toml`)
-- `cargo run --release -p lambda_client -- --world <dir>`: single-player (WASD, Space/Shift
-  up/down, Ctrl fast; click to capture the mouse, Esc to release)
+- `cargo run --release -p lambda_client -- --world <dir>`: single-player (WASD walk, Space
+  jump/swim; F toggles flight with Space/Shift up/down and Ctrl fast; click to capture the
+  mouse, Esc to release)
 - `cargo run --release -p lambda_client -- --world <dir> --screenshot out.png --pos x,y,z --look yaw,pitch --time-of-day 0.5 --day-of-year 20`:
   off-screen render, for checking visual changes
 - `cargo run -p lambda_server -- --world <dir>`: dedicated server (console: `help`)

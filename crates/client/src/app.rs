@@ -1,6 +1,7 @@
 //! The windowed client: window, input and the frame loop.
 
-use crate::game::{Game, MoveInput};
+use crate::game::Game;
+use crate::player::{MoveInput, MoveMode};
 use crate::render::{self, Renderer};
 use rustc_hash::FxHashSet;
 use std::sync::Arc;
@@ -163,11 +164,12 @@ impl App {
                 self.game.is_caught_up()
             );
             r.window.set_title(&format!(
-                "Lambda Survival — {} fps — ({:.0}, {:.0}, {:.0}) lat {lat:.1}° — {} columns, {} sections",
+                "Lambda Survival — {} fps — ({:.0}, {:.0}, {:.0}) lat {lat:.1}°{} — {} columns, {} sections",
                 self.frames,
                 p.x,
                 p.y,
                 p.z,
+                if self.game.player.mode == MoveMode::Fly { " — flying" } else { "" },
                 self.game.world.column_count(),
                 r.renderer.section_count(),
             ));
@@ -203,11 +205,14 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::KeyboardInput {
-                event: KeyEvent { physical_key: PhysicalKey::Code(code), state, .. }, ..
+                event: KeyEvent { physical_key: PhysicalKey::Code(code), state, repeat, .. },
+                ..
             } => match state {
                 ElementState::Pressed => {
-                    if code == KeyCode::Escape {
-                        self.set_grab(false);
+                    match code {
+                        KeyCode::Escape => self.set_grab(false),
+                        KeyCode::KeyF if !repeat => self.game.player.toggle_fly(),
+                        _ => {}
                     }
                     self.keys.insert(code);
                 }

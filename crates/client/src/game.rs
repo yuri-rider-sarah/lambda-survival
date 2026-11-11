@@ -1,11 +1,12 @@
-//! Client-side game state: the world copy, the camera and time, kept in sync with the server.
-//! Independent of windowing, so it can also drive off-screen rendering.
+//! Client-side game state: the world copy, the player, the camera and time, kept in sync with
+//! the server. Independent of windowing, so it can also drive off-screen rendering.
 
 use crate::camera::Camera;
+use crate::player::{MoveInput, Player};
 use crate::session::{Session, Welcome};
 use crate::sky::{self, Sky, SolarTime};
 use crate::world::ClientWorld;
-use glam::{DVec3, Vec3};
+use glam::DVec3;
 use lambda_core::time::TICKS_PER_SECOND;
 use lambda_core::{BlockRegistry, Content};
 use lambda_protocol::{ClientMessage, ServerMessage};
@@ -14,24 +15,14 @@ use std::time::{Duration, Instant};
 
 /// Time per frame spent integrating new chunks (lighting is the expensive part).
 const CHUNK_TIME_BUDGET: Duration = Duration::from_millis(6);
-/// Free-flight speeds, in blocks per second.
-const FLY_SPEED: f32 = 12.0;
-const FLY_SPEED_FAST: f32 = 60.0;
 /// Interval between position updates sent to the server.
 const POSITION_INTERVAL: Duration = Duration::from_millis(100);
-
-/// Movement intent for one frame, in camera-relative directions.
-#[derive(Default, Clone, Copy)]
-pub struct MoveInput {
-    pub forward: f32,
-    pub right: f32,
-    pub up: f32,
-    pub fast: bool,
-}
 
 pub struct Game {
     session: Session,
     pub world: ClientWorld,
+    pub player: Player,
+    /// Follows the player's eyes; only its orientation is set from input.
     pub camera: Camera,
     /// Game time in ticks (fractional between server updates).
     pub game_time: f64,
@@ -47,10 +38,14 @@ pub struct Game {
 impl Game {
     pub fn new(session: Session, welcome: Welcome, content: &Content) -> Self {
         let [x, y, z] = welcome.spawn;
+        let player = Player::new(DVec3::new(x, y, z));
+        let world = ClientWorld::new(welcome.shape, content.blocks.clone());
+        let camera = Camera::new(player.eye(&world));
         Self {
             session,
-            world: ClientWorld::new(welcome.shape, content.blocks.clone()),
-            camera: Camera::new(DVec3::new(x, y, z)),
+            world,
+            player,
+            camera,
             game_time: welcome.game_time as f64,
             time_of_day_override: None,
             day_of_year_override: None,
@@ -63,15 +58,16 @@ impl Game {
         self.world.blocks()
     }
 
-    /// Advances by `dt` seconds: applies server messages, moves the camera and reports the
-    /// position to the server.
+    /// Advances by `dt` seconds: applies server messages, moves the player and camera, and
+    /// reports the position to the server.
     pub fn update(&mut self, dt: f32, input: MoveInput) -> anyhow::Result<()> {
         self.game_time += dt as f64 * TICKS_PER_SECOND as f64;
         self.receive()?;
-        self.fly(dt, input);
+        self.player.update(dt as f64, input, self.camera.yaw, &self.world);
+        self.camera.pos = self.player.eye(&self.world);
         if self.last_position_sent.elapsed() >= POSITION_INTERVAL {
             self.last_position_sent = Instant::now();
-            let p = self.camera.pos;
+            let p = self.player.body.pos;
             self.session.send(ClientMessage::Position { x: p.x, y: p.y, z: p.z });
         }
         Ok(())
@@ -115,19 +111,5 @@ impl Game {
             }
         }
         Ok(())
-    }
-
-    fn fly(&mut self, dt: f32, input: MoveInput) {
-        let speed = if input.fast { FLY_SPEED_FAST } else { FLY_SPEED };
-        let fwd = self.camera.forward();
-        let flat_fwd = Vec3::new(fwd.x, fwd.y, 0.0).normalize_or_zero();
-        let dir = flat_fwd * input.forward + self.camera.right() * input.right + Vec3::Z * input.up;
-        let step = dir.normalize_or_zero() * speed * dt;
-        let shape = self.world.shape();
-        let p = &mut self.camera.pos;
-        *p += step.as_dvec3();
-        p.x = shape.wrap_x_f64(p.x);
-        // Keep strictly inside the world's north–south extent.
-        p.y = p.y.clamp(shape.min_block_y() as f64 + 1.0, shape.max_block_y() as f64 - 1.0);
     }
 }

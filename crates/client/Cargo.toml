@@ -16,7 +16,7 @@ rustc-hash.workspace = true
 ctrlc.workspace = true
 wgpu = "30"
 winit = "0.30"
-glam = { version = "0.34", features = ["bytemuck"] }
+glam = { workspace = true, features = ["bytemuck"] }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
 png = "0.18"

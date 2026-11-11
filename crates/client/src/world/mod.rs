@@ -8,6 +8,7 @@ mod padded;
 pub use light::ColumnLight;
 pub use padded::PaddedSection;
 
+use lambda_core::physics::BlockSource;
 use lambda_core::{BlockPos, BlockRegistry, BlockState, ChunkColumn, ChunkPos, WorldShape};
 use light::Lighter;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -72,6 +73,12 @@ impl ClientWorld {
         self.columns.len()
     }
 
+    /// Whether the column containing horizontal position `(x, y)` is loaded.
+    pub fn is_loaded_at(&self, x: f64, y: f64) -> bool {
+        let p = self.shape.canonical_block(BlockPos::new(x.floor() as i32, y.floor() as i32, 0));
+        self.columns.contains_key(&p.chunk())
+    }
+
     /// Whether a column's mesh can be built: it and its eight neighbours are loaded (positions
     /// beyond the polar walls count as loaded).
     pub fn is_meshable(&self, pos: ChunkPos) -> bool {
@@ -132,6 +139,21 @@ impl ClientWorld {
             columns: &mut self.columns,
             dirty: track_dirty.then_some(&mut self.dirty),
         }
+    }
+}
+
+/// Blocks for physics: above the world is open air; below it, beyond the polar walls and in
+/// unloaded columns, blocks are unknown (and so solid).
+impl BlockSource for ClientWorld {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
+        if pos.z >= lambda_core::coords::MAX_Z {
+            return Some(BlockState::AIR);
+        }
+        let pos = self.shape.canonical_block(pos);
+        if !self.shape.contains_block(pos) {
+            return None;
+        }
+        self.columns.get(&pos.chunk()).map(|c| c.blocks.get(pos.local()))
     }
 }
 

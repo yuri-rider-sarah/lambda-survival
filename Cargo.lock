@@ -974,6 +974,7 @@ dependencies = [
 name = "lambda_core"
 version = "0.1.0"
 dependencies = [
+ "glam",
  "ron",
  "serde",
  "thiserror 2.0.21",

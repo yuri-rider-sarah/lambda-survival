@@ -251,6 +251,25 @@ Rules:
 - **Sky:** a zenith-to-horizon gradient, plus the sunrise/sunset glow on the sun's side of the
   horizon. Fog takes the sky colour in its direction, so it picks up the glow too. The sun is
   clipped at the horizon.
+- **Player movement** (`lambda_core::physics`, shared with the server for later validation):
+  - The player is a 0.6 × 0.6 × 1.8 box with eyes at 1.62.
+  - Each step integrates velocity, then moves one axis at a time (Z first), stopping at solid
+    blocks, so the player slides along walls. Unknown (unloaded) blocks count as solid.
+  - Walking accelerates towards 4.3 blocks/s, with weaker control in the air. A jump rises
+    1.25 blocks. Gravity is 32 blocks/s².
+  - In liquids (the block's `liquid` flag): reduced gravity, drag and slower movement.
+    Holding Space acts like buoyancy: a critically damped spring towards a float depth, so
+    swimmers rise and settle without bouncing. The float depth (feet 0.95 blocks under the
+    surface) is just under a block, so floating swimmers pass over the floor of one-deep
+    shallows.
+  - **Climbing out:** a floating swimmer holding Space and pushing against a bank, with dry
+    ground at most 1 block above the water, rises towards its top. The rise speed is the one
+    that would just reach the top if thrown upward (√(2·g·height), re-evaluated each tick),
+    so it's smooth. There's no climbing underwater.
+  - The client steps physics at the 60 Hz tick rate and interpolates the camera between
+    ticks. It doesn't simulate while the player's own column is unloaded.
+  - F toggles free flight (debug). Screenshot mode always flies.
+  - For now the server trusts the client's position.
 - **Development aids:**
   - `--screenshot <png>` renders off-screen once the view has loaded. Pose and time are set
     with `--pos`, `--look`, `--time-of-day`, `--day-of-year` and `--size`.

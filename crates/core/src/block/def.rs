@@ -87,6 +87,9 @@ pub struct BlockDef {
     /// Has collision.
     #[serde(default = "default_true")]
     pub solid: bool,
+    /// A liquid that can be swum in (must not be solid).
+    #[serde(default)]
+    pub liquid: bool,
     /// Emitted light level, 0–15.
     #[serde(default)]
     pub light: u8,
@@ -128,6 +131,7 @@ impl BlockDef {
             layer: None,
             opaque: false,
             solid: false,
+            liquid: false,
             light: 0,
             light_absorption: 0,
             hardness: 0.0,
@@ -148,6 +152,7 @@ impl BlockDef {
             layer: None,
             opaque: true,
             solid: true,
+            liquid: false,
             light: 0,
             light_absorption: 0,
             hardness: 1.0,
