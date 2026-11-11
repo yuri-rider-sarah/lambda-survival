@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 
 /// Time per frame spent integrating new chunks (lighting is the expensive part).
 const CHUNK_TIME_BUDGET: Duration = Duration::from_millis(6);
+/// Free-flight speeds, in blocks per second.
+const FLY_SPEED: f32 = 12.0;
+const FLY_SPEED_FAST: f32 = 60.0;
 /// Interval between position updates sent to the server.
 const POSITION_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -79,15 +82,10 @@ impl Game {
     pub fn sky(&self) -> Sky {
         let shape = self.world.shape();
         let p = self.camera.pos;
-        let time = match self.time_of_day_override {
-            // Pick the game time at which this longitude has the requested local time.
-            Some(tod) => {
-                let now = sky::time_of_day(0.0, p.x, shape);
-                (tod - now).rem_euclid(1.0) * sky::DAY_LENGTH as f64
-            }
-            None => self.game_time,
-        };
-        sky::sky_at(time, p.x, p.y, shape)
+        match self.time_of_day_override {
+            Some(tod) => sky::sky_at_local_time(tod, p.y, shape),
+            None => sky::sky_at(self.game_time, p.x, p.y, shape),
+        }
     }
 
     pub fn close(self) -> anyhow::Result<()> {
@@ -113,7 +111,7 @@ impl Game {
     }
 
     fn fly(&mut self, dt: f32, input: MoveInput) {
-        let speed = if input.fast { 60.0 } else { 12.0 };
+        let speed = if input.fast { FLY_SPEED_FAST } else { FLY_SPEED };
         let fwd = self.camera.forward();
         let flat_fwd = Vec3::new(fwd.x, fwd.y, 0.0).normalize_or_zero();
         let dir = flat_fwd * input.forward + self.camera.right() * input.right + Vec3::Z * input.up;
@@ -122,6 +120,7 @@ impl Game {
         let p = &mut self.camera.pos;
         *p += step.as_dvec3();
         p.x = shape.wrap_x_f64(p.x);
+        // Keep strictly inside the world's north–south extent.
         p.y = p.y.clamp(shape.min_block_y() as f64 + 1.0, shape.max_block_y() as f64 - 1.0);
     }
 }

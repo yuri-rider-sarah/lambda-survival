@@ -15,11 +15,16 @@ struct Globals {
 
 @group(0) @binding(0) var<uniform> g: Globals;
 
-// Sky colour seen in direction `d` (unit vector, z up), without the sun disc.
+// How quickly the sky turns from the horizon colour to the zenith colour (lower = faster).
+const SKY_GRADIENT_EXPONENT: f32 = 0.6;
+// Below the horizon: how fast the colour darkens with depression angle, and how dark it gets.
+const BELOW_HORIZON_FADE: f32 = 3.0;
+const BELOW_HORIZON_BRIGHTNESS: f32 = 0.7;
+
+// Sky colour seen in direction `d` (unit vector, z up), without the sun.
 fn sky_color(d: vec3<f32>) -> vec3<f32> {
     let up = max(d.z, 0.0);
-    let base = mix(g.horizon.rgb, g.zenith.rgb, pow(up, 0.6));
-    // Below the horizon, fade towards a darker horizon tone.
-    let below = clamp(-d.z * 3.0, 0.0, 1.0);
-    return mix(base, g.horizon.rgb * 0.7, below);
+    let base = mix(g.horizon.rgb, g.zenith.rgb, pow(up, SKY_GRADIENT_EXPONENT));
+    let below = clamp(-d.z * BELOW_HORIZON_FADE, 0.0, 1.0);
+    return mix(base, g.horizon.rgb * BELOW_HORIZON_BRIGHTNESS, below);
 }

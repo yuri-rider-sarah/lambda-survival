@@ -16,6 +16,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+/// Default interval between autosaves.
+const DEFAULT_AUTOSAVE_INTERVAL: Duration = Duration::from_secs(60);
+/// Default radius, in chunks, of the always-loaded area around spawn.
+const DEFAULT_SPAWN_RADIUS: i32 = 4;
+/// How far behind schedule the tick loop may fall before it skips ticks instead of catching up.
+const MAX_TICK_LAG: Duration = Duration::from_secs(2);
+
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
     pub autosave_interval: Duration,
@@ -28,7 +35,11 @@ pub struct ServerConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
-        Self { autosave_interval: Duration::from_secs(60), spawn_radius: 4, io_threads: cores.saturating_sub(1).max(1) }
+        Self {
+            autosave_interval: DEFAULT_AUTOSAVE_INTERVAL,
+            spawn_radius: DEFAULT_SPAWN_RADIUS,
+            io_threads: cores.saturating_sub(1).max(1),
+        }
     }
 }
 
@@ -177,7 +188,7 @@ impl Server {
             let now = Instant::now();
             if next > now {
                 std::thread::sleep(next - now);
-            } else if now - next > Duration::from_secs(2) {
+            } else if now - next > MAX_TICK_LAG {
                 log::warn!("server is {:.1?} behind; skipping ticks", now - next);
                 next = now;
             }

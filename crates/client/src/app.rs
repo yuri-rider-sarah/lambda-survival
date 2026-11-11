@@ -12,7 +12,10 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
+/// Radians of rotation per pixel of mouse movement.
 const MOUSE_SENSITIVITY: f32 = 0.0025;
+/// Initial window size, in logical pixels.
+const WINDOW_SIZE: (u32, u32) = (1280, 720);
 
 struct Running {
     window: Arc<Window>,
@@ -70,7 +73,7 @@ impl App {
     fn init(&mut self, event_loop: &ActiveEventLoop) -> anyhow::Result<()> {
         let attrs = Window::default_attributes()
             .with_title("Lambda Survival")
-            .with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
+            .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_SIZE.0, WINDOW_SIZE.1));
         let window = Arc::new(event_loop.create_window(attrs)?);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let surface = instance.create_surface(window.clone())?;

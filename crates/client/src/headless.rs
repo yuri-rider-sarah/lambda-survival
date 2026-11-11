@@ -7,6 +7,13 @@ use lambda_core::coords::CHUNK_SHIFT;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+/// How long the view must stay fully loaded before capturing.
+const SETTLE_TIME: Duration = Duration::from_millis(300);
+/// Capture anyway after this long.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(120);
+/// Pause between update steps while waiting.
+const POLL_INTERVAL: Duration = Duration::from_millis(2);
+
 /// Waits until the view around the camera has loaded and been meshed, then captures a frame.
 pub fn screenshot(
     mut game: Game,
@@ -35,14 +42,14 @@ pub fn screenshot(
         if !settled {
             quiet_since = Instant::now();
         }
-        if quiet_since.elapsed() > Duration::from_millis(300) {
+        if quiet_since.elapsed() > SETTLE_TIME {
             break;
         }
-        if start.elapsed() > Duration::from_secs(120) {
+        if start.elapsed() > LOAD_TIMEOUT {
             log::warn!("view did not finish loading; capturing anyway");
             break;
         }
-        std::thread::sleep(Duration::from_millis(2));
+        std::thread::sleep(POLL_INTERVAL);
     }
     log::info!(
         "captured after {:.1?}: {} columns, {} sections",

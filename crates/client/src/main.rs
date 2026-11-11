@@ -26,6 +26,11 @@ use std::path::PathBuf;
 const USAGE: &str = "usage: lambda_client [--world <dir>] [--seed <u64>] [--view-radius <chunks>] \
 [--screenshot <png> [--pos x,y,z] [--look yaw,pitch] [--time-of-day t] [--size WxH]]";
 
+/// Default view radius, in chunks.
+const DEFAULT_VIEW_RADIUS: i32 = 12;
+/// Default off-screen capture size.
+const DEFAULT_SCREENSHOT_SIZE: (u32, u32) = (1280, 720);
+
 struct Args {
     world: PathBuf,
     seed: Option<u64>,
@@ -41,12 +46,12 @@ fn parse_args() -> anyhow::Result<Args> {
     let mut a = Args {
         world: PathBuf::from("worlds/world"),
         seed: None,
-        view_radius: 12,
+        view_radius: DEFAULT_VIEW_RADIUS,
         screenshot: None,
         pos: None,
         look: None,
         time_of_day: None,
-        size: (1280, 720),
+        size: DEFAULT_SCREENSHOT_SIZE,
     };
     let floats = |s: String, n: usize| -> anyhow::Result<Vec<f64>> {
         let v: Vec<f64> = s.split(',').map(str::parse).collect::<Result<_, _>>()?;

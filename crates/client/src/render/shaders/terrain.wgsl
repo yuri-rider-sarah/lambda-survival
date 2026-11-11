@@ -3,6 +3,21 @@
 @group(0) @binding(1) var block_textures: texture_2d_array<f32>;
 @group(0) @binding(2) var block_sampler: sampler;
 
+// Brightness lost per light level (classic block games use about 0.8).
+const LIGHT_FALLOFF: f32 = 0.8;
+// Brightness of unlit surfaces, so caves are dark but not pitch black.
+const MIN_BRIGHTNESS: f32 = 0.02;
+// Tints of daylight and of block light (torches).
+const SKY_LIGHT_TINT: vec3<f32> = vec3<f32>(0.95, 0.97, 1.0);
+const BLOCK_LIGHT_TINT: vec3<f32> = vec3<f32>(1.0, 0.86, 0.68);
+// Directional shading per face: east, west, north, south, up, down, plants.
+const FACE_SHADE: array<f32, 7> = array<f32, 7>(0.8, 0.8, 0.9, 0.9, 1.0, 0.55, 0.92);
+// Ambient occlusion: brightness of a fully occluded vertex, and the gain per open side (0–3).
+const AO_MIN: f32 = 0.55;
+const AO_STEP: f32 = 0.15;
+// Cutout pixels with alpha below this are discarded.
+const CUTOUT_THRESHOLD: f32 = 0.5;
+
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -13,7 +28,7 @@ struct VertexOut {
 
 // Brightness for a light level in 0..1 (roughly 0.8 per level, like classic block games).
 fn light_curve(l: f32) -> f32 {
-    return pow(0.8, 15.0 * (1.0 - l));
+    return pow(LIGHT_FALLOFF, 15.0 * (1.0 - l));
 }
 
 @vertex
@@ -30,15 +45,14 @@ fn vs_main(@location(0) data: vec2<u32>, @location(1) origin: vec3<f32>) -> Vert
         uv = vec2<f32>(1.0 - uv.y, uv.x);
     }
 
-    // Directional shading: east, west, north, south, up, down, plants.
-    var face_shade = array<f32, 7>(0.8, 0.8, 0.9, 0.9, 1.0, 0.55, 0.92);
+    var face_shade = FACE_SHADE;
     let sky = f32((w1 >> 12u) & 255u) / 255.0;
     let block = f32((w1 >> 20u) & 255u) / 255.0;
-    let ao = 0.55 + 0.15 * f32((w1 >> 28u) & 3u);
+    let ao = AO_MIN + AO_STEP * f32((w1 >> 28u) & 3u);
 
-    let sky_light = light_curve(sky) * g.sun.w * vec3<f32>(0.95, 0.97, 1.0);
-    let block_light = light_curve(block) * vec3<f32>(1.0, 0.86, 0.68);
-    let light = max(max(sky_light, block_light), vec3<f32>(0.02)) * face_shade[face] * ao;
+    let sky_light = light_curve(sky) * g.sun.w * SKY_LIGHT_TINT;
+    let block_light = light_curve(block) * BLOCK_LIGHT_TINT;
+    let light = max(max(sky_light, block_light), vec3<f32>(MIN_BRIGHTNESS)) * face_shade[face] * ao;
 
     let pos = origin + local;
     var out: VertexOut;
@@ -66,7 +80,7 @@ fn fs_solid(in: VertexOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_cutout(in: VertexOut) -> @location(0) vec4<f32> {
     let c = textureSample(block_textures, block_sampler, in.uv, in.layer);
-    if c.a < 0.5 {
+    if c.a < CUTOUT_THRESHOLD {
         discard;
     }
     return finish(c.rgb * in.light, 1.0, in);

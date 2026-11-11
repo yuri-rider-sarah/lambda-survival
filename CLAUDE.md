@@ -19,6 +19,11 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
 - World generation passes must be pure, order-independent functions of seed + position.
 - Adding a block: add an entry to `assets/content/blocks.ron` plus its 16×16 PNG texture(s)
   under `assets/textures/block/` (picked up automatically at build time).
+- Give tunable values named constants (with a doc comment and units) instead of inline
+  literals, especially gameplay-relevant ones, in Rust and in shaders. After a change that adds
+  constants, list each new constant and its value for the user to check.
+- Keep items private unless another module needs them; don't make helpers `pub` just because
+  a public function uses them.
 - Modularity applies at every level: crates, modules, submodules. Each should be modifiable
   without knowing other modules' implementation details.
 - Be proactive about maintainability: don't hesitate to make major reorganisations, during

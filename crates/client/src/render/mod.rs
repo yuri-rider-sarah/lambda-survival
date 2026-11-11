@@ -27,6 +27,8 @@ use terrain::Terrain;
 use textures::{MIP_LEVELS, TEXTURE_SIZE, TextureSet};
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Where fog begins, as a fraction of the view distance (it is complete at the view distance).
+const FOG_START: f32 = 0.6;
 
 /// Per-frame shader globals; layout matches `Globals` in `shaders/common.wgsl`.
 #[repr(C)]
@@ -185,7 +187,7 @@ impl Renderer {
             pole: sky.pole.extend(0.0).to_array(),
             zenith: sky.zenith.extend(1.0).to_array(),
             horizon: sky.horizon.extend(1.0).to_array(),
-            fog: [self.view_distance * 0.6, self.view_distance, 0.0, 0.0],
+            fog: [self.view_distance * FOG_START, self.view_distance, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.terrain.prepare(&self.device, &self.queue, world, camera, view_proj);
