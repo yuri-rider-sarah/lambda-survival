@@ -11,8 +11,9 @@ use std::sync::Arc;
 /// Client → server.
 #[derive(Clone, Debug)]
 pub enum ClientMessage {
-    /// First message on a connection.
-    Hello { name: String, view_radius: i32 },
+    /// First message on a connection. `load_radius` is how far around the player, in chunks,
+    /// the client wants columns sent (the server may clamp it).
+    Hello { name: String, load_radius: i32 },
     /// The player's current position.
     Position { x: f64, y: f64, z: f64 },
 }

@@ -12,8 +12,8 @@ use lambda_core::{BlockPos, BlockState, ChunkPos, WorldShape};
 use lambda_protocol::{ClientMessage, Poll, ServerEnd, ServerMessage};
 use rustc_hash::FxHashSet;
 
-/// Largest view radius a client may request, in chunks.
-pub const MAX_VIEW_RADIUS: i32 = 32;
+/// Largest load radius a client may request, in chunks.
+pub const MAX_LOAD_RADIUS: i32 = 36;
 /// Chunks sent to one client per tick at most.
 const CHUNKS_PER_TICK: usize = 16;
 /// Ticks between time synchronisation messages.
@@ -24,7 +24,7 @@ const SPAWN: [f64; 3] = [16.0, 16.0, 40.0];
 struct Player {
     name: String,
     ticket: TicketId,
-    view_radius: i32,
+    load_radius: i32,
     center: ChunkPos,
     /// Chunk offsets within the view radius, nearest first.
     offsets: Vec<(i32, i32)>,
@@ -87,7 +87,7 @@ impl Clients {
                 }
             }
 
-            let keep_radius = player.view_radius + UNLOAD_MARGIN;
+            let keep_radius = player.load_radius + UNLOAD_MARGIN;
             player.sent.retain(|&p| {
                 let keep = world.is_loaded(p) && in_disc(self.shape, player.center, p, keep_radius);
                 if !keep {
@@ -121,18 +121,18 @@ impl Clients {
 
 fn handle_message(shape: WorldShape, client: &mut Client, m: ClientMessage, streamer: &mut Streamer, game_time: u64) {
     match (m, &mut client.player) {
-        (ClientMessage::Hello { name, view_radius }, None) => {
-            let view_radius = view_radius.clamp(1, MAX_VIEW_RADIUS);
+        (ClientMessage::Hello { name, load_radius }, None) => {
+            let load_radius = load_radius.clamp(1, MAX_LOAD_RADIUS);
             let center = chunk_at(shape, SPAWN[0], SPAWN[1]);
-            let ticket = streamer.add_ticket(Ticket { center, radius: view_radius });
-            log::info!("{name} joined (view radius {view_radius})");
+            let ticket = streamer.add_ticket(Ticket { center, radius: load_radius });
+            log::info!("{name} joined (load radius {load_radius})");
             client.conn.send(ServerMessage::Welcome { shape, game_time, spawn: SPAWN });
             client.player = Some(Player {
                 name,
                 ticket,
-                view_radius,
+                load_radius,
                 center,
-                offsets: disc_offsets(view_radius),
+                offsets: disc_offsets(load_radius),
                 sent: FxHashSet::default(),
             });
         }
@@ -140,7 +140,7 @@ fn handle_message(shape: WorldShape, client: &mut Client, m: ClientMessage, stre
             let center = chunk_at(shape, x, y);
             if center != player.center {
                 player.center = center;
-                streamer.update_ticket(player.ticket, Ticket { center, radius: player.view_radius });
+                streamer.update_ticket(player.ticket, Ticket { center, radius: player.load_radius });
             }
         }
         (m, _) => log::warn!("unexpected message {m:?}"),

@@ -17,7 +17,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(2);
 /// Waits until the view around the camera has loaded and been meshed, then captures a frame.
 pub fn screenshot(
     mut game: Game,
-    view_radius: i32,
+    load_radius: i32,
     size: (u32, u32),
     view_distance: f32,
     path: &Path,
@@ -26,7 +26,7 @@ pub fn screenshot(
     let (_, device, queue) = render::create_device(&instance, None)?;
     let mut renderer = Renderer::new(device, queue, render::screenshot::FORMAT, size, game.blocks(), view_distance);
     // Columns the server will send: the view disc, clipped at the polar walls.
-    let r = view_radius;
+    let r = load_radius;
     let shape = game.world.shape();
     let center_y = (game.camera.pos.y.floor() as i32) >> CHUNK_SHIFT;
     let expected = (-r..=r)

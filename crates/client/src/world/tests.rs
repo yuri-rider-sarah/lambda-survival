@@ -153,3 +153,40 @@ fn bench_column_integration() {
         dirty.len()
     );
 }
+
+/// With the server sending a disc of `view radius + LOAD_MARGIN` chunks (by chunk-centre
+/// distance), everything within the view distance of the camera must be meshable, wherever the
+/// camera is inside its chunk.
+#[test]
+fn load_margin_covers_view_distance() {
+    use lambda_core::coords::{CHUNK_SHIFT, CHUNK_SIZE};
+    let content = Content::load_default().unwrap();
+    let shape = WorldShape::new(64, 64).unwrap();
+    for view_radius in [1, 2, 5] {
+        let load_radius = view_radius + LOAD_MARGIN;
+        let mut world = ClientWorld::new(shape, content.blocks.clone());
+        for dy in -load_radius..=load_radius {
+            for dx in -load_radius..=load_radius {
+                if dx * dx + dy * dy <= load_radius * load_radius {
+                    let p = shape.canonical_chunk(ChunkPos::new(dx, dy));
+                    world.insert_column(Arc::new(ChunkColumn::empty(p)));
+                }
+            }
+        }
+        let view_distance = (view_radius * CHUNK_SIZE) as f64;
+        for (cx, cy) in [(0.5, 0.5), (16.0, 16.0), (31.5, 31.5), (0.5, 31.5)] {
+            for step in 0..64 {
+                let angle = step as f64 / 64.0 * std::f64::consts::TAU;
+                let (x, y) = (cx + angle.cos() * view_distance, cy + angle.sin() * view_distance);
+                let chunk = shape.canonical_chunk(ChunkPos::new(
+                    (x.floor() as i32) >> CHUNK_SHIFT,
+                    (y.floor() as i32) >> CHUNK_SHIFT,
+                ));
+                assert!(
+                    world.is_meshable(chunk),
+                    "view radius {view_radius}: camera at ({cx}, {cy}), point ({x:.1}, {y:.1}) in unmeshable {chunk}"
+                );
+            }
+        }
+    }
+}

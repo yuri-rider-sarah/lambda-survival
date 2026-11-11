@@ -13,6 +13,13 @@ use light::Lighter;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
+/// Columns loaded beyond the view radius so that everything within it can be meshed.
+///
+/// A column is meshed only once its 8 neighbours are loaded (up to √2 chunks further out), and
+/// columns are selected by the distance between chunk centres, which can differ from block
+/// distances by up to √2/2 chunks at each end. 2 + √2 ≈ 2.83 rounds up to 3.
+pub const LOAD_MARGIN: i32 = 3;
+
 /// A vertical section of a column, the unit of meshing.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SectionPos {

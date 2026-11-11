@@ -189,9 +189,9 @@ Rules:
 ### Clients
 
 - Clients connect through `ServerHandle::connect_local` (in-process) and the `lambda_protocol`
-  messages. A client says `Hello` (with name and view radius) and receives `Welcome`
+  messages. A client says `Hello` (with its name and load radius) and receives `Welcome`
   (world shape, time, spawn).
-- Each player holds a streaming ticket at their position. Loaded chunks within the view radius
+- Each player holds a streaming ticket at their position. Loaded chunks within the load radius
   are sent nearest first, at most 16 per tick per client. Chunks beyond radius + 2 are unloaded
   on the client.
 - Block changes are logged by `World` and broadcast each tick to clients that have the chunk.
@@ -220,7 +220,11 @@ Rules:
   - Depth is reversed with an infinite far plane.
   - Each frame draws the sky first, then the solid, cutout and translucent passes
     (translucent back to front).
-  - Fog uses horizontal distance and ends one chunk inside the view radius.
+  - Fog uses horizontal distance. It ends at the view distance and is at most 4 chunks deep.
+- **View vs load radius:** the view radius is the distance actually rendered. The client asks
+  the server for `view radius + LOAD_MARGIN` (3) chunks. Meshing a column needs its 8
+  neighbours, and chunk selection uses chunk-centre distances, which together cost up to
+  2 + √2 chunks at the edge. A test checks the coverage.
 - **Sky:**
   - Local time of day depends on longitude.
   - The sun's path depends on latitude: overhead at equatorial noon, low near the poles.

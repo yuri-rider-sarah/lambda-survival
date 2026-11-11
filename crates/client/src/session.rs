@@ -28,7 +28,7 @@ impl Session {
         dir: &Path,
         seed: Option<u64>,
         name: &str,
-        view_radius: i32,
+        load_radius: i32,
     ) -> anyhow::Result<(Self, Welcome)> {
         let (save, meta) = lambda_server::open_or_create_world(dir, seed)?;
         let config = ServerConfig { spawn_radius: 0, ..ServerConfig::default() };
@@ -37,12 +37,12 @@ impl Session {
         let conn = handle.connect_local();
         let thread = std::thread::Builder::new().name("server".into()).spawn(move || server.run())?;
         let mut session = Session { conn, server: Some((handle, thread)) };
-        let welcome = session.join(name, view_radius)?;
+        let welcome = session.join(name, load_radius)?;
         Ok((session, welcome))
     }
 
-    fn join(&mut self, name: &str, view_radius: i32) -> anyhow::Result<Welcome> {
-        self.conn.send(ClientMessage::Hello { name: name.into(), view_radius });
+    fn join(&mut self, name: &str, load_radius: i32) -> anyhow::Result<Welcome> {
+        self.conn.send(ClientMessage::Hello { name: name.into(), load_radius });
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             match self.conn.poll() {

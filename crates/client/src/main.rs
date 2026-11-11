@@ -26,7 +26,7 @@ use std::path::PathBuf;
 const USAGE: &str = "usage: lambda_client [--world <dir>] [--seed <u64>] [--view-radius <chunks>] \
 [--screenshot <png> [--pos x,y,z] [--look yaw,pitch] [--time-of-day t] [--size WxH]]";
 
-/// Default view radius, in chunks.
+/// Default view radius (distance rendered), in chunks.
 const DEFAULT_VIEW_RADIUS: i32 = 12;
 /// Default off-screen capture size.
 const DEFAULT_SCREENSHOT_SIZE: (u32, u32) = (1280, 720);
@@ -97,7 +97,8 @@ fn main() -> anyhow::Result<()> {
         .init();
     let args = parse_args()?;
     let content = Content::load_default().context("loading content")?;
-    let (session, welcome) = Session::singleplayer(&content, &args.world, args.seed, "Player", args.view_radius)?;
+    let load_radius = args.view_radius + world::LOAD_MARGIN;
+    let (session, welcome) = Session::singleplayer(&content, &args.world, args.seed, "Player", load_radius)?;
     let mut game = Game::new(session, welcome, &content);
     if let Some(p) = args.pos {
         game.camera.pos = p;
@@ -107,11 +108,10 @@ fn main() -> anyhow::Result<()> {
         game.camera.pitch = pitch.to_radians();
     }
     game.time_of_day_override = args.time_of_day;
-    // The outermost ring of columns is never meshed (it lacks neighbours), so fog ends before it.
-    let view_distance = ((args.view_radius - 1) * CHUNK_SIZE) as f32;
+    let view_distance = (args.view_radius * CHUNK_SIZE) as f32;
 
     let game = match &args.screenshot {
-        Some(path) => headless::screenshot(game, args.view_radius, args.size, view_distance, path)?,
+        Some(path) => headless::screenshot(game, load_radius, args.size, view_distance, path)?,
         None => app::run(game, view_distance)?,
     };
     game.close()

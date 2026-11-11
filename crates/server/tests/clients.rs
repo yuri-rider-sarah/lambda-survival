@@ -25,7 +25,7 @@ fn client_receives_world() {
     let config = ServerConfig { spawn_radius: 0, io_threads: 2, ..ServerConfig::default() };
     let mut server = Server::new(content.clone(), WorldSave::in_memory(), meta, config).unwrap();
     let conn = server.handle().connect_local();
-    conn.send(ClientMessage::Hello { name: "tester".into(), view_radius: 2 });
+    conn.send(ClientMessage::Hello { name: "tester".into(), load_radius: 2 });
 
     let (mut chunks, mut changes) = (Set::new(), Vec::new());
     let run_until = |server: &mut Server,

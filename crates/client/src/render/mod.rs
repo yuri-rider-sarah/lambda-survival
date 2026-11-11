@@ -27,8 +27,11 @@ use terrain::Terrain;
 use textures::{MIP_LEVELS, TEXTURE_SIZE, TextureSet};
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// Where fog begins, as a fraction of the view distance (it is complete at the view distance).
-const FOG_START: f32 = 0.6;
+/// Fog thickens from fully clear to fully opaque over this distance, ending at the view
+/// distance: at most 4 chunks (blocks)...
+const FOG_MAX_DEPTH: f32 = 4.0 * lambda_core::coords::CHUNK_SIZE as f32;
+/// ...and at most this fraction of the view distance, for short view distances.
+const FOG_MAX_DEPTH_FRACTION: f32 = 0.5;
 
 /// Per-frame shader globals; layout matches `Globals` in `shaders/common.wgsl`.
 #[repr(C)]
@@ -142,6 +145,10 @@ impl Renderer {
         Self { device, queue, size, depth, globals, bind_group, sky, terrain, view_distance }
     }
 
+    fn fog_depth(&self) -> f32 {
+        FOG_MAX_DEPTH.min(self.view_distance * FOG_MAX_DEPTH_FRACTION)
+    }
+
     pub fn device(&self) -> &wgpu::Device {
         &self.device
     }
@@ -187,7 +194,7 @@ impl Renderer {
             pole: sky.pole.extend(0.0).to_array(),
             zenith: sky.zenith.extend(1.0).to_array(),
             horizon: sky.horizon.extend(1.0).to_array(),
-            fog: [self.view_distance * FOG_START, self.view_distance, 0.0, 0.0],
+            fog: [self.view_distance - self.fog_depth(), self.view_distance, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.terrain.prepare(&self.device, &self.queue, world, camera, view_proj);
