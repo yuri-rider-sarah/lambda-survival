@@ -67,6 +67,37 @@ fn a_jump_lasts_until_it_touches_down() {
     assert!(!body.on_ground && ticks < 10, "ended at the ceiling after {ticks} ticks");
 }
 
+/// Jumps from the ground with Space held, then lands with `in_the_air` held. Returns how long
+/// after landing (s) the next jump starts with Space held.
+fn time_to_rejump(in_the_air: MoveIntent) -> f64 {
+    let (content, world) = setup();
+    let jump = MoveIntent { vertical: UpDown::UP, ..Default::default() };
+    let mut body = Body::player(DVec3::new(0.5, 0.5, 0.0));
+    step(&mut body, MoveIntent::default(), DT, &world, &content.blocks);
+    step(&mut body, jump, DT, &world, &content.blocks);
+    assert_eq!(body.state, BodyState::Jumping);
+    while body.state == BodyState::Jumping {
+        step(&mut body, in_the_air, DT, &world, &content.blocks);
+    }
+    let mut waited = 0.0;
+    loop {
+        step(&mut body, jump, DT, &world, &content.blocks);
+        if body.state == BodyState::Jumping {
+            return waited;
+        }
+        waited += DT;
+        assert!(waited < 1.0, "never jumped again");
+    }
+}
+
+#[test]
+fn holding_space_through_a_jump_delays_the_next() {
+    let held = time_to_rejump(MoveIntent { vertical: UpDown::UP, ..Default::default() });
+    assert!((held - REJUMP_DELAY).abs() <= DT, "waited {held}");
+    let released = time_to_rejump(MoveIntent::default());
+    assert_eq!(released, 0.0, "jumps straight away if Space was pressed again");
+}
+
 #[test]
 fn walks_at_walking_speed_and_stops() {
     let (content, world) = setup();
@@ -105,6 +136,8 @@ fn jumps_onto_one_block_but_not_two() {
 
     world.blocks.insert(BlockPos::new(5, 0, 1), world.stone);
     world.blocks.insert(BlockPos::new(5, 0, 0), world.stone);
+    // From the ground (a jump from the first block's top would clear two).
+    body = Body::player(DVec3::new(3.5, 0.5, 0.0));
     run(&mut body, jump_east, 2.0, &world, &content);
     assert!(body.pos.x < 5.0, "blocked by two: {}", body.pos.x);
 }

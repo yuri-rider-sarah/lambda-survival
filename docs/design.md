@@ -258,7 +258,10 @@ Rules:
   - Each step integrates velocity, then moves one axis at a time (Z first), stopping at solid
     blocks, so the player slides along walls. Unknown (unloaded) blocks count as solid.
   - Walking accelerates towards 4.3 blocks/s, with weaker control in the air. A jump rises
-    1.25 blocks. Gravity is 32 blocks/s².
+    1.25 blocks. Gravity is 32 blocks/s². If Space is held from a jump's start until it
+    touches down, the next jump waits 0.1 s after touchdown, so holding Space a moment too
+    long doesn't jump twice. Releasing it at any point lifts the wait, so pressing it again
+    jumps straight away on landing.
   - **State machine** (`BodyState`, in `physics::state`; the box depends on the state).
     Prefer explicit states like this to piles of conditions on velocity or position.
     - *Standing* (upright): on the ground, falling, sinking or wading.
