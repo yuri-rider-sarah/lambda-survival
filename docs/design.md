@@ -65,7 +65,7 @@ lambda_server (bin) ──┘                    ├─> lambda_worldgen ─┼�
 
 | Crate             | Responsibility |
 |-------------------|----------------|
-| `lambda_core`     | Coordinates and world shape, block and item registries, the content loader, chunk data structures. No I/O apart from parsing embedded content. |
+| `lambda_core`     | Coordinates and world shape, block and item registries, the content loader, chunk data structures, and rules shared by client and server: physics, inventories, breaking and placing. No I/O apart from parsing embedded content. |
 | `lambda_save`     | World metadata, chunk serialisation (codec + migrations), the chunk store backend. |
 | `lambda_worldgen` | The `WorldGenerator` trait, generation passes, and the noise and climate/geology models. |
 | `lambda_server`   | The authoritative simulation: loaded world, chunk loading/generation/saving, players, ticking. A library plus a dedicated-server binary. |
@@ -98,7 +98,11 @@ Target platforms: Linux and Windows.
   about 10% of its luminance per metre, which is 0.45 levels of ×0.8.
 - Content files enable RON's `implicit_some`, so optional fields are written without `Some(…)`.
 - Every block gets an item automatically unless `item: false`. Extra items go in
-  `assets/content/items.ron`.
+  `assets/content/items.ron`, with a 16×16 texture in `assets/textures/item/` (named after
+  the item unless `texture` says otherwise).
+- `replaceable` blocks (air, water, tall grass) give way to a block placed into them.
+- Textures are named by folder and file: `block/granite`, `item/stick`, `misc/breaking`. All
+  are embedded at build time into one texture array.
 
 ## 5. Chunk data
 
@@ -185,7 +189,7 @@ Rules:
   - **I/O errors** leave the chunk unavailable (it is never overwritten).
   - A **newer data version** stops the server.
 - `WorldMeta` (seed, shape, game time) is owned by the server and written on every save.
-- Chunk loading is independent of simulation. Future network simulation (§10) must not keep
+- Chunk loading is independent of simulation. Future network simulation (§11) must not keep
   chunks loaded.
 
 ### Clients
@@ -198,8 +202,34 @@ Rules:
   on the client.
 - Block changes are logged by `World` and broadcast each tick to clients that have the chunk.
   Time is re-synchronised every second.
-- Messages carry runtime block ids, so both sides need identical content (to be verified by
-  the network handshake).
+- Messages carry runtime block and item ids, so both sides need identical content (to be
+  verified by the network handshake).
+- Players are described by a `Pose` (feet, body state, eyes, look direction). Clients send it
+  every 100 ms and before every action, so the server judges each action from where the player
+  was when taking it.
+
+### Players and loose items
+
+- Each player has an inventory on the server (`player` module), which is authoritative. Player
+  actions (see §10) are checked: the block must be in reach, breakable or targetable, the held
+  item must place a block, and a solid block must not land in any player's box. Positions
+  themselves are still trusted (until milestone 5).
+- Breaking a block next to a liquid (beside or above) fills it with the liquid. This is a stand-in
+  until liquids flow; without it, digging by water would leave air pockets in it.
+- **Loose items** (`items` module) are entities: thrown with Q, or dropped when something
+  doesn't fit in the inventory (a broken block's drop, the stack carried when the inventory
+  screen closes, `give`). Those are dropped without velocity above the middle of the block the
+  player stands on (under their box, nearest their feet), so they land on the player's level
+  instead of flying off a ledge. They follow `physics::step_item` (gravity, kinetic
+  friction on the ground, drag, slow sinking in liquids, lifted out of blocks placed on them),
+  only in loaded columns. A player picks one up when within 1 block horizontally and 0.5
+  vertically of their box, 2 s after it was thrown. They despawn after 5 minutes.
+- Clients are told about loose items in the chunks they have (added, moved, removed) and about
+  their inventory whenever it changes.
+- Not saved yet: inventories (with player persistence, milestone 5) and loose items are lost
+  when the server stops.
+- The console's `give <item> [count]` gives every player items (the client's `--give` does the
+  same for screenshots).
 
 ## 9. Client
 
@@ -347,32 +377,91 @@ Rules:
     aren't reachable: only a body falling back near the surface could reach them, and that
     would be a double jump. Elsewhere, against plain walls or underwater, Space just swims
     up.
-  - The body state isn't sent to the server yet; it will need to be once other players are
-    drawn.
+  - The body state is sent to the server with the player's pose (it sets the box the server
+    checks block placement and item pickup against).
   - The client steps physics at the 60 Hz tick rate and interpolates the camera between
     ticks. It doesn't simulate while the player's own column is unloaded.
   - F toggles free flight (debug). Screenshot mode always flies.
   - For now the server trusts the client's position.
 - **Input** has three layers:
-  - Reading keys (client `input`): keys map to actions (one key each, in `BINDINGS`), and
-    `Controls` records which actions are held and in what order they were pressed. Key
-    repeats don't count as presses. Losing focus releases everything.
+  - Reading keys and mouse buttons (client `input`): each maps to an action (one each, in
+    `BINDINGS`), and `Controls` records which actions are held and in what order they were
+    pressed. Key repeats don't count as presses. Losing focus releases everything.
   - Opposing pairs resolve the same way everywhere: the most recently pressed of the held
     ones wins (W, A, then D walks forward-right; releasing D goes back to forward-left).
   - Meaning depends on context: up and down (Space, Shift) reach the physics as
     `physics::UpDown`, which keeps both held states and which was pressed last. Flight,
     swimming and standing use whichever was pressed last; crawling uses both (down keeps
     crawling, up drops off a ledge).
+- **Items in the world** (`render::items`, `shaders/items.wgsl`): blocks are cubes with their
+  faces' textures; other items, and blocks drawn as crossed quads (torches), are sprites
+  extruded one pixel deep. Loose items are drawn at their physics size (sprites a little
+  bigger), turning slowly and bobbing so they catch the eye. They are lit like terrain: the
+  light engine's levels in their block, the same sun and sky, the same water optics. The held
+  item is drawn in the bottom right, lit by the light at the eyes, in a pass of its own over
+  everything (so it never sinks into walls); it dips forward with each swing of the arm.
+- **The block aimed at** gets a thin outline, and while it is being broken, cracks: a pixel-art
+  pattern (`misc/breaking`) whose alpha says when each pixel appears, multiplied over the block
+  so the cracks read as shadowed gaps in any light.
+- **Interface** (`ui` for layout and hit-testing, `render::ui` for drawing): pixel art at a
+  whole-number scale, the largest that leaves at least 320 × 240 interface pixels. A crosshair
+  (inverting the colour behind it, so it shows against anything) and the hotbar while
+  playing. The inventory screen (E) shows the 4 × 9 grid with the hotbar
+  row set apart, the stack carried on the cursor, and the hovered item's name. Block icons are
+  true isometric cubes as tall as the icon; other icons are flat. Stack counts sit in the icon's
+  bottom right, with a shadow to the right and below reaching into the slot's border. Text uses a built-in 5 × 7 pixel font.
 - **Development aids:**
   - `--screenshot <png>` renders off-screen once the view has loaded. Pose and time are set
-    with `--pos`, `--look`, `--time-of-day`, `--day-of-year` and `--size`.
+    with `--pos`, `--look`, `--time-of-day`, `--day-of-year` and `--size`. `--hud` adds the
+    interface (hotbar, held item, the block aimed at), `--inventory` the inventory screen, and
+    `--give item[:count]` gives items first.
   - Textures are hand-written pixel art (palette + 16 rows of characters) in
     `assets/textures/src/*.txt`, converted to PNGs by `tools/pixelart.py`. Edit the text
     source, or replace a PNG directly and remove its source entry.
+- Server messages about columns wait in a backlog (`backlog`): columns are applied within a
+  time budget per frame, and a block change waits only if messages about its own column are
+  still waiting. Everything else (block changes in columns already applied, inventories,
+  items, time) takes effect at once, so breaking a block right after joining doesn't wait for
+  the world to finish loading.
 - Known cost: lighting a new column takes about 3 ms on the main thread (time-budgeted per
   frame). Move it to workers if loading becomes a bottleneck.
 
-## 10. Long-distance networks (future)
+## 10. Player actions: inventory, breaking and placing
+
+The rules are in `lambda_core` (`inventory`, `interaction`, `raycast`), so the client predicts
+and aims with exactly the rules the server checks.
+
+- **Inventory:** a 4 × 9 grid of stacks (64 per stack unless the item says otherwise), numbered
+  from the top left; the bottom row is the hotbar. The player holds the selected hotbar slot's
+  item, or nothing (key 0). Keys 1–9 and the mouse wheel select. Items picked up or broken go
+  onto stacks of the same item first, then into the first empty slot, so the hotbar fills
+  last.
+- **Inventory screen:** the left button picks up, puts down, merges or swaps stacks; the right
+  button picks up half or puts down one. Clicking outside the panel throws the carried stack
+  (left) or one of it (right). Closing the screen puts the carried stack back (what doesn't fit
+  is dropped at the player's feet).
+- Inventory actions are numbered. The client applies them at once and sends them; the server's
+  inventory says which it includes, and the client re-applies the rest on top
+  (`client::inventory`), so the screen never waits for the server.
+- **Aiming:** a ray from the eyes (Amanatides–Woo grid traversal) finds the first block drawn
+  that isn't a liquid, within **4.5 blocks** (`REACH`). The server accepts a block if any point
+  of it is in reach of the eyes.
+- **Breaking:** hold the left button on a block for its break time, `hardness × 0.75 s`
+  bare-handed (granite 1.5 s, dirt 0.4 s; tools later). Looking away restarts it. After breaking a block that
+  breaks instantly, the next break waits 0.25 s, so holding the button through plants doesn't
+  mow them all; other blocks need no pause. The
+  client times breaking and sends the block; the drop (`Drops`) goes into the inventory, or is
+  dropped at the player's feet if it doesn't fit.
+- **Placing:** the right button places the held block against the face aimed at, or into the
+  block aimed at if that is replaceable (tall grass); repeated every 0.2 s while held. Blocks
+  with an `axis` property take the face's axis (logs). Not into a player's box, for solid blocks.
+- **Throwing:** Q throws one of the held item, Ctrl+Q the stack: from just below the eyes at
+  5 blocks/s along the look direction plus 1.5 upward.
+- Not yet: break-time checks on the server, prediction of block changes (the client waits for
+  the server's change), support for blocks that need it (torches, plants stay when the block
+  below goes).
+
+## 11. Long-distance networks (future)
 
 Signal and mechanical-power networks are **compiled into graphs** when the blocks forming them
 are placed or changed. The server simulates the graph directly, without loading the chunks it
@@ -389,15 +478,17 @@ block-update code must not assume that simulation requires loaded chunks.
 - Long wires (telegraph) can have length-dependent delay, so signals are fast but not
   necessarily instantaneous across the planet.
 
-## 11. Milestones for v0.1
+## 12. Milestones for v0.1
 
 1. ~~Workspace, registries, chunk storage, save format.~~ Done.
 2. ~~Server world container: chunk loading/generation/saving around players, ticking skeleton.~~ Done.
 3. ~~Client renderer: window, chunk meshing, textures, lighting (sky and block), fog, day/night.~~ Done.
-4. Player: movement and physics, breaking and placing blocks, inventory, basic crafting. ← *next*
-5. Networking: dedicated server plus multiple clients, persistence of players.
+4. ~~Player: movement and physics, breaking and placing blocks, inventory.~~ Done.
+5. Networking: dedicated server plus multiple clients, persistence of players (and their
+   inventories). ← *next*
 6. World generation: regions/climate/geology, terrain, caves, ores, vegetation, plus a debug
    map viewer.
+7. Basic crafting (moved after world generation, which decides what materials exist).
 
 Survival mechanics (health, hunger, mobs) are out of scope for v0.1.
 

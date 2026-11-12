@@ -1,12 +1,15 @@
-//! Block textures: decoding the embedded PNGs into a mipmapped texture array.
+//! Textures (blocks, items, misc): decoding the embedded PNGs into a mipmapped texture array.
+//!
+//! Textures are named by folder and file stem under `assets/textures/`: `block/granite`,
+//! `item/stick`, `misc/breaking`.
 
 use rustc_hash::FxHashMap;
 
 mod embedded {
-    include!(concat!(env!("OUT_DIR"), "/block_textures.rs"));
+    include!(concat!(env!("OUT_DIR"), "/textures.rs"));
 }
 
-/// Edge length of a block texture.
+/// Edge length of a texture.
 pub const TEXTURE_SIZE: u32 = 16;
 /// Mip levels down to 1×1.
 pub const MIP_LEVELS: u32 = TEXTURE_SIZE.ilog2() + 1;
@@ -21,10 +24,10 @@ pub struct TextureSet {
 }
 
 impl TextureSet {
-    /// Loads all embedded block textures. Invalid files are logged and skipped.
+    /// Loads all embedded textures. Invalid files are logged and skipped.
     pub fn load() -> Self {
         let mut set = TextureSet { layers: FxHashMap::default(), mips: vec![mip_chain(missing_pattern())] };
-        for (name, bytes) in embedded::BLOCK_TEXTURES {
+        for (name, bytes) in embedded::TEXTURES {
             match decode_png(bytes) {
                 Ok(rgba) => {
                     set.layers.insert((*name).to_owned(), set.mips.len() as u16);
@@ -46,6 +49,11 @@ impl TextureSet {
 
     pub fn len(&self) -> u32 {
         self.mips.len() as u32
+    }
+
+    /// Full-resolution RGBA8 pixels of a layer, row by row from the top.
+    pub fn pixels(&self, layer: u16) -> &[u8] {
+        &self.mips[layer as usize][0]
     }
 }
 
@@ -116,7 +124,9 @@ mod tests {
     fn embedded_textures_decode() {
         let set = TextureSet::load();
         assert!(set.len() > 20);
-        assert_ne!(set.layer("granite"), MISSING);
+        assert_ne!(set.layer("block/granite"), MISSING);
+        assert_ne!(set.layer("item/stick"), MISSING);
+        assert_ne!(set.layer("misc/breaking"), MISSING);
         assert_eq!(set.mips[1].len(), MIP_LEVELS as usize);
         assert_eq!(set.mips[1][MIP_LEVELS as usize - 1].len(), 4);
     }

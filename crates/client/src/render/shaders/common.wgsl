@@ -45,6 +45,17 @@ const GLOW_HEIGHT_FALLOFF: f32 = 5.0;
 const SUN_GLOW_STRENGTH: f32 = 0.35;
 const SUN_GLOW_TIGHTNESS: f32 = 48.0;
 
+// Brightness of unlit surfaces, so caves are dark but not pitch black.
+const MIN_BRIGHTNESS: f32 = 0.02;
+// Per-face data, in face order: east, west, north, south, up, down, plants (crossed quads).
+// Shading of block light, so block shapes stay readable in torchlight.
+const FACE_SHADE: array<f32, 7> = array<f32, 7>(0.8, 0.8, 0.9, 0.9, 1.0, 0.55, 0.92);
+// How much sky-dome light reaches each face: the sky is above, so tops get all of it, sides
+// see half the dome and bottoms only light reflected from the ground.
+const SKY_DOME: array<f32, 7> = array<f32, 7>(0.8, 0.8, 0.8, 0.8, 1.0, 0.5, 0.85);
+// Cutout pixels with alpha below this are discarded.
+const CUTOUT_THRESHOLD: f32 = 0.5;
+
 // Brightness lost per light level (classic block games use about 0.8).
 const LIGHT_FALLOFF: f32 = 0.8;
 // Tint of block light (torches).
@@ -104,4 +115,51 @@ fn sky_illumination(sky: f32, dome: f32, facing_sun: f32) -> vec3<f32> {
 // Torchlight at block light level `block` (0–1) on a face with shading `shade`.
 fn block_illumination(block: f32, shade: f32) -> vec3<f32> {
     return light_curve(block) * BLOCK_LIGHT_TINT * shade;
+}
+
+// Direction the sun shines from, as seen at a surface: refracted towards straight up under
+// water.
+fn sun_direction(in_water: bool) -> vec3<f32> {
+    return select(g.sun.xyz, sun_under_water(), in_water);
+}
+
+// Light on a surface (before its texture), from the light engine's sky and block levels (0–1)
+// there. `dome` and `shade` are its SKY_DOME and FACE_SHADE, `facing_sun` the cosine towards
+// `sun_direction`, and `water_depth` how far below a liquid surface it is (negative if not in
+// a liquid).
+fn illumination(sky: f32, block: f32, dome: f32, shade: f32, facing_sun: f32, water_depth: f32) -> vec3<f32> {
+    var sky_light: vec3<f32>;
+    var block_light: vec3<f32>;
+    if water_depth >= 0.0 {
+        sky_light = underwater_sky_illumination(sky, dome, facing_sun, water_depth);
+        block_light = underwater_block_illumination(block, shade);
+    } else {
+        sky_light = sky_illumination(sky, dome, facing_sun);
+        block_light = block_illumination(block, shade);
+    }
+    // Light sources don't add up in this lighting model; the brighter one wins.
+    return max(max(sky_light, block_light), vec3<f32>(MIN_BRIGHTNESS));
+}
+
+// FACE_SHADE and SKY_DOME for a surface facing any direction `n` (unit vector): the face
+// values blended by the squared components of the normal, which sum to 1.
+fn face_shade_towards(n: vec3<f32>) -> f32 {
+    let up = max(n.z, 0.0);
+    let down = max(-n.z, 0.0);
+    return FACE_SHADE[0] * n.x * n.x + FACE_SHADE[2] * n.y * n.y + FACE_SHADE[4] * up * up + FACE_SHADE[5] * down * down;
+}
+
+fn sky_dome_towards(n: vec3<f32>) -> f32 {
+    let up = max(n.z, 0.0);
+    let down = max(-n.z, 0.0);
+    return SKY_DOME[0] * (n.x * n.x + n.y * n.y) + SKY_DOME[4] * up * up + SKY_DOME[5] * down * down;
+}
+
+// Final colour of something of colour `rgb` at `rel` (camera-relative): fog, then any water
+// between it and the camera (see water.wgsl for `depth`, `sky` and `block`).
+fn fog_and_water(rgb: vec3<f32>, rel: vec3<f32>, depth: f32, sky: f32, block: f32) -> vec3<f32> {
+    // Fog depends on horizontal distance, matching how chunks are loaded.
+    let fog = smoothstep(g.fog.x, g.fog.y, length(rel.xy));
+    let color = mix(rgb, sky_color(normalize(rel)), fog);
+    return through_water(color, rel, depth, sky, block);
 }

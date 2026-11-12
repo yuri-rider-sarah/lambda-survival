@@ -20,7 +20,7 @@ const EYE_HEIGHT_SMOOTHING: f64 = 0.08;
 
 /// Movement controls for one frame. Horizontal movement is relative to where the player looks;
 /// what up and down mean depends on the movement mode and the body's state.
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, Debug)]
 pub struct MoveInput {
     /// Forward (1), back (-1) or neither.
     pub forward: f32,

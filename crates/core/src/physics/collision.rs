@@ -20,10 +20,22 @@ pub(super) fn is_solid(block: Option<BlockState>, blocks: &BlockRegistry) -> boo
 /// How far the body can move along `axis` (0 = x, 1 = y, 2 = z), up to `delta`, before it
 /// would overlap a solid block.
 pub(super) fn sweep(body: &Body, axis: usize, delta: f64, world: &impl BlockSource, blocks: &BlockRegistry) -> f64 {
+    sweep_box(body.min(), body.max(), axis, delta, world, blocks)
+}
+
+/// How far the box `min..max` can move along `axis`, up to `delta`, before it would overlap a
+/// solid block.
+pub(super) fn sweep_box(
+    min: DVec3,
+    max: DVec3,
+    axis: usize,
+    delta: f64,
+    world: &impl BlockSource,
+    blocks: &BlockRegistry,
+) -> f64 {
     if delta == 0.0 {
         return 0.0;
     }
-    let (min, max) = (body.min(), body.max());
     // Cells overlapped by the box swept along the axis.
     let mut lo = min;
     let mut hi = max;

@@ -1,33 +1,50 @@
-//! Rendering: sky and terrain into any colour target (a window surface or an off-screen
-//! texture).
+//! Rendering: the world, items and the interface into any colour target (a window surface or
+//! an off-screen texture).
 //!
-//! - [`textures`]: block textures, decoded into a texture array.
+//! - [`textures`]: block, item and other textures, decoded into a texture array.
 //! - [`models`]: per-state face textures and render layers.
 //! - [`mesh`]: CPU meshing of sections; [`meshing`] runs it on worker threads.
 //! - [`terrain`]: section meshes on the GPU, scheduling and drawing.
+//! - `item_models`: what items look like (cubes and extruded sprites).
+//! - `items`: loose items in the world and the item in the player's hand.
+//! - `selection`: the outline of the block aimed at, and cracks while breaking it.
+//! - `ui`: the interface (hotbar, inventory screen).
 //! - `sky_pass`: the sky background.
 //! - `underwater`: the water around the camera, for the underwater view.
 //! - [`screenshot`]: off-screen rendering to PNG.
 
+mod item_models;
+mod items;
 pub mod mesh;
 pub mod meshing;
 pub mod models;
 pub mod screenshot;
+mod selection;
 mod sky_pass;
 pub mod terrain;
 pub mod textures;
+mod ui;
 mod underwater;
 
+pub use items::HeldItem;
+pub use selection::Selection;
+pub use ui::Hud;
+
 use crate::camera::Camera;
+use crate::loose_items::LooseItems;
 use crate::sky::Sky;
 use crate::world::ClientWorld;
+use item_models::ItemModels;
+use items::ItemPass;
 use lambda_core::block::LIGHT_STEPS;
-use lambda_core::{BlockRegistry, BlockState};
+use lambda_core::{BlockRegistry, BlockState, Content};
 use models::BlockModels;
+use selection::SelectionPass;
 use sky_pass::SkyPass;
 use std::sync::Arc;
 use terrain::Terrain;
 use textures::{MIP_LEVELS, TEXTURE_SIZE, TextureSet};
+use ui::UiPass;
 use underwater::WaterView;
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -56,6 +73,18 @@ struct Globals {
     water_light: [f32; 4],
 }
 
+/// What to draw besides the terrain and sky.
+pub struct Scene<'a> {
+    pub loose_items: &'a LooseItems,
+    /// The block aimed at.
+    pub selection: Option<Selection>,
+    pub held: Option<HeldItem>,
+    /// The interface, if shown.
+    pub hud: Option<Hud<'a>>,
+    /// Game time (ticks), for animations.
+    pub game_time: f64,
+}
+
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -65,6 +94,9 @@ pub struct Renderer {
     bind_group: wgpu::BindGroup,
     sky: SkyPass,
     terrain: Terrain,
+    items: ItemPass,
+    selection: SelectionPass,
+    ui: UiPass,
     /// Distance at which terrain is fully hidden by fog.
     view_distance: f32,
     /// Light levels water absorbs per block (see `shaders/water.wgsl`).
@@ -77,11 +109,13 @@ impl Renderer {
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
         size: (u32, u32),
-        blocks: &BlockRegistry,
+        content: &Content,
         view_distance: f32,
     ) -> Self {
+        let blocks = &content.blocks;
         let textures = TextureSet::load();
         let models = Arc::new(BlockModels::new(blocks, &textures));
+        let item_models = Arc::new(ItemModels::new(&content.items, blocks, &models, &textures));
         let texture_view = upload_textures(&device, &queue, &textures);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("blocks"),
@@ -152,11 +186,31 @@ impl Renderer {
         };
         let terrain_shader = shader("terrain", include_str!("shaders/terrain.wgsl"));
         let sky_shader = shader("sky", include_str!("shaders/sky.wgsl"));
+        let items_shader = shader("items", include_str!("shaders/items.wgsl"));
+        let selection_shader = shader("selection", include_str!("shaders/selection.wgsl"));
         let sky = SkyPass::new(&device, &layout, &sky_shader, format);
         let terrain = Terrain::new(&device, &layout, &terrain_shader, format, models);
+        let items = ItemPass::new(&device, &layout, &items_shader, format, item_models.clone());
+        let crack_layer = textures.layer("misc/breaking");
+        let selection = SelectionPass::new(&device, &layout, &selection_shader, format, crack_layer);
+        let ui = UiPass::new(&device, &queue, format, &texture_view, item_models, content.items.clone());
         let depth = depth_view(&device, size);
         let water_absorption = liquid_absorption(blocks);
-        Self { device, queue, size, depth, globals, bind_group, sky, terrain, view_distance, water_absorption }
+        Self {
+            device,
+            queue,
+            size,
+            depth,
+            globals,
+            bind_group,
+            sky,
+            terrain,
+            items,
+            selection,
+            ui,
+            view_distance,
+            water_absorption,
+        }
     }
 
     fn fog_depth(&self) -> f32 {
@@ -198,7 +252,14 @@ impl Renderer {
     }
 
     /// Renders a frame into `target`.
-    pub fn render(&mut self, target: &wgpu::TextureView, world: &ClientWorld, camera: &Camera, sky: &Sky) {
+    pub fn render(
+        &mut self,
+        target: &wgpu::TextureView,
+        world: &ClientWorld,
+        camera: &Camera,
+        sky: &Sky,
+        scene: &Scene,
+    ) {
         let aspect = self.size.0 as f32 / self.size.1 as f32;
         let view_proj = camera.view_proj(aspect);
         let water = WaterView::at(world, camera.pos);
@@ -219,33 +280,28 @@ impl Renderer {
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.terrain.prepare(&self.device, &self.queue, world, camera, view_proj);
+        self.items.prepare(&self.device, &self.queue, world, camera, scene);
+        self.selection.prepare(&self.queue, world, camera, scene.selection);
+        self.ui.prepare(&self.device, &self.queue, self.size, scene.hud.as_ref());
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("main"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let mut pass = begin_pass(&mut encoder, "main", target, true, Some(&self.depth));
             pass.set_bind_group(0, &self.bind_group, &[]);
             self.sky.draw(&mut pass);
-            self.terrain.draw(&mut pass);
+            self.terrain.draw_opaque(&mut pass);
+            self.items.draw_loose(&mut pass);
+            self.terrain.draw_translucent(&mut pass);
+            self.selection.draw(&mut pass);
         }
+        {
+            // The held item is drawn over everything (with the depth buffer cleared), so it
+            // doesn't sink into walls.
+            let mut pass = begin_pass(&mut encoder, "held item", target, false, Some(&self.depth));
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            self.items.draw_held(&mut pass);
+        }
+        self.ui.draw(&mut begin_pass(&mut encoder, "ui", target, false, None));
         self.queue.submit([encoder.finish()]);
     }
 }
@@ -257,6 +313,35 @@ fn liquid_absorption(blocks: &BlockRegistry) -> f32 {
         .map(|i| BlockState::from_raw(i as u16))
         .find(|&s| blocks.is_liquid(s))
         .map_or(0.0, |s| blocks.light_absorption(s) as f32 / LIGHT_STEPS as f32)
+}
+
+/// A render pass into `target`, cleared to black or drawing over what's there, with a cleared
+/// depth buffer if one is given.
+fn begin_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    label: &str,
+    target: &wgpu::TextureView,
+    clear: bool,
+    depth: Option<&wgpu::TextureView>,
+) -> wgpu::RenderPass<'a> {
+    let load = if clear { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load };
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: depth.map(|view| wgpu::RenderPassDepthStencilAttachment {
+            view,
+            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
 }
 
 fn depth_view(device: &wgpu::Device, (w, h): (u32, u32)) -> wgpu::TextureView {
@@ -276,7 +361,7 @@ fn depth_view(device: &wgpu::Device, (w, h): (u32, u32)) -> wgpu::TextureView {
 
 fn upload_textures(device: &wgpu::Device, queue: &wgpu::Queue, set: &TextureSet) -> wgpu::TextureView {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("block textures"),
+        label: Some("textures"),
         size: wgpu::Extent3d { width: TEXTURE_SIZE, height: TEXTURE_SIZE, depth_or_array_layers: set.len() },
         mip_level_count: MIP_LEVELS,
         sample_count: 1,

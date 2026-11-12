@@ -1,14 +1,20 @@
 //! The windowed client: window, input events and the frame loop.
+//!
+//! While playing, the mouse is captured: it turns the view, its buttons break and place blocks.
+//! The inventory screen releases it: it then points, and its buttons move stacks around.
 
-use crate::game::Game;
-use crate::input::{Action, Controls};
+use crate::game::{FrameInput, Game, Interface};
+use crate::hands::HandInput;
+use crate::input::{Action, Controls, Input};
 use crate::player::{MoveInput, MoveMode};
 use crate::render::{self, Renderer};
+use crate::ui::Layout;
+use lambda_core::inventory::{COLUMNS, Click, InventoryAction};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::PhysicalKey;
 use winit::window::{CursorGrabMode, Window, WindowId};
@@ -31,6 +37,10 @@ struct App {
     running: Option<Running>,
     controls: Controls,
     grabbed: bool,
+    /// The inventory screen is open.
+    inventory_open: bool,
+    /// Mouse pointer position in the window (pixels).
+    mouse: (f32, f32),
     last_frame: Instant,
     frames: u32,
     last_title: Instant,
@@ -54,6 +64,8 @@ pub fn run(game: Game, view_distance: f32) -> anyhow::Result<Game> {
         running: None,
         controls: Controls::default(),
         grabbed: false,
+        inventory_open: false,
+        mouse: (0.0, 0.0),
         last_frame: Instant::now(),
         frames: 0,
         last_title: Instant::now(),
@@ -94,8 +106,14 @@ impl App {
             view_formats: vec![],
         };
         surface.configure(&device, &config);
-        let renderer =
-            Renderer::new(device, queue, format, (config.width, config.height), self.game.blocks(), self.view_distance);
+        let renderer = Renderer::new(
+            device,
+            queue,
+            format,
+            (config.width, config.height),
+            self.game.content(),
+            self.view_distance,
+        );
         self.running = Some(Running { window, surface, config, renderer });
         Ok(())
     }
@@ -117,22 +135,110 @@ impl App {
         self.grabbed = grab;
     }
 
-    fn move_input(&self) -> MoveInput {
-        let c = &self.controls;
-        MoveInput {
-            forward: c.axis(Action::Forward, Action::Back),
-            right: c.axis(Action::Right, Action::Left),
-            vertical: c.up_down(),
-            fast: c.held(Action::Fast),
+    fn set_inventory_open(&mut self, open: bool) {
+        if open == self.inventory_open {
+            return;
         }
+        self.inventory_open = open;
+        if open {
+            // Nothing keeps moving or digging while the screen is open.
+            self.controls.release_all();
+            self.set_grab(false);
+            // Start with the pointer in the middle, where the crosshair was.
+            if let Some(r) = &self.running {
+                let size = r.window.inner_size();
+                let centre = winit::dpi::PhysicalPosition::new(size.width as f64 / 2.0, size.height as f64 / 2.0);
+                if r.window.set_cursor_position(centre).is_ok() {
+                    self.mouse = (centre.x as f32, centre.y as f32);
+                }
+            }
+        } else {
+            self.game.inventory_action(InventoryAction::Close);
+            self.set_grab(true);
+        }
+    }
+
+    fn frame_input(&self) -> FrameInput {
+        if self.inventory_open {
+            return FrameInput::default();
+        }
+        let c = &self.controls;
+        FrameInput {
+            movement: MoveInput {
+                forward: c.axis(Action::Forward, Action::Back),
+                right: c.axis(Action::Right, Action::Left),
+                vertical: c.up_down(),
+                fast: c.held(Action::Fast),
+            },
+            hands: HandInput { breaking: c.held(Action::Break), placing: c.held(Action::Place) },
+        }
+    }
+
+    fn interface(&self) -> Interface {
+        if self.inventory_open { Interface::Inventory { mouse: self.mouse } } else { Interface::Playing }
+    }
+
+    /// An action's key or button went down.
+    fn pressed(&mut self, action: Action) {
+        if let Some(slot) = action.hotbar_slot() {
+            self.game.inventory_action(InventoryAction::Select(slot));
+            return;
+        }
+        match action {
+            Action::ReleaseMouse if self.inventory_open => self.set_inventory_open(false),
+            Action::ReleaseMouse => self.set_grab(false),
+            Action::ToggleFlight => self.game.player.toggle_fly(),
+            Action::Inventory => self.set_inventory_open(!self.inventory_open),
+            Action::Drop => {
+                let whole_stack = self.controls.held(Action::Fast);
+                self.game.inventory_action(InventoryAction::DropHeld { whole_stack });
+            }
+            _ => {}
+        }
+    }
+
+    /// A click in the inventory screen: on a slot, or outside the panel to throw the carried
+    /// stack away.
+    fn click_inventory(&mut self, button: MouseButton) {
+        let button = match button {
+            MouseButton::Left => Click::Primary,
+            MouseButton::Right => Click::Secondary,
+            _ => return,
+        };
+        let Some(r) = &self.running else { return };
+        let size = r.window.inner_size();
+        let layout = Layout::new((size.width, size.height));
+        let action = match layout.slot_at(self.mouse) {
+            Some(slot) => InventoryAction::Click { slot: slot as u8, button },
+            None if !layout.panel().contains(self.mouse) => {
+                InventoryAction::DropCursor { whole_stack: button == Click::Primary }
+            }
+            None => return,
+        };
+        self.game.inventory_action(action);
+    }
+
+    /// The mouse wheel steps through the hotbar (an empty hand selects the first or last slot).
+    fn scroll_hotbar(&mut self, steps: i32) {
+        if steps == 0 || self.inventory_open {
+            return;
+        }
+        let n = COLUMNS as i32;
+        let next = match self.game.inventory.get().selected() {
+            Some(s) => (s as i32 - steps).rem_euclid(n),
+            None if steps > 0 => n - 1,
+            None => 0,
+        };
+        self.game.inventory_action(InventoryAction::Select(Some(next as u8)));
     }
 
     fn frame(&mut self) -> anyhow::Result<()> {
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
-        self.game.update(dt, self.move_input())?;
+        self.game.update(dt, self.frame_input())?;
 
+        let interface = self.interface();
         let Some(r) = &mut self.running else { return Ok(()) };
         r.renderer.update(&mut self.game.world, &self.game.camera);
         let frame = match r.surface.get_current_texture() {
@@ -145,7 +251,8 @@ impl App {
         };
         let view = frame.texture.create_view(&Default::default());
         let sky = self.game.sky();
-        r.renderer.render(&view, &self.game.world, &self.game.camera, &sky);
+        let scene = self.game.scene(interface);
+        r.renderer.render(&view, &self.game.world, &self.game.camera, &sky, &scene);
         r.window.pre_present_notify();
         r.renderer.queue().present(frame);
 
@@ -205,18 +312,38 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput {
                 event: KeyEvent { physical_key: PhysicalKey::Code(code), state, .. }, ..
             } => match state {
-                ElementState::Pressed => match self.controls.key_down(code) {
-                    Some(Action::ReleaseMouse) => self.set_grab(false),
-                    Some(Action::ToggleFlight) => self.game.player.toggle_fly(),
-                    _ => {}
-                },
-                ElementState::Released => self.controls.key_up(code),
+                ElementState::Pressed => {
+                    if let Some(action) = self.controls.press(Input::Key(code)) {
+                        self.pressed(action);
+                    }
+                }
+                ElementState::Released => self.controls.release(Input::Key(code)),
             },
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
-                if !self.grabbed {
-                    self.set_grab(true);
+            WindowEvent::MouseInput { state: ElementState::Pressed, button, .. } => {
+                if self.inventory_open {
+                    self.click_inventory(button);
+                } else if !self.grabbed {
+                    // This click only captures the mouse.
+                    if button == MouseButton::Left {
+                        self.set_grab(true);
+                    }
+                } else if let Some(action) = self.controls.press(Input::Mouse(button)) {
+                    self.pressed(action);
                 }
             }
+            WindowEvent::MouseInput { state: ElementState::Released, button, .. } => {
+                self.controls.release(Input::Mouse(button));
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let steps = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y.signum() as i32,
+                    MouseScrollDelta::PixelDelta(p) => p.y.signum() as i32,
+                };
+                if self.grabbed {
+                    self.scroll_hotbar(steps);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => self.mouse = (position.x as f32, position.y as f32),
             WindowEvent::Focused(false) => {
                 self.controls.release_all();
                 self.set_grab(false);

@@ -6,12 +6,17 @@
 //! - [`world`]: loaded chunks and block access (tick thread only, lock-free).
 //! - [`streaming`]: tickets and the decision of which chunks to load and unload.
 //! - `io`: background loading, generation and saving.
-//! - `clients`: connected players: handshake, chunk sending, change broadcast.
+//! - `clients`: connected clients: handshake, message dispatch, chunk, change, item and
+//!   inventory sending.
+//! - `player`: players' inventories and actions (breaking and placing blocks), checked.
+//! - `items`: loose items in the world: physics, pickup, despawning.
 //! - [`server`]: the tick loop and coordination.
 //! - `setup`: opening or creating worlds.
 
 mod clients;
 mod io;
+mod items;
+mod player;
 pub mod server;
 mod setup;
 pub mod streaming;

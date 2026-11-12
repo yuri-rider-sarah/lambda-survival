@@ -1,10 +1,11 @@
-//! Movement physics for bodies in the block world (players for now).
+//! Movement physics for bodies in the block world: players, and loose items.
 //!
 //! Shared by client and server so both can run the same rules. Bodies are axis-aligned boxes.
 //! Each step integrates velocity, then moves the box one axis at a time (Z first), stopping at
 //! solid blocks, so bodies slide along walls instead of sticking to them.
 //!
 //! - `intent`: the movement controls, as the physics sees them.
+//! - `item`: loose items (dropped or thrown).
 //! - `collision`: sweeping boxes against solid blocks, and box/cell queries.
 //! - `liquid`: submersion, swimming, and when bodies can jump out of liquids.
 //! - `state`: the body's state machine: standing, jumping, swimming, crawling, climbing out.
@@ -14,6 +15,7 @@
 
 mod collision;
 mod intent;
+mod item;
 mod liquid;
 mod state;
 
@@ -21,6 +23,7 @@ use crate::{BlockPos, BlockRegistry, BlockState};
 use glam::{DVec2, DVec3};
 
 pub use intent::{MoveIntent, UpDown};
+pub use item::{ITEM_HALF_SIZE, ItemBody, step_item};
 
 /// Gravitational acceleration (blocks/s²).
 pub const GRAVITY: f64 = 32.0;

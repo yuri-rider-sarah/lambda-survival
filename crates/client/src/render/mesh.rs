@@ -44,11 +44,11 @@ impl SectionMesh {
     }
 }
 
-/// Outward normal of each face.
-const NORMALS: [(i32, i32, i32); 6] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
+/// Outward normal of each face (in [`Face`](lambda_core::Face) order).
+pub const NORMALS: [(i32, i32, i32); 6] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
 
 /// Corner offsets of each face (bottom-left, bottom-right, top-right, top-left from outside).
-const CORNERS: [[(i32, i32, i32); 4]; 6] = [
+pub const CORNERS: [[(i32, i32, i32); 4]; 6] = [
     [(1, 0, 0), (1, 1, 0), (1, 1, 1), (1, 0, 1)], // east
     [(0, 1, 0), (0, 0, 0), (0, 0, 1), (0, 1, 1)], // west
     [(1, 1, 0), (0, 1, 0), (0, 1, 1), (1, 1, 1)], // north

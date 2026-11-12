@@ -4,7 +4,7 @@ use lambda_core::BlockPos;
 use lambda_server::{Command, ServerHandle};
 use std::io::BufRead;
 
-const HELP: &str = "commands: status | save | stop | get <x> <y> <z> | set <x> <y> <z> <block>";
+const HELP: &str = "commands: status | save | stop | get <x> <y> <z> | set <x> <y> <z> <block> | give <item> [count]";
 
 pub fn spawn(handle: ServerHandle) {
     std::thread::Builder::new()
@@ -40,6 +40,11 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
         ["stop"] => Command::Stop,
         ["get", rest @ ..] => Command::GetBlock(pos(rest)?),
         ["set", rest @ .., block] if rest.len() == 3 => Command::SetBlock(pos(rest)?, (*block).to_owned()),
+        ["give", item] => Command::Give { item: (*item).to_owned(), count: 1 },
+        ["give", item, count] => {
+            let count = count.parse().map_err(|e| format!("`{count}`: {e}"))?;
+            Command::Give { item: (*item).to_owned(), count }
+        }
         _ => return Err(format!("unknown command `{line}`")),
     }))
 }

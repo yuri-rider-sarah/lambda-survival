@@ -14,6 +14,7 @@ env_logger.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 crossbeam-channel.workspace = true
+glam.workspace = true
 rustc-hash.workspace = true
 ctrlc.workspace = true
 

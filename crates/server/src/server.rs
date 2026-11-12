@@ -1,11 +1,13 @@
 //! The server: owns the world, runs the tick loop, and coordinates chunk streaming and saving.
 
-use crate::clients::Clients;
+use crate::clients::{Clients, Context as ClientContext};
 use crate::io::{ChunkIo, LoadOutcome};
+use crate::items::LooseItems;
 use crate::streaming::{Streamer, Ticket, TicketId};
 use crate::world::World;
 use anyhow::{Context, bail};
 use crossbeam_channel::{Receiver, Sender, unbounded};
+use lambda_core::inventory::ItemStack;
 use lambda_core::time::{TICK_DURATION, TICKS_PER_SECOND};
 use lambda_core::{BlockPos, ChunkPos, Content};
 use lambda_protocol::{ClientEnd, ServerEnd};
@@ -52,6 +54,11 @@ pub enum Command {
     GetBlock(BlockPos),
     /// Block state name, e.g. `oak_log[axis=x]`.
     SetBlock(BlockPos, String),
+    /// Gives every player `count` of the named item (what doesn't fit is dropped at their feet).
+    Give {
+        item: String,
+        count: u32,
+    },
 }
 
 /// Cloneable, thread-safe handle for controlling a running server.
@@ -88,6 +95,7 @@ pub struct Server {
     streamer: Streamer,
     io: ChunkIo,
     clients: Clients,
+    items: LooseItems,
     config: ServerConfig,
     /// Chunks that failed to load; not retried until restart.
     failed: FxHashSet<ChunkPos>,
@@ -111,6 +119,7 @@ impl Server {
         let (connections, incoming) = unbounded();
         Ok(Self {
             clients: Clients::new(meta.shape, incoming),
+            items: LooseItems::default(),
             world: World::new(meta.shape),
             content,
             meta,
@@ -168,11 +177,18 @@ impl Server {
     /// Advances the server by one tick.
     pub fn tick(&mut self) {
         self.process_commands();
-        self.clients.receive(&mut self.streamer, self.meta.game_time);
+        self.clients.receive(ClientContext {
+            streamer: &mut self.streamer,
+            world: &mut self.world,
+            items: &mut self.items,
+            content: &self.content,
+            game_time: self.meta.game_time,
+        });
         self.stream_chunks();
+        self.items.tick(&self.world, &self.content, &mut self.clients.players_mut());
         self.meta.game_time += 1;
         let changes = self.world.take_changes();
-        self.clients.sync(&self.world, &changes, self.meta.game_time);
+        self.clients.sync(&self.world, &self.items, &changes, self.meta.game_time);
         if self.last_autosave.elapsed() >= self.config.autosave_interval {
             self.autosave();
         }
@@ -291,9 +307,10 @@ impl Server {
     fn execute(&mut self, command: Command) -> anyhow::Result<()> {
         match command {
             Command::Status => log::info!(
-                "time {} | {} clients | chunks: {} loaded, {} dirty, {} loading, {} saving, {} failed",
+                "time {} | {} clients | {} loose items | chunks: {} loaded, {} dirty, {} loading, {} saving, {} failed",
                 self.meta.game_time,
                 self.clients.count(),
+                self.items.len(),
                 self.world.loaded_count(),
                 self.world.dirty_count(),
                 self.io.requested_count(),
@@ -316,6 +333,19 @@ impl Server {
                 }
                 let old = self.world.set_block(pos, state).with_context(|| format!("block {pos}"))?;
                 log::info!("{pos}: {} -> {name}", self.content.blocks.state_name(old));
+            }
+            Command::Give { item, count } => {
+                let id = self.content.items.by_name(&item).with_context(|| format!("unknown item `{item}`"))?;
+                let max = self.content.items.get(id).max_stack as u32;
+                for player in self.clients.players_mut() {
+                    let mut left = count;
+                    while left > 0 {
+                        let stack = ItemStack::new(id, left.min(max) as u16);
+                        left -= stack.count as u32;
+                        player.give_or_drop(stack, &self.world, &mut self.items, &self.content);
+                    }
+                }
+                log::info!("gave {count} {item}");
             }
         }
         Ok(())

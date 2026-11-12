@@ -90,6 +90,9 @@ pub struct BlockDef {
     /// A liquid that can be swum in (must not be solid).
     #[serde(default)]
     pub liquid: bool,
+    /// Placing a block here replaces this one (air, liquids, tall grass).
+    #[serde(default)]
+    pub replaceable: bool,
     /// Emitted light level, 0–15.
     #[serde(default)]
     pub light: u8,
@@ -133,6 +136,7 @@ impl BlockDef {
             opaque: false,
             solid: false,
             liquid: false,
+            replaceable: true,
             light: 0,
             light_absorption: 0.0,
             hardness: 0.0,
@@ -154,6 +158,7 @@ impl BlockDef {
             opaque: true,
             solid: true,
             liquid: false,
+            replaceable: false,
             light: 0,
             light_absorption: 0.0,
             hardness: 1.0,

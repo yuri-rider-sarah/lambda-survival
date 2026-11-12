@@ -221,21 +221,26 @@ impl Terrain {
         self.draws.sort_by(|a, b| a.distance.total_cmp(&b.distance));
     }
 
-    pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+    /// Draws the solid and cutout layers, front to back.
+    pub fn draw_opaque<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        for layer in 0..LAYER_COUNT - 1 {
+            self.draw_layer(pass, layer, self.draws.iter());
+        }
+    }
+
+    /// Draws the translucent layer, back to front.
+    pub fn draw_translucent<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        self.draw_layer(pass, LAYER_COUNT - 1, self.draws.iter().rev());
+    }
+
+    fn draw_layer<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, layer: usize, draws: impl Iterator<Item = &'a Draw>) {
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-        for layer in 0..LAYER_COUNT {
-            pass.set_pipeline(&self.pipelines[layer]);
-            let mut draw = |d: &Draw| {
-                if let Some((buffer, quads)) = &self.sections[&d.pos].layers[layer] {
-                    pass.set_vertex_buffer(0, buffer.slice(..));
-                    pass.draw_indexed(0..quads * 6, 0, d.instance..d.instance + 1);
-                }
-            };
-            if layer == LAYER_COUNT - 1 {
-                self.draws.iter().rev().for_each(&mut draw);
-            } else {
-                self.draws.iter().for_each(&mut draw);
+        pass.set_pipeline(&self.pipelines[layer]);
+        for d in draws {
+            if let Some((buffer, quads)) = &self.sections[&d.pos].layers[layer] {
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw_indexed(0..quads * 6, 0, d.instance..d.instance + 1);
             }
         }
     }

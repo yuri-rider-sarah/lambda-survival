@@ -1,7 +1,9 @@
 //! A client connected in-process receives chunks, block changes and unloads.
 
+use glam::DVec3;
+use lambda_core::physics::BodyState;
 use lambda_core::{BlockPos, ChunkPos, Content, WorldShape};
-use lambda_protocol::{ClientEnd, ClientMessage, Poll, ServerMessage};
+use lambda_protocol::{ClientEnd, ClientMessage, Poll, Pose, ServerMessage};
 use lambda_save::{WorldMeta, WorldSave};
 use lambda_server::{Server, ServerConfig};
 use std::collections::HashSet as Set;
@@ -13,7 +15,7 @@ fn drain(conn: &ClientEnd, chunks: &mut Set<ChunkPos>, changes: &mut Vec<BlockPo
             ServerMessage::Chunk(c) => assert!(chunks.insert(c.pos()), "chunk sent twice"),
             ServerMessage::UnloadChunk(p) => assert!(chunks.remove(&p), "unload of unsent chunk"),
             ServerMessage::BlockChanged { pos, .. } => changes.push(pos),
-            ServerMessage::Welcome { .. } | ServerMessage::Time(_) => {}
+            _ => {}
         }
     }
 }
@@ -51,7 +53,8 @@ fn client_receives_world() {
     drain(&conn, &mut chunks, &mut changes);
     assert_eq!(changes, vec![pos]);
 
-    conn.send(ClientMessage::Position { x: 40.0 * 32.0, y: 0.0, z: 0.0 });
+    let feet = DVec3::new(40.0 * 32.0, 0.0, 0.0);
+    conn.send(ClientMessage::Pose(Pose { feet, body: BodyState::Standing, eye: feet, yaw: 0.0, pitch: 0.0 }));
     run_until(&mut server, &mut chunks, &mut changes, &|c| c.len() == 13 && c.contains(&ChunkPos::new(40, 0)));
     assert!(!chunks.contains(&ChunkPos::new(0, 0)));
     server.shutdown().unwrap();

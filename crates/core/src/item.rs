@@ -37,13 +37,14 @@ fn default_stack() -> u16 {
     64
 }
 
-/// What an item does when used.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// What an item does when used, and how it looks.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ItemKind {
-    /// Places the given block.
+    /// Places the given block, and looks like it.
     Block(BlockTypeId),
-    /// No intrinsic use (materials, etc.).
-    Plain,
+    /// No intrinsic use (materials, etc.). Drawn with the named texture from
+    /// `assets/textures/item/`.
+    Plain { texture: String },
 }
 
 #[derive(Debug)]
@@ -52,6 +53,16 @@ pub struct ItemType {
     pub name: String,
     pub max_stack: u16,
     pub kind: ItemKind,
+}
+
+impl ItemType {
+    /// The block this item places, if any.
+    pub fn block(&self) -> Option<BlockTypeId> {
+        match self.kind {
+            ItemKind::Block(block) => Some(block),
+            ItemKind::Plain { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -91,8 +102,9 @@ impl ItemRegistry {
             if def.max_stack == 0 {
                 return Err(ItemRegistryError::BadStack(def.id));
             }
+            let texture = def.texture.unwrap_or_else(|| def.id.clone());
             reg.add(
-                ItemType { id: def.id, name: def.name, max_stack: def.max_stack, kind: ItemKind::Plain },
+                ItemType { id: def.id, name: def.name, max_stack: def.max_stack, kind: ItemKind::Plain { texture } },
                 &def.aliases,
             )?;
         }
@@ -121,6 +133,11 @@ impl ItemRegistry {
 
     pub fn len(&self) -> usize {
         self.types.len()
+    }
+
+    /// Iterates item types with their ids.
+    pub fn iter(&self) -> impl Iterator<Item = (ItemId, &ItemType)> {
+        self.types.iter().enumerate().map(|(i, t)| (ItemId(i as u16), t))
     }
 
     pub fn is_empty(&self) -> bool {

@@ -4,21 +4,30 @@
 //!
 //! Controls: WASD walk, Space jump / swim up, Shift crawl / dive (Space drops off ledges while
 //! crawling), mouse look (click to capture, Esc to release), F toggles free flight (Space/Shift up and down, Ctrl faster).
+//! Hold the left button to break blocks, right button to place the held one; 1–9 or the mouse
+//! wheel pick the hotbar slot to hold, 0 an empty hand; Q throws one of the held item away
+//! (Ctrl+Q the stack); E opens the inventory.
 //!
 //! Off-screen capture for development: `--screenshot <file.png>` renders one frame once the
 //! view has loaded, then exits. Combine with `--pos x,y,z`, `--look yaw,pitch` (degrees),
 //! `--time-of-day <0–1>` (0.5 = noon), `--day-of-year <0–80>` (0 = northern spring equinox) and
-//! `--size <w>x<h>`.
+//! `--size <w>x<h>`. `--hud` draws the interface too, `--inventory` the inventory screen, and
+//! `--give <item>[:count]` (repeatable) gives the player items first.
 
 mod app;
+mod backlog;
 mod camera;
 mod game;
+mod hands;
 mod headless;
 mod input;
+mod inventory;
+mod loose_items;
 mod player;
 mod render;
 mod session;
 mod sky;
+mod ui;
 mod world;
 
 use anyhow::{Context, bail};
@@ -30,7 +39,8 @@ use session::Session;
 use std::path::PathBuf;
 
 const USAGE: &str = "usage: lambda_client [--world <dir>] [--seed <u64>] [--view-radius <chunks>] \
-[--screenshot <png> [--pos x,y,z] [--look yaw,pitch] [--time-of-day t] [--day-of-year d] [--size WxH]]";
+[--screenshot <png> [--pos x,y,z] [--look yaw,pitch] [--time-of-day t] [--day-of-year d] [--size WxH] \
+[--hud] [--inventory] [--give item[:count]]...]";
 
 /// Default view radius (distance rendered), in chunks.
 const DEFAULT_VIEW_RADIUS: i32 = 12;
@@ -47,6 +57,10 @@ struct Args {
     time_of_day: Option<f64>,
     day_of_year: Option<f64>,
     size: (u32, u32),
+    hud: bool,
+    inventory: bool,
+    /// Items to give the player at the start: (item, count).
+    give: Vec<(String, u32)>,
 }
 
 fn parse_args() -> anyhow::Result<Args> {
@@ -60,6 +74,9 @@ fn parse_args() -> anyhow::Result<Args> {
         time_of_day: None,
         day_of_year: None,
         size: DEFAULT_SCREENSHOT_SIZE,
+        hud: false,
+        inventory: false,
+        give: Vec::new(),
     };
     let floats = |s: String, n: usize| -> anyhow::Result<Vec<f64>> {
         let v: Vec<f64> = s.split(',').map(str::parse).collect::<Result<_, _>>()?;
@@ -91,6 +108,16 @@ fn parse_args() -> anyhow::Result<Args> {
                 let (w, h) = v.split_once('x').context("--size WxH")?;
                 a.size = (w.parse()?, h.parse()?);
             }
+            "--hud" => a.hud = true,
+            "--inventory" => a.inventory = true,
+            "--give" => {
+                let v = value()?;
+                let (item, count) = match v.split_once(':') {
+                    Some((item, count)) => (item.to_owned(), count.parse()?),
+                    None => (v, 1),
+                };
+                a.give.push((item, count));
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -108,6 +135,9 @@ fn main() -> anyhow::Result<()> {
     let content = Content::load_default().context("loading content")?;
     let load_radius = args.view_radius + world::LOAD_MARGIN;
     let (session, welcome) = Session::singleplayer(&content, &args.world, args.seed, "Player", load_radius)?;
+    for (item, count) in args.give {
+        session.command(lambda_server::Command::Give { item, count });
+    }
     let mut game = Game::new(session, welcome, &content);
     if let Some(p) = args.pos {
         game.player.place_eye(p);
@@ -121,7 +151,10 @@ fn main() -> anyhow::Result<()> {
     let view_distance = (args.view_radius * CHUNK_SIZE) as f32;
 
     let game = match &args.screenshot {
-        Some(path) => headless::screenshot(game, load_radius, args.size, view_distance, path)?,
+        Some(path) => {
+            let shot = headless::Shot { path, size: args.size, hud: args.hud, inventory: args.inventory };
+            headless::screenshot(game, load_radius, view_distance, shot)?
+        }
         None => app::run(game, view_distance)?,
     };
     game.close()

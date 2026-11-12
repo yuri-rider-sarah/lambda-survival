@@ -985,6 +985,7 @@ name = "lambda_protocol"
 version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
+ "glam",
  "lambda_core",
 ]
 
@@ -1011,6 +1012,7 @@ dependencies = [
  "crossbeam-channel",
  "ctrlc",
  "env_logger",
+ "glam",
  "lambda_core",
  "lambda_protocol",
  "lambda_save",

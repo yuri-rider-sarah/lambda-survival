@@ -50,15 +50,16 @@ impl BlockModels {
 }
 
 fn face_textures(spec: &BlockTextures, axis: &str, set: &TextureSet) -> ([u16; 6], [u8; 6]) {
+    let layer = |name: &str| set.layer(&format!("block/{name}"));
     match spec {
         BlockTextures::None => ([0; 6], [0; 6]),
-        BlockTextures::All(t) => ([set.layer(t); 6], [0; 6]),
+        BlockTextures::All(t) => ([layer(t); 6], [0; 6]),
         BlockTextures::TopBottomSide { top, bottom, side } => {
-            let (t, b, s) = (set.layer(top), set.layer(bottom), set.layer(side));
+            let (t, b, s) = (layer(top), layer(bottom), layer(side));
             ([s, s, s, s, t, b], [0; 6])
         }
         BlockTextures::Column { end, side } => {
-            let (e, s) = (set.layer(end), set.layer(side));
+            let (e, s) = (layer(end), layer(side));
             // Ends face along the axis; side textures are turned so their grain follows it.
             match axis {
                 "x" => ([e, e, s, s, s, s], [0, 0, 1, 1, 1, 1]),

@@ -123,6 +123,50 @@ pub const fn section_index(x: usize, y: usize, z: usize) -> usize {
     (z << (2 * CHUNK_SHIFT)) | (y << CHUNK_SHIFT) | x
 }
 
+/// A face of a block, named by the direction it faces. The order (east, west, north, south, up,
+/// down) is also the order of per-face data everywhere (textures, mesh face indices).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Face {
+    East,
+    West,
+    North,
+    South,
+    Up,
+    Down,
+}
+
+impl Face {
+    pub const ALL: [Face; 6] = [Face::East, Face::West, Face::North, Face::South, Face::Up, Face::Down];
+
+    /// The outward unit normal.
+    pub const fn normal(self) -> (i32, i32, i32) {
+        match self {
+            Face::East => (1, 0, 0),
+            Face::West => (-1, 0, 0),
+            Face::North => (0, 1, 0),
+            Face::South => (0, -1, 0),
+            Face::Up => (0, 0, 1),
+            Face::Down => (0, 0, -1),
+        }
+    }
+
+    /// The axis the face is perpendicular to: 0 = x, 1 = y, 2 = z.
+    pub const fn axis(self) -> usize {
+        self as usize / 2
+    }
+
+    /// The face on an axis (0 = x, 1 = y, 2 = z) facing the positive or negative direction.
+    pub const fn from_axis(axis: usize, positive: bool) -> Face {
+        Face::ALL[axis * 2 + !positive as usize]
+    }
+
+    /// The block next to `pos` across this face.
+    pub const fn neighbor(self, pos: BlockPos) -> BlockPos {
+        let (dx, dy, dz) = self.normal();
+        pos.offset(dx, dy, dz)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum WorldShapeError {
     #[error("circumference must be a positive number of chunks, got {0}")]
@@ -306,6 +350,17 @@ mod tests {
         assert_eq!(l.section(), SECTION_COUNT / 2 - 1);
         assert_eq!(l.index_in_section(), section_index(1, CHUNK_MASK as usize, CHUNK_MASK as usize));
         assert!(section_index(CHUNK_MASK as usize, CHUNK_MASK as usize, CHUNK_MASK as usize) < SECTION_VOLUME);
+    }
+
+    #[test]
+    fn faces() {
+        for face in Face::ALL {
+            let n = face.normal();
+            let positive = n.0 + n.1 + n.2 > 0;
+            assert_eq!(Face::from_axis(face.axis(), positive), face);
+            assert_eq!([n.0, n.1, n.2][face.axis()].abs(), 1);
+        }
+        assert_eq!(Face::Up.neighbor(BlockPos::new(1, 2, 3)), BlockPos::new(1, 2, 4));
     }
 
     #[test]

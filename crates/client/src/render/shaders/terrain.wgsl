@@ -5,27 +5,17 @@
 @group(0) @binding(1) var block_textures: texture_2d_array<f32>;
 @group(0) @binding(2) var block_sampler: sampler;
 
-// Brightness of unlit surfaces, so caves are dark but not pitch black.
-const MIN_BRIGHTNESS: f32 = 0.02;
-// Shading of block light per face, so block shapes stay readable in torchlight:
-// east, west, north, south, up, down, plants.
-const FACE_SHADE: array<f32, 7> = array<f32, 7>(0.8, 0.8, 0.9, 0.9, 1.0, 0.55, 0.92);
-// How much sky-dome light reaches each face: the sky is above, so tops get all of it, sides
-// see half the dome and bottoms only light reflected from the ground. Same face order.
-const SKY_DOME: array<f32, 7> = array<f32, 7>(0.8, 0.8, 0.8, 0.8, 1.0, 0.5, 0.85);
-// Outward normals, same face order. Plants (index 6) take sunlight from any direction at a
-// fixed fraction instead (see PLANT_SUN).
-const NORMALS: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
-    vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(-1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0),
-    vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 0.0, -1.0),
-);
 // Fraction of direct sunlight that plant quads receive, regardless of the sun's direction.
 const PLANT_SUN: f32 = 0.6;
 // Ambient occlusion: brightness of a fully occluded vertex, and the gain per open side (0–3).
 const AO_MIN: f32 = 0.55;
 const AO_STEP: f32 = 0.15;
-// Cutout pixels with alpha below this are discarded.
-const CUTOUT_THRESHOLD: f32 = 0.5;
+// Outward normals of the faces (plants, index 6, take sunlight from any direction at a fixed
+// fraction instead: see PLANT_SUN).
+const NORMALS: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
+    vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(-1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0),
+    vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 0.0, -1.0),
+);
 
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
@@ -61,22 +51,12 @@ fn vs_main(@location(0) data: vec2<u32>, @location(1) origin: vec3<f32>) -> Vert
     let block = f32((w1 >> 20u) & 255u) / 255.0;
     let ao = AO_MIN + AO_STEP * f32((w1 >> 28u) & 3u);
 
-    // Under water the sun shines down steeper, refracted at the surface.
-    let sun_dir = select(g.sun.xyz, sun_under_water(), water > 0u);
+    let water_depth = f32(water) - 1.0;
     var facing_sun = PLANT_SUN;
     if face < 6u {
-        facing_sun = max(dot(normals[face], sun_dir), 0.0);
+        facing_sun = max(dot(normals[face], sun_direction(water > 0u)), 0.0);
     }
-    var sky_light: vec3<f32>;
-    var block_light: vec3<f32>;
-    if water > 0u {
-        sky_light = underwater_sky_illumination(sky, sky_dome[face], facing_sun, f32(water - 1u));
-        block_light = underwater_block_illumination(block, face_shade[face]);
-    } else {
-        sky_light = sky_illumination(sky, sky_dome[face], facing_sun);
-        block_light = block_illumination(block, face_shade[face]);
-    }
-    let light = max(max(sky_light, block_light), vec3<f32>(MIN_BRIGHTNESS)) * ao;
+    let light = illumination(sky, block, sky_dome[face], face_shade[face], facing_sun, water_depth) * ao;
 
     let pos = origin + local;
     var out: VertexOut;
@@ -85,17 +65,13 @@ fn vs_main(@location(0) data: vec2<u32>, @location(1) origin: vec3<f32>) -> Vert
     out.layer = w1 & 4095u;
     out.light = light;
     out.rel_pos = pos;
-    out.water_depth = f32(water) - 1.0;
+    out.water_depth = water_depth;
     out.levels = vec2<f32>(sky, block);
     return out;
 }
 
 fn finish(rgb: vec3<f32>, alpha: f32, in: VertexOut) -> vec4<f32> {
-    // Fog depends on horizontal distance, matching how chunks are loaded.
-    let fog = smoothstep(g.fog.x, g.fog.y, length(in.rel_pos.xy));
-    let fog_color = sky_color(normalize(in.rel_pos));
-    let color = mix(rgb, fog_color, fog);
-    return vec4<f32>(through_water(color, in.rel_pos, in.water_depth, in.levels.x, in.levels.y), alpha);
+    return vec4<f32>(fog_and_water(rgb, in.rel_pos, in.water_depth, in.levels.x, in.levels.y), alpha);
 }
 
 @fragment

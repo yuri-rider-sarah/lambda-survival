@@ -4,6 +4,8 @@
 //! in `Arc`s so that saving can share a snapshot with the save thread: a write to a column that
 //! is currently being saved copies it first ([`Arc::make_mut`]).
 
+use lambda_core::coords::MAX_Z;
+use lambda_core::physics::BlockSource;
 use lambda_core::{BlockPos, BlockState, ChunkColumn, ChunkPos, WorldShape};
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
@@ -117,6 +119,17 @@ impl World {
                 Arc::clone(&c.column)
             })
             .collect()
+    }
+}
+
+/// Blocks for physics and placement rules: above the world is open air; below it, beyond the
+/// polar walls and in unloaded columns, blocks are unknown.
+impl BlockSource for World {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
+        if pos.z >= MAX_Z {
+            return Some(BlockState::AIR);
+        }
+        self.block(pos).ok()
     }
 }
 

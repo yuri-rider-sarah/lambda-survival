@@ -1,0 +1,292 @@
+//! Inventories: stacks of items in slots, and the player's actions on them.
+//!
+//! The rules live here so the server (which is authoritative) and the client (which predicts
+//! the outcome of its own actions) apply them identically.
+//!
+//! The player's inventory is a grid of [`ROWS`] × [`COLUMNS`] slots, numbered row by row from the
+//! top left. The bottom row is the hotbar: the player holds the item in the selected hotbar
+//! slot, or nothing. While the inventory screen is open, a stack can be carried on the mouse
+//! cursor.
+
+use crate::item::{ItemId, ItemRegistry};
+
+/// Slots per row of the inventory grid (and in the hotbar).
+pub const COLUMNS: usize = 9;
+/// Rows of the inventory grid, the hotbar included.
+pub const ROWS: usize = 4;
+pub const SLOT_COUNT: usize = ROWS * COLUMNS;
+/// Index of the first hotbar slot: the hotbar is the bottom row.
+pub const HOTBAR_START: usize = SLOT_COUNT - COLUMNS;
+
+/// Some number (at least 1) of one item.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ItemStack {
+    pub item: ItemId,
+    pub count: u16,
+}
+
+impl ItemStack {
+    pub fn new(item: ItemId, count: u16) -> Self {
+        debug_assert!(count > 0);
+        Self { item, count }
+    }
+
+    /// Splits off up to `count` items. Returns them and what is left (if anything).
+    fn split(self, count: u16) -> (ItemStack, Option<ItemStack>) {
+        let taken = count.min(self.count);
+        let rest = self.count - taken;
+        (ItemStack { count: taken, ..self }, (rest > 0).then_some(ItemStack { count: rest, ..self }))
+    }
+}
+
+/// Which mouse button clicked a slot.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Click {
+    /// Picks up, puts down, merges or swaps whole stacks.
+    Primary,
+    /// Picks up half a stack, or puts down one item.
+    Secondary,
+}
+
+/// Something the player does with their inventory.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum InventoryAction {
+    /// Holds the item in a hotbar slot (0 to [`COLUMNS`] − 1), or nothing.
+    Select(Option<u8>),
+    /// Throws away one item (or the whole stack) from the held stack.
+    DropHeld { whole_stack: bool },
+    /// Clicks a slot in the inventory screen.
+    Click { slot: u8, button: Click },
+    /// Throws away the stack on the cursor (or one item of it): a click outside the inventory
+    /// screen.
+    DropCursor { whole_stack: bool },
+    /// The inventory screen closes: the stack on the cursor goes back into the inventory, and
+    /// whatever doesn't fit is thrown away.
+    Close,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inventory {
+    slots: [Option<ItemStack>; SLOT_COUNT],
+    /// Hotbar slot held (0 to `COLUMNS` − 1), if any.
+    selected: Option<u8>,
+    /// The stack carried on the mouse cursor in the inventory screen.
+    cursor: Option<ItemStack>,
+}
+
+impl Default for Inventory {
+    /// Empty, holding the first hotbar slot.
+    fn default() -> Self {
+        Self { slots: [None; SLOT_COUNT], selected: Some(0), cursor: None }
+    }
+}
+
+impl Inventory {
+    pub fn slot(&self, index: usize) -> Option<ItemStack> {
+        self.slots[index]
+    }
+
+    pub fn cursor(&self) -> Option<ItemStack> {
+        self.cursor
+    }
+
+    /// The selected hotbar slot (0 to [`COLUMNS`] − 1), if any.
+    pub fn selected(&self) -> Option<u8> {
+        self.selected
+    }
+
+    /// The stack in the player's hand: the selected hotbar slot's.
+    pub fn held(&self) -> Option<ItemStack> {
+        self.held_slot().and_then(|i| self.slots[i])
+    }
+
+    fn held_slot(&self) -> Option<usize> {
+        self.selected.map(|s| HOTBAR_START + s as usize)
+    }
+
+    /// Removes up to `count` items from the held stack and returns them.
+    pub fn take_held(&mut self, count: u16) -> Option<ItemStack> {
+        let slot = &mut self.slots[self.held_slot()?];
+        let (taken, rest) = slot.take()?.split(count);
+        *slot = rest;
+        Some(taken)
+    }
+
+    /// Adds a stack: first onto stacks of the same item with room, then into the first empty
+    /// slot (counting from the top left, so the hotbar comes last). Returns what didn't fit.
+    pub fn add(&mut self, stack: ItemStack, items: &ItemRegistry) -> Option<ItemStack> {
+        let max = items.get(stack.item).max_stack;
+        let mut left = stack.count;
+        for slot in self.slots.iter_mut().flatten().filter(|s| s.item == stack.item) {
+            let moved = left.min(max.saturating_sub(slot.count));
+            slot.count += moved;
+            left -= moved;
+        }
+        for slot in self.slots.iter_mut().filter(|s| s.is_none()) {
+            if left == 0 {
+                break;
+            }
+            let moved = left.min(max);
+            *slot = Some(ItemStack::new(stack.item, moved));
+            left -= moved;
+        }
+        (left > 0).then_some(ItemStack { count: left, ..stack })
+    }
+
+    /// Applies an action. Returns the stack it throws away, if any. Invalid actions (from a
+    /// misbehaving client) do nothing.
+    pub fn apply(&mut self, action: InventoryAction, items: &ItemRegistry) -> Option<ItemStack> {
+        match action {
+            InventoryAction::Select(slot) => {
+                if slot.is_none_or(|s| (s as usize) < COLUMNS) {
+                    self.selected = slot;
+                }
+                None
+            }
+            InventoryAction::DropHeld { whole_stack } => self.take_held(if whole_stack { u16::MAX } else { 1 }),
+            InventoryAction::Click { slot, button } => {
+                if let Some(slot) = self.slots.get_mut(slot as usize) {
+                    click(slot, &mut self.cursor, button, items);
+                }
+                None
+            }
+            InventoryAction::DropCursor { whole_stack } => {
+                let (thrown, rest) = self.cursor?.split(if whole_stack { u16::MAX } else { 1 });
+                self.cursor = rest;
+                Some(thrown)
+            }
+            InventoryAction::Close => {
+                let carried = self.cursor.take()?;
+                self.add(carried, items)
+            }
+        }
+    }
+}
+
+/// A click on `slot` with `cursor` carrying a stack or not.
+fn click(slot: &mut Option<ItemStack>, cursor: &mut Option<ItemStack>, button: Click, items: &ItemRegistry) {
+    match (*slot, *cursor, button) {
+        (None, None, _) => {}
+        // Pick up all, or the larger half.
+        (Some(s), None, Click::Primary) => (*cursor, *slot) = (Some(s), None),
+        (Some(s), None, Click::Secondary) => {
+            let (taken, rest) = s.split(s.count.div_ceil(2));
+            (*cursor, *slot) = (Some(taken), rest);
+        }
+        // Put down all, or one.
+        (None, Some(c), Click::Primary) => (*slot, *cursor) = (Some(c), None),
+        (None, Some(c), Click::Secondary) => {
+            let (one, rest) = c.split(1);
+            (*slot, *cursor) = (Some(one), rest);
+        }
+        // Onto the same item: add all that fits, or one if there's room.
+        (Some(s), Some(c), button) if s.item == c.item => {
+            let room = items.get(s.item).max_stack.saturating_sub(s.count);
+            let wanted = if button == Click::Primary { c.count } else { 1 };
+            let (moved, rest) = c.split(wanted.min(room));
+            if moved.count > 0 {
+                *slot = Some(ItemStack { count: s.count + moved.count, ..s });
+                *cursor = rest;
+            }
+        }
+        // Different items: swap.
+        (Some(s), Some(c), _) => (*slot, *cursor) = (Some(c), Some(s)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Content;
+
+    fn setup() -> (Content, ItemId, ItemId) {
+        let content = Content::load_default().unwrap();
+        let dirt = content.items.by_name("dirt").unwrap();
+        let sand = content.items.by_name("sand").unwrap();
+        (content, dirt, sand)
+    }
+
+    #[test]
+    fn adding_stacks_first_then_fills_empty_slots_hotbar_last() {
+        let (content, dirt, sand) = setup();
+        let items = &content.items;
+        let mut inv = Inventory::default();
+        assert_eq!(inv.add(ItemStack::new(dirt, 10), items), None);
+        assert_eq!(inv.slot(0), Some(ItemStack::new(dirt, 10)));
+        assert_eq!(inv.add(ItemStack::new(sand, 1), items), None);
+        assert_eq!(inv.slot(1), Some(ItemStack::new(sand, 1)));
+        // Tops up the dirt stack to 64, then overflows into the next empty slot.
+        assert_eq!(inv.add(ItemStack::new(dirt, 60), items), None);
+        assert_eq!(inv.slot(0), Some(ItemStack::new(dirt, 64)));
+        assert_eq!(inv.slot(2), Some(ItemStack::new(dirt, 6)));
+
+        // Fill everything above the hotbar; the next item lands in the hotbar's first slot.
+        let mut inv = Inventory::default();
+        assert_eq!(inv.add(ItemStack::new(dirt, 64 * HOTBAR_START as u16), items), None);
+        assert_eq!(inv.slot(HOTBAR_START), None);
+        inv.add(ItemStack::new(sand, 3), items);
+        assert_eq!(inv.slot(HOTBAR_START), Some(ItemStack::new(sand, 3)));
+        assert_eq!(inv.held(), Some(ItemStack::new(sand, 3)), "the first hotbar slot is held");
+
+        // A full inventory returns the rest.
+        let mut inv = Inventory::default();
+        assert_eq!(inv.add(ItemStack::new(dirt, 64 * SLOT_COUNT as u16 - 2), items), None);
+        assert_eq!(inv.add(ItemStack::new(dirt, 5), items), Some(ItemStack::new(dirt, 3)));
+        assert_eq!(inv.add(ItemStack::new(sand, 1), items), Some(ItemStack::new(sand, 1)));
+    }
+
+    #[test]
+    fn selecting_and_dropping_the_held_stack() {
+        let (content, dirt, _) = setup();
+        let items = &content.items;
+        let mut inv = Inventory::default();
+        inv.slots[HOTBAR_START + 4] = Some(ItemStack::new(dirt, 3));
+        assert_eq!(inv.apply(InventoryAction::DropHeld { whole_stack: false }, items), None, "slot 0 is empty");
+        inv.apply(InventoryAction::Select(Some(4)), items);
+        assert_eq!(inv.apply(InventoryAction::DropHeld { whole_stack: false }, items), Some(ItemStack::new(dirt, 1)));
+        assert_eq!(inv.held(), Some(ItemStack::new(dirt, 2)));
+        assert_eq!(inv.apply(InventoryAction::DropHeld { whole_stack: true }, items), Some(ItemStack::new(dirt, 2)));
+        assert_eq!(inv.held(), None);
+        inv.apply(InventoryAction::Select(None), items);
+        assert_eq!(inv.selected(), None);
+        inv.apply(InventoryAction::Select(Some(9)), items);
+        assert_eq!(inv.selected(), None, "out-of-range selections are ignored");
+    }
+
+    #[test]
+    fn clicking_moves_stacks_through_the_cursor() {
+        let (content, dirt, sand) = setup();
+        let items = &content.items;
+        let click = |slot, button| InventoryAction::Click { slot, button };
+        let mut inv = Inventory::default();
+        inv.slots[0] = Some(ItemStack::new(dirt, 5));
+        inv.slots[1] = Some(ItemStack::new(sand, 2));
+
+        // Pick up the larger half, put one down elsewhere, then the rest back.
+        inv.apply(click(0, Click::Secondary), items);
+        assert_eq!((inv.slot(0), inv.cursor()), (Some(ItemStack::new(dirt, 2)), Some(ItemStack::new(dirt, 3))));
+        inv.apply(click(5, Click::Secondary), items);
+        assert_eq!((inv.slot(5), inv.cursor()), (Some(ItemStack::new(dirt, 1)), Some(ItemStack::new(dirt, 2))));
+        inv.apply(click(0, Click::Primary), items);
+        assert_eq!((inv.slot(0), inv.cursor()), (Some(ItemStack::new(dirt, 4)), None));
+
+        // Swap different items.
+        inv.apply(click(1, Click::Primary), items);
+        inv.apply(click(0, Click::Primary), items);
+        assert_eq!((inv.slot(0), inv.cursor()), (Some(ItemStack::new(sand, 2)), Some(ItemStack::new(dirt, 4))));
+
+        // Merging stops at the stack limit.
+        inv.slots[2] = Some(ItemStack::new(dirt, 62));
+        inv.apply(click(2, Click::Primary), items);
+        assert_eq!((inv.slot(2), inv.cursor()), (Some(ItemStack::new(dirt, 64)), Some(ItemStack::new(dirt, 2))));
+        inv.apply(click(2, Click::Secondary), items);
+        assert_eq!(inv.cursor(), Some(ItemStack::new(dirt, 2)), "no room for one more");
+
+        // Throwing from the cursor, and closing puts the rest back.
+        assert_eq!(inv.apply(InventoryAction::DropCursor { whole_stack: false }, items), Some(ItemStack::new(dirt, 1)));
+        assert_eq!(inv.apply(InventoryAction::Close, items), None);
+        assert_eq!(inv.cursor(), None);
+        assert_eq!(inv.slot(5), Some(ItemStack::new(dirt, 2)), "merged into the first dirt stack with room");
+        assert_eq!(inv.apply(click(200, Click::Primary), items), None, "bad slots are ignored");
+    }
+}

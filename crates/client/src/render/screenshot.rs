@@ -1,6 +1,6 @@
 //! Off-screen rendering to a PNG file.
 
-use super::Renderer;
+use super::{Renderer, Scene};
 use crate::camera::Camera;
 use crate::sky::Sky;
 use crate::world::ClientWorld;
@@ -15,6 +15,7 @@ pub fn capture(
     world: &ClientWorld,
     camera: &Camera,
     sky: &Sky,
+    scene: &Scene,
     path: &Path,
 ) -> anyhow::Result<()> {
     let (w, h) = renderer.size;
@@ -29,7 +30,7 @@ pub fn capture(
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    renderer.render(&texture.create_view(&Default::default()), world, camera, sky);
+    renderer.render(&texture.create_view(&Default::default()), world, camera, sky, scene);
 
     let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {

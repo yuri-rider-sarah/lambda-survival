@@ -18,7 +18,8 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
 - Changes to the save format require bumping the relevant version and adding a migration.
 - World generation passes must be pure, order-independent functions of seed + position.
 - Adding a block: add an entry to `assets/content/blocks.ron` plus its 16×16 PNG texture(s)
-  under `assets/textures/block/` (picked up automatically at build time).
+  under `assets/textures/block/` (picked up automatically at build time). Adding a non-block
+  item: an entry in `assets/content/items.ron` plus a texture under `assets/textures/item/`.
 - Visuals simulate real-world physics (optics, light transport) with simple models wherever
   that's reasonable, with constants near real physical values, instead of hand-tuned looks.
 - If work on one system keeps fighting another (its limits, rules or data model), consider
@@ -49,9 +50,12 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
 - `cargo fmt --all` (config in `rustfmt.toml`)
 - `cargo run --release -p lambda_client -- --world <dir>`: single-player (WASD walk, Space
   jump/swim up, Shift crawl/dive, both to drop off a ledge while crawling; F toggles flight
-  with Space/Shift up/down and Ctrl fast; click to capture the mouse, Esc to release)
+  with Space/Shift up/down and Ctrl fast; click to capture the mouse, Esc to release; hold
+  left button to break, right to place; 1–9/wheel select the hotbar slot, 0 empty hand; Q
+  throws one item, Ctrl+Q the stack; E inventory)
 - `cargo run --release -p lambda_client -- --world <dir> --screenshot out.png --pos x,y,z --look yaw,pitch --time-of-day 0.5 --day-of-year 20`:
-  off-screen render, for checking visual changes
+  off-screen render, for checking visual changes (`--hud`, `--inventory` and
+  `--give item[:count]` show the interface)
 - `cargo run -p lambda_server -- --world <dir>`: dedicated server (console: `help`)
 - `python3 tools/pixelart.py [--sheet sheet.png]`: convert the hand-written pixel art in
   `assets/textures/src/*.txt` to PNGs (the sheet shows each texture tiled 3×3)

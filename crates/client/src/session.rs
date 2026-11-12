@@ -3,7 +3,7 @@
 use anyhow::{Context, bail};
 use lambda_core::{Content, WorldShape};
 use lambda_protocol::{ClientEnd, ClientMessage, Poll, ServerMessage};
-use lambda_server::{Server, ServerConfig, ServerHandle};
+use lambda_server::{Command, Server, ServerConfig, ServerHandle};
 use std::path::Path;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -68,6 +68,13 @@ impl Session {
 
     pub fn send(&self, message: ClientMessage) {
         self.conn.send(message);
+    }
+
+    /// Sends an administrative command to the integrated server (ignored for a remote one).
+    pub fn command(&self, command: Command) {
+        if let Some((handle, _)) = &self.server {
+            handle.send(command);
+        }
     }
 
     /// Disconnects and, for single-player, stops the server and waits for it to save.
