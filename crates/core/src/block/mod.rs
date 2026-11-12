@@ -11,6 +11,10 @@
 mod def;
 mod registry;
 
+/// Light levels are tracked in steps of 1/`LIGHT_STEPS`, so that blocks can absorb fractions of a
+/// level (water).
+pub const LIGHT_STEPS: u8 = 16;
+
 pub use def::{BlockDef, BlockShape, BlockTextures, Drops, RenderLayer, ToolKind};
 pub use registry::{BlockRegistry, BlockRegistryError, BlockType};
 

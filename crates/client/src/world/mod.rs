@@ -5,9 +5,12 @@
 mod light;
 mod padded;
 
-pub use light::ColumnLight;
-pub use padded::PaddedSection;
+#[cfg(test)]
+pub use light::FULL_SKY;
+pub use light::{ColumnLight, MAX_LIGHT};
+pub use padded::{MAX_WATER_DEPTH, PAD, PaddedSection};
 
+use lambda_core::coords::{CHUNK_SIZE, MIN_Z};
 use lambda_core::physics::BlockSource;
 use lambda_core::{BlockPos, BlockRegistry, BlockState, ChunkColumn, ChunkPos, WorldShape};
 use light::Lighter;
@@ -55,9 +58,8 @@ impl ClientWorld {
         &self.blocks
     }
 
-    /// Packed light (sky << 4 | block) at `pos`; 0 if unloaded.
-    #[cfg(test)]
-    pub fn light(&self, pos: BlockPos) -> u8 {
+    /// Packed light (sky << 8 | block, in steps; see [`light`]) at `pos`; 0 if unloaded.
+    pub fn light(&self, pos: BlockPos) -> u16 {
         let pos = self.shape.canonical_block(pos);
         if !pos.z_in_range() {
             return 0;
@@ -124,6 +126,15 @@ impl ClientWorld {
         let Some(column) = self.columns.get_mut(&pos.chunk()) else { return };
         Arc::make_mut(&mut column.blocks).set(pos.local(), state);
         light::mark_around(self.shape, pos, &mut self.dirty);
+        // Meshes record the depth of water above each face, so water further down may change.
+        let below = pos.offset(0, 0, -1);
+        if self.block_at(below).is_some_and(|s| self.blocks.is_liquid(s)) {
+            let lowest = (below.z - MAX_WATER_DEPTH as i32).max(MIN_Z);
+            // One position per section in the range (plus the lowest), each marking its section.
+            for z in (lowest..=below.z).rev().step_by(CHUNK_SIZE as usize).chain([lowest]) {
+                light::mark_around(self.shape, BlockPos::new(pos.x, pos.y, z), &mut self.dirty);
+            }
+        }
         self.lighter(true).block_changed(pos);
     }
 

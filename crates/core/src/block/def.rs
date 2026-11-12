@@ -93,9 +93,10 @@ pub struct BlockDef {
     /// Emitted light level, 0–15.
     #[serde(default)]
     pub light: u8,
-    /// Extra light lost when passing through this block, 0–15 (opaque blocks block all light).
+    /// Extra light levels lost per block passed through, 0–15, in steps of
+    /// 1/[`LIGHT_STEPS`](super::LIGHT_STEPS) (opaque blocks block all light).
     #[serde(default)]
-    pub light_absorption: u8,
+    pub light_absorption: f32,
     /// Time-to-break scale. Negative means unbreakable.
     #[serde(default = "default_hardness")]
     pub hardness: f32,
@@ -133,7 +134,7 @@ impl BlockDef {
             solid: false,
             liquid: false,
             light: 0,
-            light_absorption: 0,
+            light_absorption: 0.0,
             hardness: 0.0,
             tool: None,
             drops: Drops::Nothing,
@@ -154,7 +155,7 @@ impl BlockDef {
             solid: true,
             liquid: false,
             light: 0,
-            light_absorption: 0,
+            light_absorption: 0.0,
             hardness: 1.0,
             tool: None,
             drops: Drops::Nothing,

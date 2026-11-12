@@ -1,6 +1,6 @@
 //! The block registry: assigns runtime ids to block types and states.
 
-use super::{BlockDef, BlockShape, BlockState, BlockTypeId, RenderLayer};
+use super::{BlockDef, BlockShape, BlockState, BlockTypeId, LIGHT_STEPS, RenderLayer};
 use crate::names::{NameError, NameTable};
 use std::fmt::Write as _;
 
@@ -59,13 +59,15 @@ impl BlockType {
     }
 }
 
-/// Hot per-state data, packed into 4 bytes for meshing and lighting loops.
+/// Hot per-state data, packed into 6 bytes for meshing and lighting loops.
 #[derive(Copy, Clone, Debug)]
 struct StateInfo {
     block: BlockTypeId,
     flags: u8,
-    /// Low nibble: emission. High nibble: absorption (15 for opaque blocks).
-    light: u8,
+    /// Emitted light level, 0–15.
+    emission: u8,
+    /// Light absorbed, in steps of 1/LIGHT_STEPS of a level (all light for opaque blocks).
+    absorption: u8,
 }
 
 impl StateInfo {
@@ -107,7 +109,7 @@ impl BlockRegistry {
     }
 
     fn add(&mut self, def: BlockDef) -> Result<(), BlockRegistryError> {
-        if def.light > 15 || def.light_absorption > 15 {
+        if def.light > 15 || !(0.0..=15.0).contains(&def.light_absorption) {
             return Err(BlockRegistryError::BadLight(def.id));
         }
 
@@ -155,8 +157,9 @@ impl BlockRegistry {
             }
             flags |= StateInfo::LIQUID;
         }
-        let absorption = if def.opaque { 15 } else { def.light_absorption };
-        let info = StateInfo { block: type_id, flags, light: def.light | absorption << 4 };
+        let absorption = if def.opaque { 15.0 } else { def.light_absorption };
+        let absorption = (absorption * LIGHT_STEPS as f32).round() as u8;
+        let info = StateInfo { block: type_id, flags, emission: def.light, absorption };
         self.states.extend(std::iter::repeat_n(info, count as usize));
         self.types.push(BlockType { def, first_state: first_state as u16, state_count: count as u16, strides });
         Ok(())
@@ -234,14 +237,14 @@ impl BlockRegistry {
 
     #[inline]
     pub fn light_emission(&self, state: BlockState) -> u8 {
-        self.states[state.index()].light & 15
+        self.states[state.index()].emission
     }
 
-    /// Light levels lost (beyond the normal 1 per block) when light enters this block.
-    /// 15 for opaque blocks.
+    /// Light lost (beyond the normal 1 level per block) when light enters this block, in steps
+    /// of 1/[`LIGHT_STEPS`] of a level. 15 levels for opaque blocks.
     #[inline]
     pub fn light_absorption(&self, state: BlockState) -> u8 {
-        self.states[state.index()].light >> 4
+        self.states[state.index()].absorption
     }
 
     // --- properties ---------------------------------------------------------------------------

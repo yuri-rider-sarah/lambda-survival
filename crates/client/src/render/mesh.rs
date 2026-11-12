@@ -3,17 +3,23 @@
 //! Each visible face becomes one quad of four packed vertices (two `u32`s each):
 //!
 //! ```text
-//! word 0: x:6 | y:6 | z:6 | face:3 | corner:2 | rotation:2      (position within the section)
-//! word 1: texture:12 | sky:8 | block:8 | ao:2                   (light scaled to 0–255)
+//! word 0: x:6 | y:6 | z:6 | face:3 | corner:2 | rotation:2 | water:6
+//! word 1: texture:12 | sky:8 | block:8 | ao:2                 (light scaled to 0–255)
 //! ```
 //!
+//! `water` is 0 if the face looks out into something other than a liquid; otherwise 1 + the
+//! vertex's depth below the liquid's surface in blocks (up to [`MAX_WATER_DEPTH`]). The shader
+//! uses it for the colour of light under water and for the water between face and viewer.
+//!
 //! Corners are numbered bottom-left, bottom-right, top-right, top-left as seen from outside;
-//! the shader derives texture coordinates from them. Light is smoothed per vertex by averaging
+//! the shader derives texture coordinates from them. Liquids also get an inner face behind
+//! each outer one, wound the other way: their surface seen from inside. Light is smoothed per
+//! vertex by averaging
 //! the four cells around the vertex in front of the face, and ambient occlusion darkens
 //! vertices in creases.
 
 use super::models::{BlockModel, BlockModels};
-use crate::world::PaddedSection;
+use crate::world::{MAX_LIGHT, MAX_WATER_DEPTH, PAD, PaddedSection};
 use lambda_core::BlockState;
 use lambda_core::block::{BlockShape, RenderLayer};
 use lambda_core::coords::CHUNK_SIZE;
@@ -23,6 +29,8 @@ pub type Vertex = [u32; 2];
 
 /// Face index used for the crossed quads of plants (no directional shading).
 pub const FACE_CROSS: u32 = 6;
+/// Shift of the water depth field in word 0.
+const WATER_SHIFT: u32 = 25;
 
 /// Quads for each render layer.
 #[derive(Default)]
@@ -58,6 +66,7 @@ pub fn build(section: &PaddedSection, models: &BlockModels) -> SectionMesh {
     if section.is_empty() {
         return mesh;
     }
+    let depths = LiquidDepths::new(section, models);
     for z in 0..CHUNK_SIZE {
         for y in 0..CHUNK_SIZE {
             for x in 0..CHUNK_SIZE {
@@ -68,8 +77,8 @@ pub fn build(section: &PaddedSection, models: &BlockModels) -> SectionMesh {
                 let model = models.get(state);
                 match model.shape {
                     BlockShape::None => {}
-                    BlockShape::Cube => cube(section, models, &mut mesh, (x, y, z), state, model),
-                    BlockShape::Cross => cross(section, &mut mesh, (x, y, z), model),
+                    BlockShape::Cube => cube(section, models, &depths, &mut mesh, (x, y, z), state, model),
+                    BlockShape::Cross => cross(section, &depths, &mut mesh, (x, y, z), model),
                 }
             }
         }
@@ -88,6 +97,7 @@ fn layer_index(layer: RenderLayer) -> usize {
 fn cube(
     section: &PaddedSection,
     models: &BlockModels,
+    depths: &LiquidDepths,
     mesh: &mut SectionMesh,
     (x, y, z): (i32, i32, i32),
     state: BlockState,
@@ -133,16 +143,34 @@ fn cube(
         // Split the quad along the diagonal with less AO difference to avoid anisotropy.
         let flip = aos[0] + aos[2] < aos[1] + aos[3];
         let order: [usize; 4] = if flip { [1, 2, 3, 0] } else { [0, 1, 2, 3] };
-        for c in order {
-            let w0 = corners[c] | (face as u32) << 18 | (c as u32) << 21 | (model.rotations[face] as u32) << 23;
+        let corner_z = |c: usize| z + CORNERS[face][c].2;
+        let vertex = |c: usize, water: u32| {
+            let w0 = corners[c]
+                | (face as u32) << 18
+                | (c as u32) << 21
+                | (model.rotations[face] as u32) << 23
+                | water << WATER_SHIFT;
             let (sky, block) = lights[c];
             let w1 = model.textures[face] as u32 | sky << 12 | block << 20 | aos[c] << 28;
-            out.push([w0, w1]);
+            [w0, w1]
+        };
+        let front = (x + nx, y + ny, z + nz);
+        out.extend(order.map(|c| vertex(c, depths.water_field(front, corner_z(c)))));
+        if model.liquid {
+            // Reversed winding faces inwards; the inside is this block.
+            let inner = order.map(|c| vertex(c, depths.water_field((x, y, z), corner_z(c))));
+            out.extend(inner.into_iter().rev());
         }
     }
 }
 
-fn cross(section: &PaddedSection, mesh: &mut SectionMesh, (x, y, z): (i32, i32, i32), model: &BlockModel) {
+fn cross(
+    section: &PaddedSection,
+    depths: &LiquidDepths,
+    mesh: &mut SectionMesh,
+    (x, y, z): (i32, i32, i32),
+    model: &BlockModel,
+) {
     let out = &mut mesh.layers[layer_index(model.layer)];
     let mut light = LightSum::default();
     light.add(section.light(x, y, z));
@@ -154,9 +182,42 @@ fn cross(section: &PaddedSection, mesh: &mut SectionMesh, (x, y, z): (i32, i32, 
                 // The back side lists the corners mirrored: BR, BL, TL, TR.
                 let src = if back { [1, 0, 3, 2][c] } else { c };
                 let (cx, cy, cz) = plane[src];
-                let w0 = position(x + cx, y + cy, z + cz) | FACE_CROSS << 18 | (c as u32) << 21;
+                let water = depths.water_field((x, y, z), z + cz);
+                let w0 = position(x + cx, y + cy, z + cz) | FACE_CROSS << 18 | (c as u32) << 21 | water << WATER_SHIFT;
                 out.push([w0, w1]);
             }
+        }
+    }
+}
+
+/// For each cell of a padded section: liquid blocks from it up to the surface (itself included),
+/// up to [`MAX_WATER_DEPTH`]; 0 outside liquids.
+struct LiquidDepths(Vec<u8>);
+
+impl LiquidDepths {
+    fn new(section: &PaddedSection, models: &BlockModels) -> Self {
+        let mut depths = vec![0; PAD * PAD * PAD];
+        for y in -1..=CHUNK_SIZE {
+            for x in -1..=CHUNK_SIZE {
+                let mut depth = section.liquid_above(x, y);
+                for z in (-1..=CHUNK_SIZE).rev() {
+                    depth =
+                        if models.get(section.block(x, y, z)).liquid { (depth + 1).min(MAX_WATER_DEPTH) } else { 0 };
+                    depths[PaddedSection::index(x, y, z)] = depth;
+                }
+            }
+        }
+        Self(depths)
+    }
+
+    /// The `water` vertex field (see the module documentation) for a vertex at height
+    /// `vertex_z` of a face looking out into the cell `(x, y, z)`.
+    #[inline]
+    fn water_field(&self, (x, y, z): (i32, i32, i32), vertex_z: i32) -> u32 {
+        match self.0[PaddedSection::index(x, y, z)] {
+            0 => 0,
+            // The surface is at the top of the cell `depth - 1` above.
+            depth => 1 + (z + depth as i32 - vertex_z).clamp(0, MAX_WATER_DEPTH as i32) as u32,
         }
     }
 }
@@ -192,16 +253,16 @@ struct LightSum {
 
 impl LightSum {
     #[inline]
-    fn add(&mut self, packed: u8) {
-        self.sky += (packed >> 4) as u32;
-        self.block += (packed & 15) as u32;
+    fn add(&mut self, packed: u16) {
+        self.sky += (packed >> 8) as u32;
+        self.block += (packed & 0xFF) as u32;
         self.count += 1;
     }
 
     /// (sky, block), each scaled to 0–255.
     #[inline]
     fn average(&self) -> (u32, u32) {
-        let n = self.count * 15;
+        let n = self.count * MAX_LIGHT as u32;
         (self.sky * 255 / n, self.block * 255 / n)
     }
 }
@@ -210,7 +271,7 @@ impl LightSum {
 mod tests {
     use super::*;
     use crate::render::textures::TextureSet;
-    use crate::world::SectionPos;
+    use crate::world::{FULL_SKY, SectionPos};
     use lambda_core::{ChunkPos, Content};
 
     fn setup() -> (Content, BlockModels) {
@@ -230,7 +291,7 @@ mod tests {
     #[test]
     fn empty_section_has_no_quads() {
         let (_, models) = setup();
-        let s = PaddedSection::from_fn(pos(), |_, _, _| (BlockState::AIR, 0xF0));
+        let s = PaddedSection::from_fn(pos(), |_, _, _| (BlockState::AIR, FULL_SKY));
         assert!(build(&s, &models).is_empty());
     }
 
@@ -239,16 +300,16 @@ mod tests {
         let (content, models) = setup();
         let stone = content.blocks.default_state_of("granite");
         let one = PaddedSection::from_fn(pos(), |x, y, z| {
-            (if (x, y, z) == (5, 5, 5) { stone } else { BlockState::AIR }, 0xF0)
+            (if (x, y, z) == (5, 5, 5) { stone } else { BlockState::AIR }, FULL_SKY)
         });
         assert_eq!(quads(&build(&one, &models), 0), 6);
         let two = PaddedSection::from_fn(pos(), |x, y, z| {
-            (if (y, z) == (5, 5) && (5..=6).contains(&x) { stone } else { BlockState::AIR }, 0xF0)
+            (if (y, z) == (5, 5) && (5..=6).contains(&x) { stone } else { BlockState::AIR }, FULL_SKY)
         });
         assert_eq!(quads(&build(&two, &models), 0), 10);
         // A face against the border is culled by an opaque neighbour outside the section.
         let edge = PaddedSection::from_fn(pos(), |x, y, z| {
-            (if (y, z) == (5, 5) && (x == 0 || x == -1) { stone } else { BlockState::AIR }, 0xF0)
+            (if (y, z) == (5, 5) && (x == 0 || x == -1) { stone } else { BlockState::AIR }, FULL_SKY)
         });
         assert_eq!(quads(&build(&edge, &models), 0), 5);
     }
@@ -266,13 +327,54 @@ mod tests {
             } else {
                 BlockState::AIR
             };
-            (b, 0xF0)
+            (b, FULL_SKY)
         });
         let mesh = build(&s, &models);
         assert_eq!(quads(&mesh, 1), 6, "leaves are cutout");
         // A 4×4×4 water body continuing below the section (z = −1 is water too): its four
-        // sides and top are drawn, the bottom is hidden by more water.
-        assert_eq!(quads(&mesh, 2), 5 * 16);
+        // sides and top are drawn, the bottom is hidden by more water. Each surface is drawn
+        // from both sides.
+        assert_eq!(quads(&mesh, 2), 2 * 5 * 16);
+    }
+
+    #[test]
+    fn depth_below_water_surface() {
+        let (content, models) = setup();
+        let stone = content.blocks.default_state_of("granite");
+        let water = content.blocks.default_state_of("water");
+        // A stone floor at z = 0 under water up to z = 4 (surface at 5), with a stone pillar at
+        // (5, 5) rising out of the water to z = 6.
+        let s = PaddedSection::from_fn(pos(), |x, y, z| {
+            let b = match z {
+                0 => stone,
+                1..=6 if (x, y) == (5, 5) => stone,
+                1..=4 => water,
+                _ => BlockState::AIR,
+            };
+            (b, FULL_SKY)
+        });
+        let mesh = build(&s, &models);
+        let unpack = |v: &Vertex| ((v[0] >> 12) & 63, (v[0] >> 18) & 7, v[0] >> WATER_SHIFT);
+        // The floor's top (z = 1) is 4 blocks down: field 1 + 4.
+        let floor = mesh.layers[0].iter().map(unpack).filter(|&(z, face, _)| face == 4 && z == 1);
+        assert!(floor.clone().count() > 0 && floor.clone().all(|(_, _, w)| w == 5));
+        // The pillar's east side runs from 4 blocks down to above the surface, where it's dry.
+        let side: Vec<_> = mesh.layers[0]
+            .iter()
+            .filter(|v| (v[0] & 63) == 6 && ((v[0] >> 6) & 63) == 5)
+            .map(unpack)
+            .filter(|&(_, face, _)| face == 0)
+            .map(|(z, _, w)| (z, w))
+            .collect();
+        for (z, w) in [(1, 5), (2, 4), (4, 2), (5, 1)] {
+            assert!(side.contains(&(z, w)), "vertex at z = {z} should have field {w}: {side:?}");
+        }
+        assert!(side.contains(&(6, 0)) && side.contains(&(7, 0)), "dry above the surface: {side:?}");
+        // The water surface is drawn from both sides: dry outside, at the surface inside.
+        let top: Vec<_> =
+            mesh.layers[2].iter().filter(|v| (v[0] >> 18) & 7 == 4).map(|v| v[0] >> WATER_SHIFT).collect();
+        assert_eq!(top.iter().filter(|&&w| w == 0).count(), top.iter().filter(|&&w| w == 1).count());
+        assert!(top.iter().all(|&w| w <= 1));
     }
 
     #[test]
@@ -282,7 +384,7 @@ mod tests {
         // Floor at z = 0 with a wall at x = 6: the floor block at x = 5 has an occluded top
         // edge along the wall.
         let s = PaddedSection::from_fn(pos(), |x, _, z| {
-            (if z == 0 || (x == 6 && z == 1) { stone } else { BlockState::AIR }, 0xF0)
+            (if z == 0 || (x == 6 && z == 1) { stone } else { BlockState::AIR }, FULL_SKY)
         });
         let mesh = build(&s, &models);
         let unpack = |v: &Vertex| (v[0] & 63, (v[0] >> 6) & 63, (v[0] >> 12) & 63, (v[0] >> 18) & 7);

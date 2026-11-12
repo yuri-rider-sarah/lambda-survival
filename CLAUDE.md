@@ -19,6 +19,13 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
 - World generation passes must be pure, order-independent functions of seed + position.
 - Adding a block: add an entry to `assets/content/blocks.ron` plus its 16×16 PNG texture(s)
   under `assets/textures/block/` (picked up automatically at build time).
+- Visuals simulate real-world physics (optics, light transport) with simple models wherever
+  that's reasonable, with constants near real physical values, instead of hand-tuned looks.
+- If work on one system keeps fighting another (its limits, rules or data model), consider
+  that the other system may be what's wrong. Prefer improving it so the two integrate, even if
+  that changes its established design, over a workaround. (Example: underwater lighting was
+  fixed by giving the light engine fractional levels and physical water absorption, not by
+  recomputing brightness in the shader.)
 - Give tunable values named constants (with a doc comment and units) instead of inline
   literals, especially gameplay-relevant ones, in Rust and in shaders. After a change that adds
   constants, list each new constant and its value for the user to check.

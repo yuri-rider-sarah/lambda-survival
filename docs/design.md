@@ -93,7 +93,9 @@ Target platforms: Linux and Windows.
   into 4 bytes per state in a flat array, for meshing and lighting performance.
 - **Render layers:** `Solid` (opaque), `Cutout` (fully transparent pixels: leaves, glass,
   plants) and `Translucent` (blended: water, ice). Non-opaque blocks default to `Cutout`.
-- `light_absorption` (0–15) dims light passing through a non-opaque block (water 2, leaves 1).
+- `light_absorption` (0–15, in steps of 1/16) dims light passing through a non-opaque block
+  (leaves 1, water 0.45). Water's is physical: light crossing a few metres of lake water loses
+  about 10% of its luminance per metre, which is 0.45 levels of ×0.8.
 - Content files enable RON's `implicit_some`, so optional fields are written without `Some(…)`.
 - Every block gets an item automatically unless `item: false`. Extra items go in
   `assets/content/items.ron`.
@@ -202,10 +204,18 @@ Rules:
 ## 9. Client
 
 - **World copy** (`world`): received columns plus light. The client computes lighting itself.
-  - Sky light (high nibble) and block light (low nibble), each 0–15, stored per section
-    (uniform or dense).
-  - Light spreads by breadth-first search, losing 1 per block plus the entered block's
-    absorption. Full sky light travels straight down without loss.
+  - Sky light (high byte) and block light (low byte), each 0–15 levels in steps of 1/16
+    (`LIGHT_STEPS`, so blocks can absorb fractions of a level), stored per section (uniform
+    or dense).
+  - Light spreads by breadth-first search, losing 1 level per block plus the entered block's
+    absorption. Full sky light travels straight down without loss through blocks that don't
+    absorb. Sky light sinking into a liquid from full sky, or going down within one, loses
+    only the liquid's absorption: daylight dimming with depth, as in a lake. The initial
+    straight-down pass of a new column follows the same rules as later updates, so editing
+    blocks never changes light that it shouldn't; it also seeds dimmed cells (under leaves,
+    in water) so their light reaches sideways into pockets.
+  - The light engine is the single source of brightness: the renderer only adds colour and
+    direction (faces, the sun), so gameplay and what's drawn agree.
   - Block changes update light incrementally (removal, then refill).
   - Light crosses column borders. A newly loaded column pulls light in from its neighbours.
 - **Meshing:**
@@ -213,8 +223,14 @@ Rules:
     Each column is marked exactly once, when it becomes meshable.
   - The main thread copies a padded 34³ snapshot (block and light). Worker threads build
     quads with per-vertex smooth lighting and ambient occlusion.
-  - Vertices are packed into 8 bytes.
+  - Vertices are packed into 8 bytes. Each records how far below a liquid surface it is
+    (counting the liquid stacked above, up to 62 blocks, including above the section), so a
+    block change above water remeshes the water's sections below it.
 - **Rendering** (wgpu):
+  - **Principle:** where it's reasonable, visuals simulate the real physics (light transport,
+    optics) with simple models, rather than hand-tuned looks. Constants are physical quantities
+    (optical depths, absorption coefficients, refractive indices) near real values, and the
+    look follows from them. Examples: sunlight and sky below, and the view under water.
   - Block textures live in a 16×16 texture array with mipmaps (no atlas bleeding).
   - Terrain is drawn per section with a camera-relative origin, so the X wrap is invisible.
   - Depth is reversed with an infinite far plane.
@@ -251,6 +267,31 @@ Rules:
 - **Sky:** a zenith-to-horizon gradient, plus the sunrise/sunset glow on the sun's side of the
   horizon. Fog takes the sky colour in its direction, so it picks up the glow too. The sun is
   clipped at the horizon.
+- **Water** (`shaders/water.wgsl`; `render::underwater` finds the water around the camera).
+  The same effects apply looking from above the surface and from below:
+  - **Light under water:** brightness comes from the light engine (daylight and torchlight
+    dimmed by water's absorption). The shader colours it: water absorbs red fastest and blue
+    slowest (as in a clear lake), so light turns blue-green with the distance it crossed,
+    tinted at constant luminance. For daylight that is the vertex's depth below the surface;
+    for torchlight, the distance its fading implies, assuming it came all the way through
+    water. The sun shines down steeper (refracted at the surface), and counts as direct where
+    the light came straight down from open sky. So lakebeds are lit by dimmer, blue-green
+    light, and shallows over sand look turquoise.
+  - **Extinction:** along the part of each view ray in water, what lies behind dims as
+    `exp(-extinction × length)` (Beer–Lambert). Visibility is about 25 blocks. From above, the
+    path starts at the surface (from the fragment's depth); from below, at the camera, up to the
+    camera's surface plane if the ray leaves through it.
+  - **In-scattering** gives the water its own colour: light scattered towards the viewer along
+    the ray. Daylight dims with depth, so the water is brighter towards the surface; the
+    integral along the ray is closed-form. Torchlight at the camera counts too (the brighter
+    one wins, as in block lighting).
+  - **The surface** is the water texture: a thin, light blue film that marks the boundary,
+    drawn from both sides (liquids get inner faces, each outer face again, reversed). Tried and
+    dropped, as they look wrong in the game: Snell's window (refraction squeezing the sky into
+    a cone overhead, with a mirror around it) and Fresnel reflections of the sky (too bright at
+    noon, and showing the sky where a hill should be reflected).
+  - Simplifications: no waves, caustics or light shafts; a view ray is taken to cross the
+    surface only once.
 - **Player movement** (`lambda_core::physics`, shared with the server for later validation):
   - The player is a 0.6 × 0.6 × 1.8 box with eyes at 1.62 when upright, and 0.6 × 0.6 × 0.9
     with eyes at 0.8 when lying (swimming or crawling; boxes don't rotate, so a short box

@@ -1,14 +1,12 @@
 // Terrain: packed section vertices (see render/mesh.rs) drawn per section instance.
+//
+// Liquids also have inner faces, so their surface shows from inside too.
 
 @group(0) @binding(1) var block_textures: texture_2d_array<f32>;
 @group(0) @binding(2) var block_sampler: sampler;
 
-// Brightness lost per light level (classic block games use about 0.8).
-const LIGHT_FALLOFF: f32 = 0.8;
 // Brightness of unlit surfaces, so caves are dark but not pitch black.
 const MIN_BRIGHTNESS: f32 = 0.02;
-// Tint of block light (torches).
-const BLOCK_LIGHT_TINT: vec3<f32> = vec3<f32>(1.0, 0.86, 0.68);
 // Shading of block light per face, so block shapes stay readable in torchlight:
 // east, west, north, south, up, down, plants.
 const FACE_SHADE: array<f32, 7> = array<f32, 7>(0.8, 0.8, 0.9, 0.9, 1.0, 0.55, 0.92);
@@ -23,11 +21,6 @@ const NORMALS: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
 );
 // Fraction of direct sunlight that plant quads receive, regardless of the sun's direction.
 const PLANT_SUN: f32 = 0.6;
-// Direct sunlight stands in for "can see the sun" with "can see the sky straight up", which is
-// what full sky light (15) means. Surfaces whose sky light is at or below this level (it arrived
-// sideways, or through leaves or water) are in shade; between it and 15 the sun fades in, which
-// softens shadow edges where vertex light is averaged over several blocks.
-const SHADE_AT_SKY_LIGHT: f32 = 14.0;
 // Ambient occlusion: brightness of a fully occluded vertex, and the gain per open side (0–3).
 const AO_MIN: f32 = 0.55;
 const AO_STEP: f32 = 0.15;
@@ -40,12 +33,11 @@ struct VertexOut {
     @location(1) @interpolate(flat) layer: u32,
     @location(2) light: vec3<f32>,
     @location(3) rel_pos: vec3<f32>,
+    // Depth below a liquid surface (blocks), or -1 if the face looks out into no liquid.
+    @location(4) water_depth: f32,
+    // Sky and block light levels (0–1).
+    @location(5) levels: vec2<f32>,
 };
-
-// Brightness for a light level in 0..1 (roughly 0.8 per level, like classic block games).
-fn light_curve(l: f32) -> f32 {
-    return pow(LIGHT_FALLOFF, 15.0 * (1.0 - l));
-}
 
 @vertex
 fn vs_main(@location(0) data: vec2<u32>, @location(1) origin: vec3<f32>) -> VertexOut {
@@ -55,6 +47,7 @@ fn vs_main(@location(0) data: vec2<u32>, @location(1) origin: vec3<f32>) -> Vert
     let face = (w0 >> 18u) & 7u;
     let corner = (w0 >> 21u) & 3u;
     let rotation = (w0 >> 23u) & 3u;
+    let water = w0 >> 25u;
 
     var uv = vec2<f32>(select(0.0, 1.0, corner == 1u || corner == 2u), select(0.0, 1.0, corner <= 1u));
     for (var i = 0u; i < rotation; i++) {
@@ -68,13 +61,21 @@ fn vs_main(@location(0) data: vec2<u32>, @location(1) origin: vec3<f32>) -> Vert
     let block = f32((w1 >> 20u) & 255u) / 255.0;
     let ao = AO_MIN + AO_STEP * f32((w1 >> 28u) & 3u);
 
+    // Under water the sun shines down steeper, refracted at the surface.
+    let sun_dir = select(g.sun.xyz, sun_under_water(), water > 0u);
     var facing_sun = PLANT_SUN;
     if face < 6u {
-        facing_sun = max(dot(normals[face], g.sun.xyz), 0.0);
+        facing_sun = max(dot(normals[face], sun_dir), 0.0);
     }
-    let in_sun = clamp(sky * 15.0 - SHADE_AT_SKY_LIGHT, 0.0, 1.0) / (15.0 - SHADE_AT_SKY_LIGHT);
-    let sky_light = light_curve(sky) * (g.ambient.rgb * sky_dome[face] + g.sunlight.rgb * facing_sun * in_sun);
-    let block_light = light_curve(block) * BLOCK_LIGHT_TINT * face_shade[face];
+    var sky_light: vec3<f32>;
+    var block_light: vec3<f32>;
+    if water > 0u {
+        sky_light = underwater_sky_illumination(sky, sky_dome[face], facing_sun, f32(water - 1u));
+        block_light = underwater_block_illumination(block, face_shade[face]);
+    } else {
+        sky_light = sky_illumination(sky, sky_dome[face], facing_sun);
+        block_light = block_illumination(block, face_shade[face]);
+    }
     let light = max(max(sky_light, block_light), vec3<f32>(MIN_BRIGHTNESS)) * ao;
 
     let pos = origin + local;
@@ -84,6 +85,8 @@ fn vs_main(@location(0) data: vec2<u32>, @location(1) origin: vec3<f32>) -> Vert
     out.layer = w1 & 4095u;
     out.light = light;
     out.rel_pos = pos;
+    out.water_depth = f32(water) - 1.0;
+    out.levels = vec2<f32>(sky, block);
     return out;
 }
 
@@ -91,7 +94,8 @@ fn finish(rgb: vec3<f32>, alpha: f32, in: VertexOut) -> vec4<f32> {
     // Fog depends on horizontal distance, matching how chunks are loaded.
     let fog = smoothstep(g.fog.x, g.fog.y, length(in.rel_pos.xy));
     let fog_color = sky_color(normalize(in.rel_pos));
-    return vec4<f32>(mix(rgb, fog_color, fog), alpha);
+    let color = mix(rgb, fog_color, fog);
+    return vec4<f32>(through_water(color, in.rel_pos, in.water_depth, in.levels.x, in.levels.y), alpha);
 }
 
 @fragment

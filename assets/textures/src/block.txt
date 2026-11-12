@@ -406,11 +406,13 @@ texture ice
   dcbcbcbcbcbcbcbc
 
 texture water
-  a 2a56a2b0
-  b 3060aeb0
-  c 366ab8b0
-  d 4a80c8b8
-  e 6a9ad6c0
+  # Mostly clear: the water's colour comes from the physics (render/shaders/water.wgsl); the
+  # light blue film just marks the surface.
+  a 5a8ccc30
+  b 6496d438
+  c 6c9eda38
+  d 94bce858
+  e b8d4f070
   cbcbcbcbcbcbcbcb
   bcbcbcbdeebcbcbc
   cbcbcbcbcbcbcbcb

@@ -9,6 +9,8 @@ pub struct BlockModel {
     pub shape: BlockShape,
     pub layer: RenderLayer,
     pub opaque: bool,
+    /// Liquids also get inner faces, for their surface seen from inside.
+    pub liquid: bool,
     /// Texture layer per face, in the order east, west, north, south, up, down.
     pub textures: [u16; 6],
     /// Quarter turns applied to each face's texture.
@@ -32,6 +34,7 @@ impl BlockModels {
                     shape: def.shape,
                     layer: def.render_layer(),
                     opaque: blocks.is_opaque(state),
+                    liquid: blocks.is_liquid(state),
                     textures,
                     rotations,
                 }

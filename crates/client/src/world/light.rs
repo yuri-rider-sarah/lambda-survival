@@ -1,22 +1,27 @@
 //! Light storage and propagation.
 //!
-//! Two channels per block, packed into one byte: sky light (high nibble) and block light (low
-//! nibble), each 0–15. Light spreads by breadth-first search, losing 1 level per block plus the
-//! entered block's absorption. Sky light at full strength travels straight down without loss.
+//! Two channels per block, packed into a `u16`: sky light (high byte) and block light (low byte),
+//! each in steps of 1/[`LIGHT_STEPS`] of a level, up to [`MAX_LIGHT`] (level 15). Light spreads
+//! by breadth-first search, losing 1 level per block plus the entered block's absorption. Sky
+//! light at full strength travels straight down without loss through blocks that don't absorb;
+//! inside liquids, sky light going down loses only the liquid's absorption (like daylight
+//! sinking into water), so liquid absorption can be physical.
 //!
 //! Propagation crosses column borders into loaded neighbours. When a column loads, light flows
 //! in from its neighbours' borders and out of its own; unloaded columns are skipped and catch up
 //! when they load.
 
 use super::{ClientColumn, SectionPos};
+use lambda_core::block::LIGHT_STEPS;
 use lambda_core::coords::{CHUNK_MASK, CHUNK_SHIFT, CHUNK_SIZE, MAX_Z, MIN_Z, SECTION_COUNT, SECTION_VOLUME};
 use lambda_core::{BlockPos, BlockRegistry, BlockState, ChunkPos, LocalPos, WorldShape};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 
-pub const MAX_LIGHT: u8 = 15;
+/// Full light (level 15), in steps.
+pub const MAX_LIGHT: u8 = 15 * LIGHT_STEPS;
 /// Packed value of a block in open sky with no block light.
-const FULL_SKY: u8 = MAX_LIGHT << 4;
+pub const FULL_SKY: u16 = (MAX_LIGHT as u16) << 8;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Channel {
@@ -28,18 +33,18 @@ impl Channel {
     const ALL: [Channel; 2] = [Channel::Sky, Channel::Block];
 
     #[inline]
-    pub fn get(self, packed: u8) -> u8 {
+    pub fn get(self, packed: u16) -> u8 {
         match self {
-            Channel::Sky => packed >> 4,
-            Channel::Block => packed & 15,
+            Channel::Sky => (packed >> 8) as u8,
+            Channel::Block => packed as u8,
         }
     }
 
     #[inline]
-    pub fn set(self, packed: u8, v: u8) -> u8 {
+    pub fn set(self, packed: u16, v: u8) -> u16 {
         match self {
-            Channel::Sky => (packed & 0x0F) | (v << 4),
-            Channel::Block => (packed & 0xF0) | v,
+            Channel::Sky => (packed & 0x00FF) | (v as u16) << 8,
+            Channel::Block => (packed & 0xFF00) | v as u16,
         }
     }
 }
@@ -48,8 +53,8 @@ impl Channel {
 
 #[derive(Clone)]
 enum LightSection {
-    Uniform(u8),
-    Dense(Box<[u8; SECTION_VOLUME]>),
+    Uniform(u16),
+    Dense(Box<[u16; SECTION_VOLUME]>),
 }
 
 /// Light values of one column.
@@ -66,9 +71,9 @@ impl Default for ColumnLight {
 }
 
 impl ColumnLight {
-    /// Packed light (sky << 4 | block) at a position.
+    /// Packed light (sky << 8 | block) at a position.
     #[inline]
-    pub fn get(&self, p: LocalPos) -> u8 {
+    pub fn get(&self, p: LocalPos) -> u16 {
         match &self.sections[p.section()] {
             LightSection::Uniform(v) => *v,
             LightSection::Dense(d) => d[p.index_in_section()],
@@ -76,13 +81,13 @@ impl ColumnLight {
     }
 
     #[inline]
-    fn set(&mut self, p: LocalPos, v: u8) {
+    fn set(&mut self, p: LocalPos, v: u16) {
         let section = &mut self.sections[p.section()];
         match section {
             LightSection::Dense(d) => d[p.index_in_section()] = v,
             LightSection::Uniform(u) if *u == v => {}
             LightSection::Uniform(u) => {
-                let mut d: Box<[u8; SECTION_VOLUME]> =
+                let mut d: Box<[u16; SECTION_VOLUME]> =
                     vec![*u; SECTION_VOLUME].into_boxed_slice().try_into().expect("length");
                 d[p.index_in_section()] = v;
                 *section = LightSection::Dense(d);
@@ -137,14 +142,15 @@ impl Lighter<'_> {
         }
     }
 
-    /// Light level `level` spreading from a block into `n` (in direction `dir`).
+    /// Light `level` spreading from a block (a liquid if `from_liquid`) into one in state
+    /// `n_state`, in direction `dir`.
     #[inline]
-    fn spread(&self, level: u8, ch: Channel, dir: usize, n_state: BlockState) -> u8 {
+    fn spread(&self, level: u8, ch: Channel, dir: usize, from_liquid: bool, n_state: BlockState) -> u8 {
         let absorption = self.blocks.light_absorption(n_state);
-        if ch == Channel::Sky && dir == DOWN && level == MAX_LIGHT && absorption == 0 {
-            MAX_LIGHT
+        if ch == Channel::Sky && dir == DOWN {
+            sky_light_below(level, from_liquid, absorption, self.blocks.is_liquid(n_state))
         } else {
-            level.saturating_sub(1 + absorption)
+            level.saturating_sub(LIGHT_STEPS.saturating_add(absorption))
         }
     }
 
@@ -152,13 +158,14 @@ impl Lighter<'_> {
     fn increase(&mut self, ch: Channel, mut queue: VecDeque<BlockPos>) {
         while let Some(p) = queue.pop_front() {
             let level = self.light(p, ch);
-            if level <= 1 {
+            if level == 0 {
                 continue;
             }
+            let from_liquid = self.block(p).is_some_and(|s| self.blocks.is_liquid(s));
             for dir in 0..6 {
                 let Some(n) = self.neighbor(p, dir) else { continue };
                 let Some(state) = self.block(n) else { continue };
-                let new = self.spread(level, ch, dir, state);
+                let new = self.spread(level, ch, dir, from_liquid, state);
                 if new > self.light(n, ch) {
                     self.set_light(n, ch, new);
                     queue.push_back(n);
@@ -214,15 +221,22 @@ impl Lighter<'_> {
                     let mut level = MAX_LIGHT;
                     let mut z = start_z;
                     let mut lowest_full = start_z + 1;
+                    let mut above_liquid = false;
                     while z >= MIN_Z && level > 0 {
                         let p = LocalPos::new(lx, ly, z);
-                        level = level.saturating_sub(blocks.light_absorption(column.blocks.get(p)));
+                        let state = column.blocks.get(p);
+                        let liquid = blocks.is_liquid(state);
+                        level = sky_light_below(level, above_liquid, blocks.light_absorption(state), liquid);
+                        above_liquid = liquid;
                         if level == 0 {
                             break;
                         }
                         light.set(p, Channel::Sky.set(0, level));
                         if level == MAX_LIGHT {
                             lowest_full = z;
+                        } else if level > LIGHT_STEPS {
+                            // Dimmed light (under leaves, in water) may spread sideways too.
+                            sky_seeds.push_back(BlockPos::new(origin.x + lx as i32, origin.y + ly as i32, z));
                         }
                         z -= 1;
                     }
@@ -248,7 +262,7 @@ impl Lighter<'_> {
                     };
                     for z in own.min(reach)..=reach.min(start_z) {
                         let p = LocalPos::new(lx as u8, ly as u8, z);
-                        if Channel::Sky.get(light.get(p)) > 1 {
+                        if Channel::Sky.get(light.get(p)) > LIGHT_STEPS {
                             sky_seeds.push_back(BlockPos::new(origin.x + lx, origin.y + ly, z));
                         }
                     }
@@ -267,7 +281,7 @@ impl Lighter<'_> {
                         let (lx, ly, lz) = (i & mask, (i >> CHUNK_SHIFT) & mask, i >> (2 * CHUNK_SHIFT));
                         let z = MIN_Z + si as i32 * CHUNK_SIZE + lz as i32;
                         let p = LocalPos::new(lx as u8, ly as u8, z);
-                        light.set(p, Channel::Block.set(light.get(p), e));
+                        light.set(p, Channel::Block.set(light.get(p), e * LIGHT_STEPS));
                         block_seeds.push_back(BlockPos::new(origin.x + lx as i32, origin.y + ly as i32, z));
                     }
                 }
@@ -291,10 +305,10 @@ impl Lighter<'_> {
                 for z in MIN_Z..MAX_Z {
                     let packed = neighbor.light.get(LocalPos::new(lx as u8, ly as u8, z));
                     let p = BlockPos::new(n_origin.x + lx, n_origin.y + ly, z);
-                    if Channel::Sky.get(packed) > 1 {
+                    if Channel::Sky.get(packed) > LIGHT_STEPS {
                         sky_seeds.push_back(p);
                     }
-                    if Channel::Block.get(packed) > 1 {
+                    if Channel::Block.get(packed) > LIGHT_STEPS {
                         block_seeds.push_back(p);
                     }
                 }
@@ -316,7 +330,7 @@ impl Lighter<'_> {
                 refill = self.decrease(ch, VecDeque::from([(p, old)]));
             }
             if ch == Channel::Block {
-                let e = self.blocks.light_emission(state);
+                let e = self.blocks.light_emission(state) * LIGHT_STEPS;
                 if e > 0 {
                     self.set_light(p, ch, e);
                     refill.push_back(p);
@@ -334,6 +348,27 @@ impl Lighter<'_> {
 
 /// Marks every section whose mesh can see the block at `p` (its own, plus neighbours when `p`
 /// lies on a section boundary).
+/// Sky light entering a block from the block above (a liquid if `from_liquid`) at `level`, if
+/// the block absorbs `absorption` and is a liquid if `into_liquid`.
+///
+/// - Full sky light passes through blocks that don't absorb without loss.
+/// - Sky light sinking into a liquid from full sky, or within a liquid, loses only the liquid's
+///   absorption (at least one step, so that light always fades along its path, which removal
+///   relies on). This is daylight dimming with depth, as in a lake.
+/// - Otherwise light loses 1 level plus the absorption, as when spreading in any direction.
+///
+/// The initial column pass and incremental updates must agree on this.
+#[inline]
+fn sky_light_below(level: u8, from_liquid: bool, absorption: u8, into_liquid: bool) -> u8 {
+    if level == MAX_LIGHT && absorption == 0 {
+        MAX_LIGHT
+    } else if into_liquid && (level == MAX_LIGHT || from_liquid) {
+        level.saturating_sub(absorption.max(1))
+    } else {
+        level.saturating_sub(LIGHT_STEPS.saturating_add(absorption))
+    }
+}
+
 pub(super) fn mark_around(shape: WorldShape, p: BlockPos, dirty: &mut FxHashSet<SectionPos>) {
     let local = p.local();
     let span = |v: i32| -> &'static [i32] {

@@ -6,6 +6,7 @@
 //! - [`mesh`]: CPU meshing of sections; [`meshing`] runs it on worker threads.
 //! - [`terrain`]: section meshes on the GPU, scheduling and drawing.
 //! - `sky_pass`: the sky background.
+//! - `underwater`: the water around the camera, for the underwater view.
 //! - [`screenshot`]: off-screen rendering to PNG.
 
 pub mod mesh;
@@ -15,16 +16,19 @@ pub mod screenshot;
 mod sky_pass;
 pub mod terrain;
 pub mod textures;
+mod underwater;
 
 use crate::camera::Camera;
 use crate::sky::Sky;
 use crate::world::ClientWorld;
-use lambda_core::BlockRegistry;
+use lambda_core::block::LIGHT_STEPS;
+use lambda_core::{BlockRegistry, BlockState};
 use models::BlockModels;
 use sky_pass::SkyPass;
 use std::sync::Arc;
 use terrain::Terrain;
 use textures::{MIP_LEVELS, TEXTURE_SIZE, TextureSet};
+use underwater::WaterView;
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Fog thickens from fully clear to fully opaque over this distance, ending at the view
@@ -48,6 +52,8 @@ struct Globals {
     horizon: [f32; 4],
     glow: [f32; 4],
     fog: [f32; 4],
+    water: [f32; 4],
+    water_light: [f32; 4],
 }
 
 pub struct Renderer {
@@ -61,6 +67,8 @@ pub struct Renderer {
     terrain: Terrain,
     /// Distance at which terrain is fully hidden by fog.
     view_distance: f32,
+    /// Light levels water absorbs per block (see `shaders/water.wgsl`).
+    water_absorption: f32,
 }
 
 impl Renderer {
@@ -135,10 +143,11 @@ impl Renderer {
         });
 
         let common = include_str!("shaders/common.wgsl");
+        let water = include_str!("shaders/water.wgsl");
         let shader = |name: &str, src: &str| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(name),
-                source: wgpu::ShaderSource::Wgsl(format!("{common}\n{src}").into()),
+                source: wgpu::ShaderSource::Wgsl(format!("{common}\n{water}\n{src}").into()),
             })
         };
         let terrain_shader = shader("terrain", include_str!("shaders/terrain.wgsl"));
@@ -146,7 +155,8 @@ impl Renderer {
         let sky = SkyPass::new(&device, &layout, &sky_shader, format);
         let terrain = Terrain::new(&device, &layout, &terrain_shader, format, models);
         let depth = depth_view(&device, size);
-        Self { device, queue, size, depth, globals, bind_group, sky, terrain, view_distance }
+        let water_absorption = liquid_absorption(blocks);
+        Self { device, queue, size, depth, globals, bind_group, sky, terrain, view_distance, water_absorption }
     }
 
     fn fog_depth(&self) -> f32 {
@@ -191,6 +201,7 @@ impl Renderer {
     pub fn render(&mut self, target: &wgpu::TextureView, world: &ClientWorld, camera: &Camera, sky: &Sky) {
         let aspect = self.size.0 as f32 / self.size.1 as f32;
         let view_proj = camera.view_proj(aspect);
+        let water = WaterView::at(world, camera.pos);
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
@@ -203,6 +214,8 @@ impl Renderer {
             horizon: sky.horizon.extend(1.0).to_array(),
             glow: sky.glow.extend(0.0).to_array(),
             fog: [self.view_distance - self.fog_depth(), self.view_distance, 0.0, 0.0],
+            water: water.globals(),
+            water_light: water.light_globals(self.water_absorption),
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.terrain.prepare(&self.device, &self.queue, world, camera, view_proj);
@@ -235,6 +248,15 @@ impl Renderer {
         }
         self.queue.submit([encoder.finish()]);
     }
+}
+
+/// Light levels the liquid absorbs per block. The shaders' optics are water's; it is the only
+/// liquid.
+fn liquid_absorption(blocks: &BlockRegistry) -> f32 {
+    (0..blocks.state_count())
+        .map(|i| BlockState::from_raw(i as u16))
+        .find(|&s| blocks.is_liquid(s))
+        .map_or(0.0, |s| blocks.light_absorption(s) as f32 / LIGHT_STEPS as f32)
 }
 
 fn depth_view(device: &wgpu::Device, (w, h): (u32, u32)) -> wgpu::TextureView {
