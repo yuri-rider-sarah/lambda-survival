@@ -8,9 +8,9 @@
 //! write the new version and teach `decode` to migrate every older version.
 
 use crate::SaveError;
-use lambda_core::chunk::SectionMask;
-use lambda_core::coords::{SECTION_COUNT, SECTION_VOLUME};
-use lambda_core::{BlockRegistry, BlockState, ChunkColumn, ChunkPos, Section};
+use lambda_world::chunk::SectionMask;
+use lambda_world::coords::{SECTION_COUNT, SECTION_VOLUME};
+use lambda_world::{BlockRegistry, BlockState, ChunkColumn, ChunkPos, Section};
 use serde::{Deserialize, Serialize};
 
 /// Current chunk data version written by [`encode`].
@@ -171,8 +171,8 @@ fn corrupt(msg: impl Into<String>) -> SaveError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lambda_core::block::BlockDef;
-    use lambda_core::{Content, LocalPos};
+    use lambda_world::block::BlockDef;
+    use lambda_world::{Content, LocalPos};
 
     fn sample(blocks: &BlockRegistry) -> ChunkColumn {
         let mut c = ChunkColumn::empty(ChunkPos::new(-3, 7));

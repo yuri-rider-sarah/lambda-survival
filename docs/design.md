@@ -57,23 +57,28 @@ Pillars:
 A Cargo workspace. Crates depend only on the public APIs of crates below them.
 
 ```
-lambda_client ──┬──────────────────────────> lambda_protocol ──┐
-                └──> lambda_server (lib) ──┬─> lambda_protocol  │
-lambda_server (bin) ──┘                    ├─> lambda_worldgen ─┼──> lambda_core
-                                           └─> lambda_save ─────┘
+lambda_client ──┐
+                ├──> lambda_engine ──┬─> lambda_worldgen ─┐
+lambda_server ──┘                    └─> lambda_save ─────┴──> lambda_world
 ```
+
+(The client and server also use `lambda_world` directly.)
 
 | Crate             | Responsibility |
 |-------------------|----------------|
-| `lambda_core`     | Coordinates and world shape, block and item registries, the content loader, chunk data structures, and rules shared by client and server: physics, inventories, breaking and placing. No I/O apart from parsing embedded content. |
+| `lambda_world`    | The world's data model: coordinates and world shape, block and item registries (and item stacks), the content loader, chunk data structures, time units. No rules, no I/O apart from parsing embedded content. |
 | `lambda_save`     | World metadata, chunk serialisation (codec + migrations), the chunk store backend. |
 | `lambda_worldgen` | The `WorldGenerator` trait, generation passes, and the noise and climate/geology models. |
-| `lambda_server`   | The authoritative simulation: loaded world, chunk loading/generation/saving, players, ticking. A library plus a dedicated-server binary. |
-| `lambda_protocol` | Client/server messages and transports (in-process now; network in milestone 5). |
-| `lambda_client`   | Client world copy with lighting, rendering (wgpu + winit), input. Single-player runs an integrated server on a background thread. |
+| `lambda_engine`   | The world and everything that happens in it (§8): loaded columns and their light, chunk loading/generation/saving, the rules (physics, inventories, breaking and placing), players and their actions, loose items, ticking. |
+| `lambda_server`   | The dedicated server: an engine ticking on its own, with a console. Accepts no connections yet (§12). |
+| `lambda_client`   | The interface (§9): window, input, rendering (wgpu + winit), sky, the inventory screen. Single-player runs an engine in the same process. |
 
-The server is always authoritative. Single-player is just a local server, so multiplayer is
-never retrofitted.
+**Engine and interface.** The engine owns the world and its rules; the interface only
+handles what the player sees and does. It reads the engine's world directly (meshing,
+drawing), sets the player's controls, and passes on inventory clicks; it interprets nothing it
+doesn't need to. Single-player is the interface on top of one authoritative engine, so it has
+no synchronisation to get wrong. Multiplayer (§12) adds a server engine and predicting client
+engines behind the same interface.
 
 Target platforms: Linux and Windows.
 
@@ -157,83 +162,25 @@ Rules:
 - During development (before the worldgen milestone), a throwaway `dev` generator is used.
   Worlds made with it are disposable.
 
-## 8. Server runtime
+## 8. Engine runtime
 
-- **The tick thread owns the world** (`World`: loaded columns in a hash map) and accesses it
-  without locks. It runs at **60 ticks per second**.
-- **Time:** the tick (1/60 s, `lambda_core::time`) is the fixed unit of game time. All durations
+- **Whoever drives the engine owns it** and calls `Engine::tick`: the client's main thread, in
+  its frame loop (§9), or the dedicated server's tick loop. The world is accessed without
+  locks. The game runs at **60 ticks per second**.
+- **Time:** the tick (1/60 s, `lambda_world::time`) is the fixed unit of game time. All durations
   and saved timestamps are in ticks. If 60 Hz proves too expensive, a reduced-rate option
-  would step the server less often and advance several ticks per step, with per-step effects
+  would step the engine less often and advance several ticks per step, with per-step effects
   scaled, so saved times and rules keep their meaning.
-- **Network update rate** (milestone 5) is a separate setting. A dedicated server may send
-  state to clients less often than it simulates (e.g. 20–30 Hz), while single-player keeps
-  the full rate.
+- **A tick:** players move and use their hands (their actions are applied at once), tickets
+  follow the players, chunk I/O results are taken in, loose items move and are picked up, new
+  columns are lit, game time advances, and autosaving runs when due. The tick returns the
+  world's **changes** (`world::Changes`): block changes (each with the old and new state, so
+  it can be undone), sections whose blocks or light changed, columns lit and unloaded. The
+  interface remeshes from them.
 - **Tickets** (a centre and a radius in chunks) express interest: one per player, plus the
-  always-loaded spawn area. Wanted chunks are loaded nearest-first. Loaded chunks stay while
-  within the radius + 2, which avoids thrashing at borders.
-- **Background I/O** (`io` module):
-  - A worker pool loads chunks from the store, or generates them if they're missing.
-    Generator panics are caught.
-  - One save thread encodes chunks and writes them in batched transactions, retrying on failure.
-- **Copy-on-write snapshots:** columns live in `Arc`s. Saving shares the `Arc` with the save
-  thread, and a write during the save copies the column (`Arc::make_mut`). Autosaving costs
-  almost nothing on the tick thread.
-- **No stale reads:** a chunk queued for saving stays in memory until the write is confirmed.
-  Re-requesting it in the meantime returns that copy instead of reading the store.
-- Chunks are saved on unload (if dirty), on autosave (every 60 s) and on shutdown. Ctrl+C and
-  the `stop` command both shut down gracefully.
-- Freshly generated chunks are saved, so later generator changes don't alter visited areas.
-  An unwanted freshly generated chunk is dropped, since generation is deterministic.
-- Load failures:
-  - A **corrupt** blob is quarantined to `<world>/corrupt/` and the chunk is regenerated.
-  - **I/O errors** leave the chunk unavailable (it is never overwritten).
-  - A **newer data version** stops the server.
-- `WorldMeta` (seed, shape, game time) is owned by the server and written on every save.
-- Chunk loading is independent of simulation. Future network simulation (§11) must not keep
-  chunks loaded.
-
-### Clients
-
-- Clients connect through `ServerHandle::connect_local` (in-process) and the `lambda_protocol`
-  messages. A client says `Hello` (with its name and load radius) and receives `Welcome`
-  (world shape, time, spawn).
-- Each player holds a streaming ticket at their position. Loaded chunks within the load radius
-  are sent nearest first, at most 16 per tick per client. Chunks beyond radius + 2 are unloaded
-  on the client.
-- Block changes are logged by `World` and broadcast each tick to clients that have the chunk.
-  Time is re-synchronised every second.
-- Messages carry runtime block and item ids, so both sides need identical content (to be
-  verified by the network handshake).
-- Players are described by a `Pose` (feet, body state, eyes, look direction). Clients send it
-  every 100 ms and before every action, so the server judges each action from where the player
-  was when taking it.
-
-### Players and loose items
-
-- Each player has an inventory on the server (`player` module), which is authoritative. Player
-  actions (see §10) are checked: the block must be in reach, breakable or targetable, the held
-  item must place a block, and a solid block must not land in any player's box. Positions
-  themselves are still trusted (until milestone 5).
-- Breaking a block next to a liquid (beside or above) fills it with the liquid. This is a stand-in
-  until liquids flow; without it, digging by water would leave air pockets in it.
-- **Loose items** (`items` module) are entities: thrown with Q, or dropped when something
-  doesn't fit in the inventory (a broken block's drop, the stack carried when the inventory
-  screen closes, `give`). Those are dropped without velocity above the middle of the block the
-  player stands on (under their box, nearest their feet), so they land on the player's level
-  instead of flying off a ledge. They follow `physics::step_item` (gravity, kinetic
-  friction on the ground, drag, slow sinking in liquids, lifted out of blocks placed on them),
-  only in loaded columns. A player picks one up when within 1 block horizontally and 0.5
-  vertically of their box, 2 s after it was thrown. They despawn after 5 minutes.
-- Clients are told about loose items in the chunks they have (added, moved, removed) and about
-  their inventory whenever it changes.
-- Not saved yet: inventories (with player persistence, milestone 5) and loose items are lost
-  when the server stops.
-- The console's `give <item> [count]` gives every player items (the client's `--give` does the
-  same for screenshots).
-
-## 9. Client
-
-- **World copy** (`world`): received columns plus light. The client computes lighting itself.
+  always-loaded spawn area (dedicated server only). Wanted chunks are loaded nearest-first.
+  Loaded chunks stay while within the radius + 2, which avoids thrashing at borders.
+- **Light** (`world::light`) is part of the world, since it will be a game mechanic.
   - Sky light (high byte) and block light (low byte), each 0–15 levels in steps of 1/16
     (`LIGHT_STEPS`, so blocks can absorb fractions of a level), stored per section (uniform
     or dense).
@@ -247,9 +194,68 @@ Rules:
   - The light engine is the single source of brightness: the renderer only adds colour and
     direction (faces, the sun), so gameplay and what's drawn agree.
   - Block changes update light incrementally (removal, then refill).
-  - Light crosses column borders. A newly loaded column pulls light in from its neighbours.
+  - A loaded column is usable at once but **lit** later: lighting takes about 3 ms per column,
+    so columns are lit oldest first within a budget of 4 ms per tick. Light crosses column
+    borders between lit columns; a newly lit column pulls light in from its lit neighbours.
+- **Background I/O** (`io` module):
+  - A worker pool loads chunks from the store, or generates them if they're missing.
+    Generator panics are caught.
+  - One save thread encodes chunks and writes them in batched transactions, retrying on failure.
+- **Copy-on-write snapshots:** columns live in `Arc`s. Saving shares the `Arc` with the save
+  thread, and a write during the save copies the column (`Arc::make_mut`). Autosaving costs
+  almost nothing on the tick.
+- **No stale reads:** a chunk queued for saving stays in memory until the write is confirmed.
+  Re-requesting it in the meantime returns that copy instead of reading the store.
+- Chunks are saved on unload (if dirty), on autosave (every 60 s) and on shutdown (closing the
+  client; Ctrl+C or `stop` on the dedicated server).
+- Freshly generated chunks are saved, so later generator changes don't alter visited areas.
+  An unwanted freshly generated chunk is dropped, since generation is deterministic.
+- Load failures:
+  - A **corrupt** blob is quarantined to `<world>/corrupt/` and the chunk is regenerated.
+  - **I/O errors** leave the chunk unavailable (it is never overwritten).
+  - A **newer data version** stops the engine (`tick` returns the error).
+- `WorldMeta` (seed, shape, game time) is owned by the engine and written on every save.
+- Chunk loading is independent of simulation. Future network simulation (§11) must not keep
+  chunks loaded.
+- **Administrative commands** (`engine::Command`: status, save, get/set a block, give items):
+  from the dedicated server's console, or the client's `--give`.
+
+### Players and loose items
+
+- Players join by name (`Engine::join`) at a fixed spawn point (until spawn selection
+  exists), with a ticket of their load radius (at most 36 chunks). Their controls
+  (`PlayerInput`: movement, hand buttons, look direction) are set before each tick; the
+  engine moves them (physics, §9) and runs their hands (§10), which produce actions.
+- Players act through **actions** (`action` module), each stating what it expects to act on:
+  break block B at P; place block B at P, replacing B′, with the item in hotbar slot S, aiming
+  at a face of T; an inventory action with the stacks it expects to find. Actions are checked
+  before they take effect: the expectation must hold, the block must be in reach and breakable
+  or targetable, the held item must place the block, the placement must follow the rules, and
+  a solid block must not land in any player's box. Refused actions change nothing.
+- Breaking a block next to a liquid (beside or above) fills it with the liquid. This is a stand-in
+  until liquids flow; without it, digging by water would leave air pockets in it.
+- **Loose items** (`items` module) are entities: thrown with Q, or dropped when something
+  doesn't fit in the inventory (a broken block's drop, the stack carried when the inventory
+  screen closes, `give`). Those are dropped without velocity above the middle of the block the
+  player stands on (under their box, nearest their feet), so they land on the player's level
+  instead of flying off a ledge. They follow `physics::step_item` (gravity, kinetic
+  friction on the ground, drag, slow sinking in liquids, lifted out of blocks placed on them),
+  only in loaded columns. A player picks one up when within 1 block horizontally and 0.5
+  vertically of their box, 2 s after it was thrown. They despawn after 5 minutes.
+- Not saved yet: inventories (with player persistence, milestone 5) and loose items are lost
+  when the engine stops.
+
+## 9. Client
+
+- **The frame loop** (`game`): each frame runs as many engine ticks as the time that passed
+  calls for (at most 10; after a longer stall the game slows down instead of catching up),
+  with the player's controls as they are that frame. The camera follows the player's eyes,
+  interpolated between the last two ticks, so movement looks smooth at any frame rate. The
+  changes the ticks return go to the renderer.
 - **Meshing:**
-  - A section is meshed only when its column and all 8 neighbouring columns are loaded.
+  - Driven by the engine's changes: changed sections, water below changed blocks, and columns
+    that became meshable.
+  - A section is meshed only when its column and all 8 neighbouring columns are lit.
     Each column is marked exactly once, when it becomes meshable.
   - The main thread copies a padded 34³ snapshot (block and light). Worker threads build
     quads with per-vertex smooth lighting and ambient occlusion.
@@ -267,8 +273,8 @@ Rules:
   - Each frame draws the sky first, then the solid, cutout and translucent passes
     (translucent back to front).
   - Fog uses horizontal distance. It ends at the view distance and is at most 4 chunks deep.
-- **View vs load radius:** the view radius is the distance actually rendered. The client asks
-  the server for `view radius + LOAD_MARGIN` (3) chunks. Meshing a column needs its 8
+- **View vs load radius:** the view radius is the distance actually rendered. The player's
+  load radius is `view radius + LOAD_MARGIN` (3) chunks. Meshing a column needs its 8
   neighbours, and chunk selection uses chunk-centre distances, which together cost up to
   2 + √2 chunks at the edge. A test checks the coverage.
 - **Sun and seasons** (`sky.rs`):
@@ -322,7 +328,7 @@ Rules:
     noon, and showing the sky where a hill should be reflected).
   - Simplifications: no waves, caustics or light shafts; a view ray is taken to cross the
     surface only once.
-- **Player movement** (`lambda_core::physics`, shared with the server for later validation):
+- **Player movement** (`lambda_engine::physics`, run by the engine's `player::movement`):
   - The player is a 0.6 × 0.6 × 1.8 box with eyes at 1.62 when upright, and 0.6 × 0.6 × 0.9
     with eyes at 0.8 when lying (swimming or crawling; boxes don't rotate, so a short box
     stands in for the lying body).
@@ -377,12 +383,10 @@ Rules:
     aren't reachable: only a body falling back near the surface could reach them, and that
     would be a double jump. Elsewhere, against plain walls or underwater, Space just swims
     up.
-  - The body state is sent to the server with the player's pose (it sets the box the server
-    checks block placement and item pickup against).
-  - The client steps physics at the 60 Hz tick rate and interpolates the camera between
-    ticks. It doesn't simulate while the player's own column is unloaded.
+  - The body state sets the box block placement and item pickup are checked against.
+  - Physics steps at the tick rate. A walking player isn't simulated while their own column
+    is unloaded.
   - F toggles free flight (debug). Screenshot mode always flies.
-  - For now the server trusts the client's position.
 - **Input** has three layers:
   - Reading keys and mouse buttons (client `input`): each maps to an action (one each, in
     `BINDINGS`), and `Controls` records which actions are held and in what order they were
@@ -418,18 +422,13 @@ Rules:
   - Textures are hand-written pixel art (palette + 16 rows of characters) in
     `assets/textures/src/*.txt`, converted to PNGs by `tools/pixelart.py`. Edit the text
     source, or replace a PNG directly and remove its source entry.
-- Server messages about columns wait in a backlog (`backlog`): columns are applied within a
-  time budget per frame, and a block change waits only if messages about its own column are
-  still waiting. Everything else (block changes in columns already applied, inventories,
-  items, time) takes effect at once, so breaking a block right after joining doesn't wait for
-  the world to finish loading.
 - Known cost: lighting a new column takes about 3 ms on the main thread (time-budgeted per
-  frame). Move it to workers if loading becomes a bottleneck.
+  tick, §8). Move it to workers if loading becomes a bottleneck.
 
 ## 10. Player actions: inventory, breaking and placing
 
-The rules are in `lambda_core` (`inventory`, `interaction`, `raycast`), so the client predicts
-and aims with exactly the rules the server checks.
+The rules are in `lambda_engine` (`inventory`, `interaction`, `raycast`); the player's hands
+(`player::hands`) aim and time with exactly the rules that check their actions (§8).
 
 - **Inventory:** a 4 × 9 grid of stacks (64 per stack unless the item says otherwise), numbered
   from the top left; the bottom row is the hotbar. The player holds the selected hotbar slot's
@@ -440,31 +439,29 @@ and aims with exactly the rules the server checks.
   button picks up half or puts down one. Clicking outside the panel throws the carried stack
   (left) or one of it (right). Closing the screen puts the carried stack back (what doesn't fit
   is dropped at the player's feet).
-- Inventory actions are numbered. The client applies them at once and sends them; the server's
-  inventory says which it includes, and the client re-applies the rest on top
-  (`client::inventory`), so the screen never waits for the server.
+- Inventory actions carry the stacks they expect to find (`inventory::Expected`), and apply
+  at once.
 - **Aiming:** a ray from the eyes (Amanatides–Woo grid traversal) finds the first block drawn
-  that isn't a liquid, within **4.5 blocks** (`REACH`). The server accepts a block if any point
+  that isn't a liquid, within **4.5 blocks** (`REACH`). An action may act on a block if any point
   of it is in reach of the eyes.
 - **Breaking:** hold the left button on a block for its break time, `hardness × 0.75 s`
   bare-handed (granite 1.5 s, dirt 0.4 s; tools later). Looking away restarts it. After breaking a block that
   breaks instantly, the next break waits 0.25 s, so holding the button through plants doesn't
   mow them all; other blocks need no pause. The
-  client times breaking and sends the block; the drop (`Drops`) goes into the inventory, or is
-  dropped at the player's feet if it doesn't fit.
+  hands time breaking and then break the block (an action); the drop (`Drops`) goes into the
+  inventory, or is dropped at the player's feet if it doesn't fit.
 - **Placing:** the right button places the held block against the face aimed at, or into the
   block aimed at if that is replaceable (tall grass); repeated every 0.2 s while held. Blocks
   with an `axis` property take the face's axis (logs). Not into a player's box, for solid blocks.
 - **Throwing:** Q throws one of the held item, Ctrl+Q the stack: from just below the eyes at
   5 blocks/s along the look direction plus 1.5 upward.
-- Not yet: break-time checks on the server, prediction of block changes (the client waits for
-  the server's change), support for blocks that need it (torches, plants stay when the block
-  below goes).
+- Not yet: checks of break times (needed once other engines send actions, §12), support for
+  blocks that need it (torches, plants stay when the block below goes).
 
 ## 11. Long-distance networks (future)
 
 Signal and mechanical-power networks are **compiled into graphs** when the blocks forming them
-are placed or changed. The server simulates the graph directly, without loading the chunks it
+are placed or changed. The engine simulates the graph directly, without loading the chunks it
 passes through. A 5 km telegraph wire therefore costs the same as a 5-block one. Chunk loading and
 block-update code must not assume that simulation requires loaded chunks.
 
@@ -472,20 +469,160 @@ block-update code must not assume that simulation requires loaded chunks.
 
 - Gate and wire delays are measured in logic steps finer than a tick. Within each world tick,
   the network simulation processes signal events in time order. The result is deterministic
-  and independent of the order the server processes things in.
+  and independent of the order the engine processes things in.
 - **World-facing effects** (lamps, pistons, machine inputs) are applied at tick boundaries, so
   at most 60 Hz. A lamp display can therefore animate at 60 fps.
 - Long wires (telegraph) can have length-dependent delay, so signals are fast but not
   necessarily instantaneous across the planet.
 
-## 12. Milestones for v0.1
+## 12. Engine, interface and synchronisation (milestone 5, in progress)
+
+The plan for multiplayer, on the engine/interface split of §3 (phase 1, done). Goals:
+
+- Single-player has **no synchronisation at all**, so it can't have synchronisation bugs.
+- Multiplayer stays smoothly playable at high latency, especially with no other players nearby.
+
+### Components
+
+- **Engine:** the world and everything that happens in it: chunk data and light, the rules,
+  player and entity physics, ticking at 60 Hz. It takes **actions** and produces **deltas**.
+  The dedicated server runs one engine; every client runs one too.
+- **Interface:** what the player interacts with: input, rendering, sound, the inventory
+  screen. It reads the engine's world (shared, not copied through messages) and issues actions.
+  It interprets nothing it doesn't need to: no physics, no rules.
+- **Single-player:** interface + one authoritative engine, in one process. The engine ticks on
+  the main thread inside the frame loop (fixed 60 Hz steps; the interface interpolates between
+  the last two ticks for drawing). Chunk loading, generation and saving stay on background
+  threads. A slow tick drops a frame, which is honest: the game itself is slow.
+- **Controls and actions:** the interface sets the player's controls (movement, hand
+  buttons, look); the engine's player code turns them into movement and actions, since
+  aiming, break times and placement are rules. In multiplayer, the client's engine does this
+  for its own player and sends the resulting poses and actions; the server's engine only
+  checks and applies them.
+- **Multiplayer:** the client's engine is a **predicting** engine. It applies the local
+  player's actions at once, sends them to the server, and reconciles with what the server
+  says. The server's engine is authoritative. The interface can't tell which kind of engine
+  it's talking to.
+- Lighting belongs to the engine, since light will be a game mechanic. Open issue: light
+  crosses column borders, so it depends on which neighbours are loaded, and the server and a
+  client can have different columns loaded. Before light affects gameplay, it must not depend
+  on load order or the loaded set (or only the server's light may count).
+
+### Actions and deltas
+
+- An **action** is what a player does, with the state they expected to act on, so a stale
+  action fails instead of acting on the wrong thing: "break `granite` at XYZ", "place `oak_log`
+  from hotbar slot 3 against XYZ's top face, replacing `air`", "click slot 5 holding `dirt` ×4".
+  The engine refuses an action whose expectation doesn't hold.
+- A **delta** is one change to one object (a block, an inventory, an entity), carrying enough to
+  undo it: "XYZ: `granite` → `air`". Every action and every tick produces deltas. The
+  interface consumes them for remeshing, sounds and the like, instead of rescanning.
+  Implemented so far: block changes (`world::BlockChange`, in each tick's `Changes`).
+  Inventory and entity deltas come with the predicting engine (phase 3), which is what needs
+  to undo them; until then the interface reads inventories and entities directly.
+- Each object is tracked separately, so independent changes never roll each other back.
+
+### Prediction and reconciliation (multiplayer)
+
+- Player actions are numbered (seq) and stamped with the client tick they happened at. The
+  server applies them in order and **acknowledges** them cumulatively ("processed up to N"),
+  riding along in its regular messages, with an explicit rejection for each refused action.
+- The predicting engine keeps the deltas of unacknowledged actions in a side map by object.
+  Ordinary world reads never consult it; only incoming server messages do, which are rare by
+  comparison. When the server changes an object with pending deltas, they are rolled back
+  (newest first) before applying the server's change; the server's later messages say whether
+  our action happened after all. (Refinement if contention ever matters: re-apply the
+  still-pending actions whose expectations still hold, which avoids flicker.) An ack covering an
+  action discards its deltas without touching the world.
+- Server changes to objects with nothing pending simply apply.
+- **Inventories** work the same way (already implemented: `client::inventory`). An item
+  arriving in the inventory during sorting lands in the server's copy and the pending clicks
+  replay on top; a click whose expected contents no longer match is refused by both sides.
+- **Predicted simulation** (later: circuits, mobs with the server's RNG state) runs locally
+  without sending anything. Its results are compared with the server's tick-stamped changes
+  (below); a wrong prediction is replaced by the server's state. What clients predict is
+  configurable, with sensible defaults. Clients can't predict what crosses the edge of their
+  loaded area (long-distance networks, §11).
+- **Entities:** creation by a predicted action gets a provisional id; the server's ack maps
+  it to the real one. Destruction only hides the entity until the server confirms it. The
+  server sends entity state periodically (default 10 Hz, configurable) even when nothing
+  happened, as a correction; between updates the client simulates them itself.
+
+### Time
+
+There is no shared clock. The client's timeline is **ahead** of the server's by the **lead**:
+roughly the upload latency plus a margin.
+
+- Each action's ack names the server tick it was applied at, which gives that action's exact
+  lead. Predicted consequences of an action (a mechanism started by a lever) are anchored to
+  it: step k of the mechanism is predicted at client tick C + k and happens at server tick
+  S + k, so they compare exactly whatever the latency.
+- State the server sends is stamped with its tick. The client maps it onto its own timeline
+  with the current lead estimate, compares it with the prediction it recorded for that tick
+  (keeping about one round trip of history per predicted object), and on a mismatch takes the
+  server's state and re-simulates forward to the present.
+- **Lead management:** the estimate follows the recent *minimum* (over a short window, about
+  a second) plus a jitter margin, so a latency spike stops affecting it as soon as the spike
+  ends. Small changes are slewed; large ones jump (re-simulating the predicted objects
+  affected). Look at established schemes before implementing (Overwatch's input-buffer
+  control, NTP-style minimum filtering).
+- Game time (day/night) uses the server's clock through the same mapping.
+
+### Players
+
+Players are their own category, not entities: they're driven by human input and can't be
+predicted.
+
+- **Own player:** the client is the source of truth for its own movement, simulated by its
+  engine, so a delayed message can't walk the player off a cliff. It sends its pose every
+  tick, as *state*, so any one pose tells the whole story and a lost one doesn't matter:
+  position, body state, look, and **what it's breaking and since when**.
+- The server **validates** poses against the physics (speed, acceleration, not inside solid
+  blocks, plausible falling) and breaking against break times, with a latency tolerance. It
+  **corrects** with a numbered teleport; the client snaps to it and acknowledges, and the
+  server ignores poses until the ack. Pushes and knockback are sent to the pushed player's
+  client as impulses for its own simulation. Fall damage (later) is computed from the
+  accepted trajectory, so a reverted fall never hurts.
+- **Other players:** the server broadcasts every tick what others need to draw them:
+  position, look, body state, held item (from the server's inventory, so it can't be faked),
+  swinging and breaking. A small jitter buffer (2–3 ticks, adapting to measured jitter) keeps
+  their motion smooth despite uneven packet arrival.
+- **Identity:** players are known by name. An optional server password may come later.
+  Player data (pose, inventory) is saved by name.
+
+### Transport
+
+- **QUIC** (`quinn`): encrypted, congestion-controlled, with several reliable ordered streams
+  plus unreliable datagrams.
+- Anything that must stay in order relative to something else goes on the same stream
+  (a column and the changes to it). Latest-value-wins data (poses, entity state) goes in
+  datagrams. Start with one reliable stream plus datagrams; split streams only when chunk
+  traffic visibly delays other messages.
+- Stream flow control gives backpressure: chunks are sent only as the stream has room.
+- **Handshake:** name, protocol version, and the content's registries (or a hash), since
+  messages carry runtime ids.
+- Block changes from one tick go in one message, grouped by column (no added latency).
+
+### Plan
+
+1. ~~**Single-player on the new architecture:** the engine (world, light, rules, player and
+   item physics, actions and deltas) and the interface on top of it, with no in-process
+   protocol.~~ Done. The old in-process protocol (and the client's inventory replay, which
+   phase 3 will generalise) is in the git history.
+2. **Player persistence:** pose and inventory saved by name.
+3. **Networking:** serialisation, QUIC transport, handshake, the dedicated server accepting
+   connections; the predicting engine with acks, rollback, tick stamps and lead.
+4. **Other players:** per-tick poses, appearance broadcast, jitter buffer.
+5. **Validation:** movement, breaking, corrections with teleport acks.
+
+## 13. Milestones for v0.1
 
 1. ~~Workspace, registries, chunk storage, save format.~~ Done.
 2. ~~Server world container: chunk loading/generation/saving around players, ticking skeleton.~~ Done.
 3. ~~Client renderer: window, chunk meshing, textures, lighting (sky and block), fog, day/night.~~ Done.
 4. ~~Player: movement and physics, breaking and placing blocks, inventory.~~ Done.
 5. Networking: dedicated server plus multiple clients, persistence of players (and their
-   inventories). ← *next*
+   inventories), on the engine/interface architecture of §12. ← *next*
 6. World generation: regions/climate/geology, terrain, caves, ores, vegetation, plus a debug
    map viewer.
 7. Basic crafting (moved after world generation, which decides what materials exist).

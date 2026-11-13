@@ -14,7 +14,7 @@ pub use codec::DecodeReport;
 pub use meta::{WORLD_FORMAT_VERSION, WorldMeta};
 pub use store::{ChunkStore, MemoryStore, RedbStore};
 
-use lambda_core::{BlockRegistry, ChunkColumn, ChunkPos};
+use lambda_world::{BlockRegistry, ChunkColumn, ChunkPos};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
@@ -134,7 +134,7 @@ impl WorldSave {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lambda_core::{Content, LocalPos, WorldShape};
+    use lambda_world::{Content, LocalPos, WorldShape};
 
     #[test]
     fn create_save_reopen() {

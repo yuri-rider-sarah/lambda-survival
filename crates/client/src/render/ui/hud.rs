@@ -4,8 +4,9 @@ use super::font::CAP_HEIGHT;
 use super::{Batch, color};
 use crate::render::item_models::{ItemModel, ItemModels, face_uv};
 use crate::ui::{Layout, Rect, TITLE_HEIGHT};
-use lambda_core::inventory::{COLUMNS, HOTBAR_START, Inventory, ItemStack, SLOT_COUNT};
-use lambda_core::{Face, ItemRegistry};
+use lambda_engine::inventory::{COLUMNS, HOTBAR_START, Inventory, SLOT_COUNT};
+use lambda_world::ItemStack;
+use lambda_world::{Face, ItemRegistry};
 
 /// Crosshair: arm length from the centre and thickness (interface pixels).
 const CROSSHAIR_ARM: f32 = 4.0;

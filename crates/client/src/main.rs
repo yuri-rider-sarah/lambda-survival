@@ -1,4 +1,4 @@
-//! The game client. Runs single-player with an integrated server.
+//! The game client. Runs single-player: the interface on top of an engine.
 //!
 //! `lambda_client [--world <dir>] [--seed <u64>] [--view-radius <chunks>]`
 //!
@@ -15,27 +15,21 @@
 //! `--give <item>[:count]` (repeatable) gives the player items first.
 
 mod app;
-mod backlog;
 mod camera;
 mod game;
-mod hands;
 mod headless;
 mod input;
-mod inventory;
-mod loose_items;
-mod player;
 mod render;
-mod session;
 mod sky;
 mod ui;
-mod world;
 
 use anyhow::{Context, bail};
 use game::Game;
 use glam::DVec3;
-use lambda_core::Content;
-use lambda_core::coords::CHUNK_SIZE;
-use session::Session;
+use lambda_engine::player::MoveMode;
+use lambda_engine::{Command, Engine, EngineConfig};
+use lambda_world::Content;
+use lambda_world::coords::CHUNK_SIZE;
 use std::path::PathBuf;
 
 const USAGE: &str = "usage: lambda_client [--world <dir>] [--seed <u64>] [--view-radius <chunks>] \
@@ -133,14 +127,19 @@ fn main() -> anyhow::Result<()> {
         .init();
     let args = parse_args()?;
     let content = Content::load_default().context("loading content")?;
-    let load_radius = args.view_radius + world::LOAD_MARGIN;
-    let (session, welcome) = Session::singleplayer(&content, &args.world, args.seed, "Player", load_radius)?;
+    let load_radius = args.view_radius + render::terrain::LOAD_MARGIN;
+    let (save, meta) = lambda_engine::open_or_create_world(&args.world, args.seed)?;
+    let config = EngineConfig { spawn_radius: 0, ..EngineConfig::default() };
+    let mut engine = Engine::new(content, save, meta, config)?;
+    let player = engine.join("Player", load_radius);
+    let mut game = Game::new(engine, player);
     for (item, count) in args.give {
-        session.command(lambda_server::Command::Give { item, count });
+        game.execute(Command::Give { item, count })?;
     }
-    let mut game = Game::new(session, welcome, &content);
     if let Some(p) = args.pos {
-        game.player.place_eye(p);
+        // Screenshots hold the camera where it was placed.
+        let mode = if args.screenshot.is_some() { MoveMode::Fly } else { MoveMode::Walk };
+        game.place_eye(p, mode);
     }
     if let Some((yaw, pitch)) = args.look {
         game.camera.yaw = yaw.to_radians();
@@ -153,7 +152,7 @@ fn main() -> anyhow::Result<()> {
     let game = match &args.screenshot {
         Some(path) => {
             let shot = headless::Shot { path, size: args.size, hud: args.hud, inventory: args.inventory };
-            headless::screenshot(game, load_radius, view_distance, shot)?
+            headless::screenshot(game, view_distance, shot)?
         }
         None => app::run(game, view_distance)?,
     };

@@ -4,9 +4,9 @@
 use super::item_models::face_uv;
 use super::mesh::CORNERS;
 use crate::camera::Camera;
-use crate::world::ClientWorld;
 use glam::Vec3;
-use lambda_core::BlockPos;
+use lambda_engine::World;
+use lambda_world::BlockPos;
 
 /// How far the outline and the cracks stand off the block's faces (blocks), so they aren't
 /// hidden in its depth.
@@ -148,7 +148,7 @@ impl SelectionPass {
         }
     }
 
-    pub fn prepare(&mut self, queue: &wgpu::Queue, world: &ClientWorld, camera: &Camera, selection: Option<Selection>) {
+    pub fn prepare(&mut self, queue: &wgpu::Queue, world: &World, camera: &Camera, selection: Option<Selection>) {
         self.drawn = None;
         let Some(selection) = selection else { return };
         let p = selection.pos;

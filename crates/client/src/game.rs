@@ -1,28 +1,23 @@
-//! Client-side game state: the world copy, the player (body, hands and inventory), loose items,
-//! the camera and time, kept in sync with the server. Independent of windowing, so it can also
-//! drive off-screen rendering.
+//! The game as the interface sees it: the engine, the local player in it, the camera and time.
+//! Independent of windowing, so it can also drive off-screen rendering.
+//!
+//! Each frame, the engine runs as many ticks as the time that passed calls for, with the
+//! player's controls as they are that frame. The camera follows the player's eyes, interpolated
+//! between the last two ticks so movement looks smooth at any frame rate.
 
-use crate::backlog::Backlog;
 use crate::camera::Camera;
-use crate::hands::{HandInput, Hands};
-use crate::inventory::LocalInventory;
-use crate::loose_items::LooseItems;
-use crate::player::{MoveInput, Player};
 use crate::render::{HeldItem, Hud, Scene, Selection};
-use crate::session::{Session, Welcome};
 use crate::sky::{self, Sky, SolarTime};
-use crate::world::ClientWorld;
 use glam::DVec3;
-use lambda_core::Content;
-use lambda_core::inventory::InventoryAction;
-use lambda_core::time::TICKS_PER_SECOND;
-use lambda_protocol::{ClientMessage, Pose, ServerMessage};
-use std::time::{Duration, Instant};
+use lambda_engine::inventory::InventoryAction;
+use lambda_engine::player::{HandInput, MoveInput, MoveMode, Player};
+use lambda_engine::{Changes, Command, Engine, PlayerId, PlayerInput, World};
+use lambda_world::Content;
+use lambda_world::time::TICK_DURATION;
 
-/// Time per frame spent integrating new chunks (lighting is the expensive part).
-const CHUNK_TIME_BUDGET: Duration = Duration::from_millis(6);
-/// Interval between pose updates sent to the server (besides those sent with actions).
-const POSE_INTERVAL: Duration = Duration::from_millis(100);
+/// Most ticks run in one frame; after a longer stall the game just slows down rather than
+/// freezing to catch up.
+const MAX_TICKS_PER_FRAME: u32 = 10;
 
 /// How much of the interface to show.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -43,106 +38,133 @@ pub struct FrameInput {
 }
 
 pub struct Game {
-    session: Session,
-    content: Content,
-    pub world: ClientWorld,
-    pub player: Player,
-    pub hands: Hands,
-    pub inventory: LocalInventory,
-    pub loose_items: LooseItems,
+    engine: Engine,
+    player: PlayerId,
     /// Follows the player's eyes; only its orientation is set from input.
     pub camera: Camera,
-    /// Game time in ticks (fractional between server updates).
-    pub game_time: f64,
+    /// The player's eyes at the previous tick, for interpolation.
+    previous_eye: DVec3,
+    /// Time not yet simulated, in seconds (less than one tick).
+    accumulator: f64,
+    /// What changed in the world since the renderer last looked.
+    changes: Changes,
     /// Fixed local time of day (0–1) overriding the clock, for screenshots.
     pub time_of_day_override: Option<f64>,
     /// Fixed day of the year overriding the calendar, for screenshots.
     pub day_of_year_override: Option<f64>,
-    /// Messages received but not yet applied (column integration is time-budgeted).
-    backlog: Backlog,
-    last_pose_sent: Instant,
 }
 
 impl Game {
-    pub fn new(session: Session, welcome: Welcome, content: &Content) -> Self {
-        let [x, y, z] = welcome.spawn;
-        let player = Player::new(DVec3::new(x, y, z));
-        let world = ClientWorld::new(welcome.shape, content.blocks.clone());
-        let camera = Camera::new(player.eye(&world));
+    /// Plays as `player` in `engine`.
+    pub fn new(engine: Engine, player: PlayerId) -> Self {
+        let eye = engine.player(player).expect("player in the game").eye();
         Self {
-            session,
-            content: content.clone(),
-            world,
+            engine,
             player,
-            hands: Hands::default(),
-            inventory: LocalInventory::default(),
-            loose_items: LooseItems::default(),
-            camera,
-            game_time: welcome.game_time as f64,
+            camera: Camera::new(eye),
+            previous_eye: eye,
+            accumulator: 0.0,
+            changes: Changes::default(),
             time_of_day_override: None,
             day_of_year_override: None,
-            backlog: Default::default(),
-            last_pose_sent: Instant::now() - POSE_INTERVAL,
         }
     }
 
     pub fn content(&self) -> &Content {
-        &self.content
+        self.engine.content()
     }
 
-    /// Advances by `dt` seconds: applies server messages, moves the player and camera, uses the
-    /// player's hands, and keeps the server informed.
+    pub fn world(&self) -> &World {
+        self.engine.world()
+    }
+
+    pub fn player(&self) -> &Player {
+        self.engine.player(self.player).expect("player in the game")
+    }
+
+    fn player_mut(&mut self) -> &mut Player {
+        self.engine.player_mut(self.player).expect("player in the game")
+    }
+
+    /// Game time in ticks, fractional between ticks.
+    pub fn game_time(&self) -> f64 {
+        self.engine.game_time() as f64 + self.accumulator / TICK_DURATION.as_secs_f64()
+    }
+
+    /// Whether everything around the player has been loaded and lit.
+    pub fn is_loaded(&self) -> bool {
+        self.engine.is_idle()
+    }
+
+    /// Advances by `dt` seconds of real time with the player's controls as given.
     pub fn update(&mut self, dt: f32, input: FrameInput) -> anyhow::Result<()> {
-        self.game_time += dt as f64 * TICKS_PER_SECOND as f64;
-        self.receive()?;
-        self.player.update(dt as f64, input.movement, self.camera.yaw, &self.world);
-        self.camera.pos = self.player.eye(&self.world);
-        let held_block = self.inventory.get().held().and_then(|s| self.content.items.get(s.item).block());
-        let actions =
-            self.hands.update(dt as f64, input.hands, &self.camera, &self.world, &self.player.body, held_block);
-        for action in actions {
-            self.send_action(action);
+        let tick = TICK_DURATION.as_secs_f64();
+        self.accumulator += dt as f64;
+        let mut ticks = 0;
+        while self.accumulator >= tick {
+            self.accumulator -= tick;
+            ticks += 1;
+            if ticks > MAX_TICKS_PER_FRAME {
+                self.accumulator = 0.0;
+                break;
+            }
+            self.previous_eye = self.player().eye();
+            let (yaw, pitch) = (self.camera.yaw, self.camera.pitch);
+            let input = PlayerInput { movement: input.movement, hands: input.hands, yaw, pitch };
+            self.engine.set_input(self.player, input);
+            let changes = self.engine.tick()?;
+            self.changes.extend(changes);
         }
-        if self.last_pose_sent.elapsed() >= POSE_INTERVAL {
-            self.send_pose();
-        }
+        self.camera.pos = self.interpolated_eye();
         Ok(())
     }
 
-    /// Does something with the inventory (predicted at once, and sent to the server).
+    /// What changed in the world since the last call.
+    pub fn take_changes(&mut self) -> Changes {
+        std::mem::take(&mut self.changes)
+    }
+
+    /// Eye position for drawing, interpolated between the last two ticks.
+    fn interpolated_eye(&self) -> DVec3 {
+        let alpha = self.accumulator / TICK_DURATION.as_secs_f64();
+        let (previous, current) = (self.previous_eye, self.player().eye());
+        let mut p = previous.lerp(current, alpha);
+        // The short way round, in case a tick crossed the world seam.
+        p.x = previous.x + self.world().shape().delta_x_f64(previous.x, current.x) * alpha;
+        p
+    }
+
+    /// Does something with the inventory.
     pub fn inventory_action(&mut self, action: InventoryAction) {
-        let message = self.inventory.act(action, &self.content.items);
-        self.send_action(message);
+        if let Err(refusal) = self.engine.inventory_action(self.player, action) {
+            log::debug!("inventory action {action:?} refused: {refusal}");
+        }
     }
 
-    /// Sends an action, after the pose it was taken from.
-    fn send_action(&mut self, message: ClientMessage) {
-        self.send_pose();
-        self.session.send(message);
+    pub fn toggle_flight(&mut self) {
+        let player = self.player_mut();
+        let mode = if player.mode() == MoveMode::Fly { MoveMode::Walk } else { MoveMode::Fly };
+        player.set_mode(mode);
     }
 
-    fn send_pose(&mut self) {
-        self.last_pose_sent = Instant::now();
-        let body = &self.player.body;
-        let (yaw, pitch) = (self.camera.yaw, self.camera.pitch);
-        self.session.send(ClientMessage::Pose(Pose {
-            feet: body.pos,
-            body: body.state,
-            eye: self.camera.pos,
-            yaw,
-            pitch,
-        }));
+    /// Moves the player so their eyes are at `eye`, in the given movement mode.
+    pub fn place_eye(&mut self, eye: DVec3, mode: MoveMode) {
+        let player = self.player_mut();
+        player.set_mode(mode);
+        player.place_eye(eye);
+        self.previous_eye = eye;
+        self.camera.pos = eye;
     }
 
-    /// Whether every received message has been applied.
-    pub fn is_caught_up(&self) -> bool {
-        self.backlog.is_empty()
+    /// Runs an administrative command.
+    pub fn execute(&mut self, command: Command) -> anyhow::Result<()> {
+        self.engine.execute(command)
     }
 
     pub fn sky(&self) -> Sky {
-        let shape = self.world.shape();
+        let shape = self.world().shape();
         let p = self.camera.pos;
-        let mut time = SolarTime::at(self.game_time, p.x, shape);
+        let mut time = SolarTime::at(self.game_time(), p.x, shape);
         if let Some(t) = self.time_of_day_override {
             time.time_of_day = t;
         }
@@ -154,16 +176,23 @@ impl Game {
 
     /// What to draw besides the world.
     pub fn scene(&self, interface: Interface) -> Scene<'_> {
-        let mut scene =
-            Scene { loose_items: &self.loose_items, selection: None, held: None, hud: None, game_time: self.game_time };
+        let mut scene = Scene {
+            loose_items: self.engine.loose_items(),
+            selection: None,
+            held: None,
+            hud: None,
+            game_time: self.game_time(),
+        };
         if interface == Interface::Hidden {
             return scene;
         }
-        let inventory = self.inventory.get();
-        scene.held = inventory.held().map(|stack| HeldItem { item: stack.item, swing: self.hands.swing() });
-        scene.selection = self.hands.target().map(|hit| Selection {
-            pos: hit.pos,
-            breaking: self.hands.breaking(&self.world).filter(|&(pos, _)| pos == hit.pos).map(|(_, f)| f),
+        let player = self.player();
+        let inventory = player.inventory();
+        scene.held = inventory.held().map(|stack| HeldItem { item: stack.item, swing: player.swing() });
+        let world = self.world();
+        scene.selection = player.target().map(|hit| {
+            let pos = world.shape().canonical_block(hit.pos);
+            Selection { pos, breaking: player.breaking(world).filter(|&(p, _)| p == pos).map(|(_, f)| f) }
         });
         let screen = match interface {
             Interface::Inventory { mouse } => Some(mouse),
@@ -173,35 +202,8 @@ impl Game {
         scene
     }
 
+    /// Saves the world and stops the engine.
     pub fn close(self) -> anyhow::Result<()> {
-        self.session.close()
-    }
-
-    fn receive(&mut self) -> anyhow::Result<()> {
-        while let Some(m) = self.session.poll()? {
-            if let Some(m) = self.backlog.admit(m) {
-                self.apply(m);
-            }
-        }
-        let start = Instant::now();
-        while start.elapsed() < CHUNK_TIME_BUDGET {
-            let Some(m) = self.backlog.pop() else { break };
-            self.apply(m);
-        }
-        Ok(())
-    }
-
-    fn apply(&mut self, message: ServerMessage) {
-        match message {
-            ServerMessage::Chunk(column) => self.world.insert_column(column),
-            ServerMessage::UnloadChunk(pos) => self.world.remove_column(pos),
-            ServerMessage::BlockChanged { pos, state } => self.world.set_block(pos, state),
-            ServerMessage::Time(t) => self.game_time = t as f64,
-            ServerMessage::Inventory { seq, inventory } => self.inventory.confirm(seq, *inventory, &self.content.items),
-            ServerMessage::ItemAdded { id, stack, pos } => self.loose_items.add(id, stack, pos),
-            ServerMessage::ItemMoved { id, pos } => self.loose_items.moved(id, pos),
-            ServerMessage::ItemRemoved(id) => self.loose_items.remove(id),
-            ServerMessage::Welcome { .. } => log::warn!("unexpected welcome"),
-        }
+        self.engine.shutdown()
     }
 }

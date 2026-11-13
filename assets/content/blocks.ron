@@ -1,5 +1,5 @@
 #![enable(implicit_some)]
-// Block definitions. See `BlockDef` in crates/core/src/block/def.rs for all fields and defaults.
+// Block definitions. See `BlockDef` in crates/world/src/block/def.rs for all fields and defaults.
 // Defaults: shape: Cube, opaque: true, solid: true, liquid: false, replaceable: false, light: 0, hardness: 1.0,
 // drops: Itself, item: true,
 // layer: Solid if opaque, else Cutout.

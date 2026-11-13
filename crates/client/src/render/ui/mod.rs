@@ -13,7 +13,7 @@ use super::item_models::ItemModels;
 use crate::ui::{Layout, Rect};
 use font::{Font, GLYPH_HEIGHT};
 use glam::Vec2;
-use lambda_core::ItemRegistry;
+use lambda_world::ItemRegistry;
 use std::sync::Arc;
 
 /// Kinds of quad, as `shaders/ui.wgsl` knows them.

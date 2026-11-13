@@ -8,12 +8,10 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-lambda_core = { path = "crates/core" }
+lambda_world = { path = "crates/world" }
 lambda_save = { path = "crates/save" }
 lambda_worldgen = { path = "crates/worldgen" }
-lambda_server = { path = "crates/server" }
-lambda_protocol = { path = "crates/protocol" }
-lambda_client = { path = "crates/client" }
+lambda_engine = { path = "crates/engine" }
 
 serde = { version = "1", features = ["derive"] }
 ron = "0.12"

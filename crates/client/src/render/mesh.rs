@@ -19,10 +19,11 @@
 //! vertices in creases.
 
 use super::models::{BlockModel, BlockModels};
-use crate::world::{MAX_LIGHT, MAX_WATER_DEPTH, PAD, PaddedSection};
-use lambda_core::BlockState;
-use lambda_core::block::{BlockShape, RenderLayer};
-use lambda_core::coords::CHUNK_SIZE;
+use super::padded::{MAX_WATER_DEPTH, PAD, PaddedSection};
+use lambda_engine::world::MAX_LIGHT;
+use lambda_world::BlockState;
+use lambda_world::block::{BlockShape, RenderLayer};
+use lambda_world::coords::CHUNK_SIZE;
 
 /// A packed vertex; see the module documentation.
 pub type Vertex = [u32; 2];
@@ -44,7 +45,7 @@ impl SectionMesh {
     }
 }
 
-/// Outward normal of each face (in [`Face`](lambda_core::Face) order).
+/// Outward normal of each face (in [`Face`](lambda_world::Face) order).
 pub const NORMALS: [(i32, i32, i32); 6] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
 
 /// Corner offsets of each face (bottom-left, bottom-right, top-right, top-left from outside).
@@ -271,8 +272,9 @@ impl LightSum {
 mod tests {
     use super::*;
     use crate::render::textures::TextureSet;
-    use crate::world::{FULL_SKY, SectionPos};
-    use lambda_core::{ChunkPos, Content};
+    use lambda_engine::world::FULL_SKY;
+    use lambda_world::SectionPos;
+    use lambda_world::{ChunkPos, Content};
 
     fn setup() -> (Content, BlockModels) {
         let content = Content::load_default().unwrap();

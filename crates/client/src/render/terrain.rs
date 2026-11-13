@@ -1,15 +1,23 @@
 //! Terrain on the GPU: section meshes, their scheduling, and drawing.
 //!
+//! Which sections need (re)meshing follows from the engine's [`Changes`]. A section is meshed
+//! only when its column and all 8 neighbouring columns are lit, so each column is marked once,
+//! when it becomes meshable, after all the light that can reach it from its neighbours has
+//! arrived.
+//!
 //! Each section's vertices are drawn with a per-instance origin relative to the camera, so
 //! coordinates stay small (and the X wrap-around is invisible).
 
 use super::mesh::{SectionMesh, Vertex};
 use super::meshing::MeshWorkers;
 use super::models::BlockModels;
+use super::padded::{MAX_WATER_DEPTH, padded_section};
 use crate::camera::Camera;
-use crate::world::{ClientWorld, SectionPos};
 use glam::{Mat4, Vec3, Vec4};
-use lambda_core::coords::{CHUNK_SIZE, MIN_Z, SECTION_VOLUME};
+use lambda_engine::physics::BlockSource;
+use lambda_engine::{Changes, World};
+use lambda_world::coords::{CHUNK_SIZE, MIN_Z, SECTION_VOLUME};
+use lambda_world::{BlockPos, BlockState, ChunkPos, SectionPos};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
@@ -22,6 +30,13 @@ const MESH_SUBMITS_PER_FRAME: usize = 48;
 const MAX_IN_FLIGHT: usize = 96;
 
 pub const LAYER_COUNT: usize = 3;
+
+/// Columns loaded beyond the view radius so that everything within it can be meshed.
+///
+/// A column is meshed only once its 8 neighbours are loaded (up to √2 chunks further out), and
+/// columns are selected by the distance between chunk centres, which can differ from block
+/// distances by up to √2/2 chunks at each end. 2 + √2 ≈ 2.83 rounds up to 3.
+pub const LOAD_MARGIN: i32 = 3;
 
 struct GpuSection {
     /// Vertex buffer and quad count per render layer.
@@ -139,12 +154,48 @@ impl Terrain {
         (self.pending.len(), self.in_flight)
     }
 
+    /// Notes which sections need remeshing after the world changed.
+    pub fn changed(&mut self, world: &World, changes: &Changes) {
+        self.pending.extend(changes.sections.iter().copied());
+        let shape = world.shape();
+        for change in &changes.blocks {
+            // Meshes record the depth of water above each face, so water further down may
+            // change.
+            let below = change.pos.offset(0, 0, -1);
+            if world.block_at(below).is_some_and(|s| world.blocks().is_liquid(s)) {
+                let lowest = (below.z - MAX_WATER_DEPTH as i32).max(MIN_Z);
+                // One position per section in the range (plus the lowest).
+                for z in (lowest..=below.z).rev().step_by(CHUNK_SIZE as usize).chain([lowest]) {
+                    SectionPos::for_each_touching(shape, BlockPos::new(below.x, below.y, z), |s| {
+                        self.pending.insert(s);
+                    });
+                }
+            }
+        }
+        // Columns next to a newly lit one may have just become meshable (they needed it).
+        for &pos in &changes.lit {
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let p = shape.canonical_chunk(ChunkPos::new(pos.x + dx, pos.y + dy));
+                    if !is_meshable(world, p) {
+                        continue;
+                    }
+                    let Some(column) = world.chunk(p) else { continue };
+                    for (i, s) in column.sections().iter().enumerate() {
+                        if s.as_uniform() != Some(BlockState::AIR) {
+                            self.pending.insert(SectionPos { chunk: p, index: i as u8 });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Schedules remeshing of changed sections, uploads finished meshes and drops meshes of
     /// unloaded columns.
-    pub fn update(&mut self, device: &wgpu::Device, world: &mut ClientWorld, camera: &Camera) {
-        self.pending.extend(world.take_dirty());
-        self.sections.retain(|pos, _| world.column(pos.chunk).is_some());
-        self.versions.retain(|pos, _| world.column(pos.chunk).is_some());
+    pub fn update(&mut self, device: &wgpu::Device, world: &World, camera: &Camera) {
+        self.sections.retain(|pos, _| world.is_lit(pos.chunk));
+        self.versions.retain(|pos, _| world.is_lit(pos.chunk));
 
         for done in self.workers.poll().collect::<Vec<_>>() {
             self.in_flight -= 1;
@@ -171,13 +222,13 @@ impl Terrain {
                 break;
             }
             self.pending.remove(&pos);
-            if world.column(pos.chunk).is_none() || !world.is_meshable(pos.chunk) {
-                continue; // will be marked again once its neighbourhood is loaded
+            if !is_meshable(world, pos.chunk) {
+                continue; // will be marked again once its neighbourhood is lit
             }
             let version = self.next_version;
             self.next_version += 1;
             self.versions.insert(pos, version);
-            self.workers.submit(world.padded_section(pos), version);
+            self.workers.submit(padded_section(world, pos), version);
             self.in_flight += 1;
             submitted += 1;
         }
@@ -188,14 +239,14 @@ impl Terrain {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        world: &ClientWorld,
+        world: &World,
         camera: &Camera,
         view_proj: Mat4,
     ) {
         let shape = world.shape();
         let planes = frustum_planes(view_proj);
         let size = CHUNK_SIZE as f32;
-        let cam_chunk_x = (camera.pos.x.floor() as i32) >> lambda_core::coords::CHUNK_SHIFT;
+        let cam_chunk_x = (camera.pos.x.floor() as i32) >> lambda_world::coords::CHUNK_SHIFT;
         let mut origins: Vec<[f32; 4]> = Vec::with_capacity(self.sections.len());
         self.draws.clear();
         for &pos in self.sections.keys() {
@@ -246,6 +297,18 @@ impl Terrain {
     }
 }
 
+/// Whether a column's mesh can be built: it and its eight neighbours are lit (positions beyond
+/// the polar walls count as lit).
+fn is_meshable(world: &World, pos: ChunkPos) -> bool {
+    let shape = world.shape();
+    (-1..=1).all(|dy| {
+        (-1..=1).all(|dx| {
+            let p = shape.canonical_chunk(ChunkPos::new(pos.x + dx, pos.y + dy));
+            !shape.contains_chunk(p) || world.is_lit(p)
+        })
+    })
+}
+
 fn instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("section origins"),
@@ -272,7 +335,7 @@ fn upload(device: &wgpu::Device, mesh: &SectionMesh) -> GpuSection {
 }
 
 /// Sort key: squared distance in sections from the camera, wrap-aware.
-fn section_center_distance_key(camera: &Camera, shape: lambda_core::WorldShape) -> impl Fn(SectionPos) -> i64 {
+fn section_center_distance_key(camera: &Camera, shape: lambda_world::WorldShape) -> impl Fn(SectionPos) -> i64 {
     let s = CHUNK_SIZE as f64;
     let cx = (camera.pos.x / s).floor() as i32;
     let cy = (camera.pos.y / s).floor() as i32;
@@ -302,3 +365,7 @@ fn aabb_visible(planes: &[Vec4; 4], min: Vec3, max: Vec3) -> bool {
         p.truncate().dot(v) + p.w >= 0.0
     })
 }
+
+#[cfg(test)]
+#[path = "terrain_tests.rs"]
+mod tests;

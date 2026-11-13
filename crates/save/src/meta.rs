@@ -1,7 +1,7 @@
 //! World metadata (`world.ron`).
 
 use crate::SaveError;
-use lambda_core::WorldShape;
+use lambda_world::WorldShape;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -18,7 +18,7 @@ pub struct WorldMeta {
     pub shape: WorldShape,
     /// Id of the world generator that created this world.
     pub generator: String,
-    /// Game time since world creation, in ticks (see `lambda_core::time`).
+    /// Game time since world creation, in ticks (see `lambda_world::time`).
     #[serde(default)]
     pub game_time: u64,
 }

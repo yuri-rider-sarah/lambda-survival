@@ -3,8 +3,8 @@
 use super::{Renderer, Scene};
 use crate::camera::Camera;
 use crate::sky::Sky;
-use crate::world::ClientWorld;
 use anyhow::Context;
+use lambda_engine::World;
 use std::path::Path;
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -12,7 +12,7 @@ pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Renders one frame at the renderer's size and writes it to `path`.
 pub fn capture(
     renderer: &mut Renderer,
-    world: &ClientWorld,
+    world: &World,
     camera: &Camera,
     sky: &Sky,
     scene: &Scene,

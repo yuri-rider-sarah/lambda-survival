@@ -4,12 +4,11 @@
 //! The inventory screen releases it: it then points, and its buttons move stacks around.
 
 use crate::game::{FrameInput, Game, Interface};
-use crate::hands::HandInput;
 use crate::input::{Action, Controls, Input};
-use crate::player::{MoveInput, MoveMode};
 use crate::render::{self, Renderer};
 use crate::ui::Layout;
-use lambda_core::inventory::{COLUMNS, Click, InventoryAction};
+use lambda_engine::inventory::{COLUMNS, Click, InventoryAction};
+use lambda_engine::player::{HandInput, MoveInput, MoveMode};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -187,7 +186,7 @@ impl App {
         match action {
             Action::ReleaseMouse if self.inventory_open => self.set_inventory_open(false),
             Action::ReleaseMouse => self.set_grab(false),
-            Action::ToggleFlight => self.game.player.toggle_fly(),
+            Action::ToggleFlight => self.game.toggle_flight(),
             Action::Inventory => self.set_inventory_open(!self.inventory_open),
             Action::Drop => {
                 let whole_stack = self.controls.held(Action::Fast);
@@ -224,7 +223,7 @@ impl App {
             return;
         }
         let n = COLUMNS as i32;
-        let next = match self.game.inventory.get().selected() {
+        let next = match self.game.player().inventory().selected() {
             Some(s) => (s as i32 - steps).rem_euclid(n),
             None if steps > 0 => n - 1,
             None => 0,
@@ -240,7 +239,8 @@ impl App {
 
         let interface = self.interface();
         let Some(r) = &mut self.running else { return Ok(()) };
-        r.renderer.update(&mut self.game.world, &self.game.camera);
+        let changes = self.game.take_changes();
+        r.renderer.update(self.game.world(), &changes, &self.game.camera);
         let frame = match r.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -252,21 +252,22 @@ impl App {
         let view = frame.texture.create_view(&Default::default());
         let sky = self.game.sky();
         let scene = self.game.scene(interface);
-        r.renderer.render(&view, &self.game.world, &self.game.camera, &sky, &scene);
+        r.renderer.render(&view, self.game.world(), &self.game.camera, &sky, &scene);
         r.window.pre_present_notify();
         r.renderer.queue().present(frame);
 
         self.frames += 1;
         if self.last_title.elapsed().as_secs_f32() >= 1.0 {
             let p = self.game.camera.pos;
-            let lat = self.game.world.shape().latitude_degrees(p.y);
+            let world = self.game.world();
+            let lat = world.shape().latitude_degrees(p.y);
             log::debug!(
-                "{} fps, {} columns, {} sections, mesh queue {:?}, backlog caught up: {}",
+                "{} fps, {} columns ({} unlit), {} sections, mesh queue {:?}",
                 self.frames,
-                self.game.world.column_count(),
+                world.loaded_count(),
+                world.unlit_count(),
                 r.renderer.section_count(),
                 r.renderer.mesh_queue(),
-                self.game.is_caught_up()
             );
             r.window.set_title(&format!(
                 "Lambda Survival — {} fps — ({:.0}, {:.0}, {:.0}) lat {lat:.1}°{} — {} columns, {} sections",
@@ -274,8 +275,8 @@ impl App {
                 p.x,
                 p.y,
                 p.z,
-                if self.game.player.mode == MoveMode::Fly { " — flying" } else { "" },
-                self.game.world.column_count(),
+                if self.game.player().mode() == MoveMode::Fly { " — flying" } else { "" },
+                world.loaded_count(),
                 r.renderer.section_count(),
             ));
             self.frames = 0;

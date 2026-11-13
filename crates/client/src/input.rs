@@ -7,7 +7,7 @@
 //! the one pressed most recently wins, so pressing D while holding A turns right, and releasing D
 //! turns back left.
 
-use lambda_core::physics::UpDown;
+use lambda_engine::physics::UpDown;
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 

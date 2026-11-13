@@ -9,9 +9,9 @@ use super::mesh::{CORNERS, NORMALS};
 use super::models::BlockModels;
 use super::textures::{TEXTURE_SIZE, TextureSet};
 use glam::{Vec2, Vec3};
-use lambda_core::block::BlockShape;
-use lambda_core::item::ItemKind;
-use lambda_core::{BlockRegistry, ItemId, ItemRegistry};
+use lambda_world::block::BlockShape;
+use lambda_world::item::ItemKind;
+use lambda_world::{BlockRegistry, ItemId, ItemRegistry};
 
 /// Thickness of an extruded sprite: one texture pixel.
 const SPRITE_DEPTH: f32 = 1.0 / TEXTURE_SIZE as f32;
@@ -155,7 +155,7 @@ fn sprite_mesh(layer: u16, rgba: &[u8]) -> Vec<ModelQuad> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lambda_core::Content;
+    use lambda_world::Content;
 
     #[test]
     fn blocks_are_cubes_and_other_items_sprites() {

@@ -5,7 +5,7 @@
 //! [`Layout::scale`] screen pixels, the largest whole number that fits the window (see
 //! [`MIN_SCREEN`]).
 
-use lambda_core::inventory::{COLUMNS, HOTBAR_START, ROWS, SLOT_COUNT};
+use lambda_engine::inventory::{COLUMNS, HOTBAR_START, ROWS, SLOT_COUNT};
 
 /// Smallest screen the interface is designed for (interface pixels); the scale is the largest
 /// that still gives at least this much room.

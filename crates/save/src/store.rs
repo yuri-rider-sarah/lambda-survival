@@ -1,7 +1,7 @@
 //! Chunk blob storage backends.
 
 use crate::SaveError;
-use lambda_core::ChunkPos;
+use lambda_world::ChunkPos;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;

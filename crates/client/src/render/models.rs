@@ -1,8 +1,8 @@
 //! Per-state rendering data derived from block definitions and textures.
 
 use super::textures::TextureSet;
-use lambda_core::block::{BlockShape, BlockTextures, RenderLayer};
-use lambda_core::{BlockRegistry, BlockState};
+use lambda_world::block::{BlockShape, BlockTextures, RenderLayer};
+use lambda_world::{BlockRegistry, BlockState};
 
 #[derive(Copy, Clone, Debug)]
 pub struct BlockModel {

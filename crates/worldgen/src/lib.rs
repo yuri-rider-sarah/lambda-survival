@@ -5,7 +5,7 @@
 
 mod dev;
 
-use lambda_core::{ChunkColumn, ChunkPos, Content, WorldShape};
+use lambda_world::{ChunkColumn, ChunkPos, Content, WorldShape};
 
 /// Identity and version of a generation pass, recorded in each generated column.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

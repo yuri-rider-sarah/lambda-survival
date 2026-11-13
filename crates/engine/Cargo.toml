@@ -1,0 +1,19 @@
+[package]
+name = "lambda_engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lambda_world.workspace = true
+lambda_save.workspace = true
+lambda_worldgen.workspace = true
+log.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+crossbeam-channel.workspace = true
+glam.workspace = true
+rustc-hash.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

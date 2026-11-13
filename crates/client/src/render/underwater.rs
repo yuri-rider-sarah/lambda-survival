@@ -1,10 +1,11 @@
 //! The water around the camera, which the shaders need to draw the view from under water
 //! (see `shaders/water.wgsl`).
 
-use crate::world::{ClientWorld, MAX_LIGHT};
 use glam::DVec3;
-use lambda_core::BlockPos;
-use lambda_core::physics::BlockSource;
+use lambda_engine::World;
+use lambda_engine::physics::BlockSource;
+use lambda_engine::world::MAX_LIGHT;
+use lambda_world::BlockPos;
 
 /// How far up the surface is looked for (blocks). Water deeper than this is treated as roofed
 /// over, which only matters for the light reaching the camera and the view of the sky.
@@ -27,7 +28,7 @@ pub struct WaterView {
 
 impl WaterView {
     /// The view from a camera at `eye`.
-    pub fn at(world: &ClientWorld, eye: DVec3) -> Self {
+    pub fn at(world: &World, eye: DVec3) -> Self {
         let blocks = world.blocks();
         let is_liquid = |p: BlockPos| world.block_at(p).is_some_and(|s| blocks.is_liquid(s));
         let cell = BlockPos::new(eye.x.floor() as i32, eye.y.floor() as i32, eye.z.floor() as i32);
@@ -63,16 +64,16 @@ impl WaterView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lambda_core::{ChunkColumn, ChunkPos, Content, LocalPos, WorldShape};
+    use lambda_world::{ChunkColumn, ChunkPos, Content, LocalPos, WorldShape};
     use std::sync::Arc;
 
     /// A pool of water over z = 0..=4 (surface at 5), on stone, with a stone roof over
     /// x < 8 at z = 5.
-    fn pool() -> ClientWorld {
+    fn pool() -> World {
         let content = Content::load_default().unwrap();
         let blocks = &content.blocks;
         let (stone, water) = (blocks.default_state_of("granite"), blocks.default_state_of("water"));
-        let mut world = ClientWorld::new(WorldShape::new(8, 8).unwrap(), blocks.clone());
+        let mut world = World::new(WorldShape::new(8, 8).unwrap(), blocks.clone());
         let mut c = ChunkColumn::empty(ChunkPos::new(0, 0));
         for x in 0..32 {
             for y in 0..32 {
@@ -85,7 +86,7 @@ mod tests {
                 }
             }
         }
-        world.insert_column(Arc::new(c));
+        world.insert_lit(Arc::new(c));
         world
     }
 

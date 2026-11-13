@@ -4,19 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "lambda_server"
+path = "src/main.rs"
+
 [dependencies]
-lambda_core.workspace = true
-lambda_save.workspace = true
-lambda_worldgen.workspace = true
-lambda_protocol.workspace = true
+lambda_world.workspace = true
+lambda_engine.workspace = true
 log.workspace = true
 env_logger.workspace = true
 anyhow.workspace = true
-thiserror.workspace = true
 crossbeam-channel.workspace = true
-glam.workspace = true
-rustc-hash.workspace = true
 ctrlc.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true

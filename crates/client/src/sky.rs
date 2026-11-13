@@ -7,8 +7,8 @@
 //! beyond the polar circles (which, with the equal-area latitude mapping, lie at ±66.6°).
 
 use glam::{DVec3, Vec3};
-use lambda_core::WorldShape;
-use lambda_core::time::ticks;
+use lambda_world::WorldShape;
+use lambda_world::time::ticks;
 
 /// Length of a full day–night cycle.
 const DAY_LENGTH: u64 = ticks(20.0 * 60.0);

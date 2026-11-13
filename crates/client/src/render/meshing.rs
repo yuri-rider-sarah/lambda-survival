@@ -2,8 +2,9 @@
 
 use super::mesh::{self, SectionMesh};
 use super::models::BlockModels;
-use crate::world::{PaddedSection, SectionPos};
+use super::padded::PaddedSection;
 use crossbeam_channel::{Receiver, Sender, unbounded};
+use lambda_world::SectionPos;
 use std::sync::Arc;
 
 pub struct MeshDone {

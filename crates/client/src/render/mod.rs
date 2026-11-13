@@ -3,6 +3,7 @@
 //!
 //! - [`textures`]: block, item and other textures, decoded into a texture array.
 //! - [`models`]: per-state face textures and render layers.
+//! - `padded`: snapshots of sections with their borders, for meshing.
 //! - [`mesh`]: CPU meshing of sections; [`meshing`] runs it on worker threads.
 //! - [`terrain`]: section meshes on the GPU, scheduling and drawing.
 //! - `item_models`: what items look like (cubes and extruded sprites).
@@ -18,6 +19,7 @@ mod items;
 pub mod mesh;
 pub mod meshing;
 pub mod models;
+mod padded;
 pub mod screenshot;
 mod selection;
 mod sky_pass;
@@ -31,13 +33,13 @@ pub use selection::Selection;
 pub use ui::Hud;
 
 use crate::camera::Camera;
-use crate::loose_items::LooseItems;
 use crate::sky::Sky;
-use crate::world::ClientWorld;
 use item_models::ItemModels;
 use items::ItemPass;
-use lambda_core::block::LIGHT_STEPS;
-use lambda_core::{BlockRegistry, BlockState, Content};
+use lambda_engine::items::LooseItems;
+use lambda_engine::{Changes, World};
+use lambda_world::block::LIGHT_STEPS;
+use lambda_world::{BlockRegistry, BlockState, Content};
 use models::BlockModels;
 use selection::SelectionPass;
 use sky_pass::SkyPass;
@@ -50,7 +52,7 @@ use underwater::WaterView;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Fog thickens from fully clear to fully opaque over this distance, ending at the view
 /// distance: at most 4 chunks (blocks)...
-const FOG_MAX_DEPTH: f32 = 4.0 * lambda_core::coords::CHUNK_SIZE as f32;
+const FOG_MAX_DEPTH: f32 = 4.0 * lambda_world::coords::CHUNK_SIZE as f32;
 /// ...and at most this fraction of the view distance, for short view distances.
 const FOG_MAX_DEPTH_FRACTION: f32 = 0.5;
 
@@ -246,20 +248,15 @@ impl Renderer {
         self.terrain.queue_stats()
     }
 
-    /// Processes world changes: schedules meshing and uploads finished meshes.
-    pub fn update(&mut self, world: &mut ClientWorld, camera: &Camera) {
+    /// Takes in what changed in the world since the last update: schedules meshing and uploads
+    /// finished meshes.
+    pub fn update(&mut self, world: &World, changes: &Changes, camera: &Camera) {
+        self.terrain.changed(world, changes);
         self.terrain.update(&self.device, world, camera);
     }
 
     /// Renders a frame into `target`.
-    pub fn render(
-        &mut self,
-        target: &wgpu::TextureView,
-        world: &ClientWorld,
-        camera: &Camera,
-        sky: &Sky,
-        scene: &Scene,
-    ) {
+    pub fn render(&mut self, target: &wgpu::TextureView, world: &World, camera: &Camera, sky: &Sky, scene: &Scene) {
         let aspect = self.size.0 as f32 / self.size.1 as f32;
         let view_proj = camera.view_proj(aspect);
         let water = WaterView::at(world, camera.pos);

@@ -6,11 +6,12 @@
 use super::Scene;
 use super::item_models::{ItemModel, ItemModels};
 use crate::camera::Camera;
-use crate::world::{ClientWorld, MAX_LIGHT};
 use glam::{DVec3, Mat3, Quat, Vec3};
-use lambda_core::physics::{BlockSource, ITEM_HALF_SIZE};
-use lambda_core::time::TICKS_PER_SECOND;
-use lambda_core::{BlockPos, ItemId};
+use lambda_engine::World;
+use lambda_engine::physics::{BlockSource, ITEM_HALF_SIZE};
+use lambda_engine::world::MAX_LIGHT;
+use lambda_world::time::TICKS_PER_SECOND;
+use lambda_world::{BlockPos, ItemId};
 use std::f32::consts::{PI, TAU};
 use std::ops::Range;
 use std::sync::Arc;
@@ -128,7 +129,7 @@ impl ItemPass {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        world: &ClientWorld,
+        world: &World,
         camera: &Camera,
         scene: &Scene,
     ) {
@@ -136,11 +137,8 @@ impl ItemPass {
         let shape = world.shape();
         let seconds = (scene.game_time / TICKS_PER_SECOND as f64) as f32;
         for (id, item) in scene.loose_items.iter() {
-            let rel = DVec3::new(
-                shape.delta_x_f64(camera.pos.x, item.pos.x),
-                item.pos.y - camera.pos.y,
-                item.pos.z - camera.pos.z,
-            );
+            let pos = item.pos();
+            let rel = DVec3::new(shape.delta_x_f64(camera.pos.x, pos.x), pos.y - camera.pos.y, pos.z - camera.pos.z);
             if rel.length_squared() > LOOSE_VIEW_DISTANCE * LOOSE_VIEW_DISTANCE {
                 continue;
             }
@@ -153,7 +151,7 @@ impl ItemPass {
             let spin = Quat::from_rotation_z(seconds * LOOSE_SPIN_RATE * TAU + phase);
             let bob = LOOSE_BOB_HEIGHT * (0.5 + 0.5 * (seconds * LOOSE_BOB_RATE * TAU + phase).sin());
             let center = rel.as_vec3() + Vec3::Z * (size / 2.0 + bob);
-            let light = Lighting::at(world, item.pos + DVec3::Z * ITEM_HALF_SIZE);
+            let light = Lighting::at(world, pos + DVec3::Z * ITEM_HALF_SIZE);
             self.push_model(&mut vertices, item.stack.item, Mat3::from_quat(spin) * size, center, light);
         }
         let loose_end = vertices.len() as u32;
@@ -218,7 +216,7 @@ struct Lighting {
 }
 
 impl Lighting {
-    fn at(world: &ClientWorld, pos: DVec3) -> Self {
+    fn at(world: &World, pos: DVec3) -> Self {
         let cell = BlockPos::new(pos.x.floor() as i32, pos.y.floor() as i32, pos.z.floor() as i32);
         let packed = world.light(cell);
         let max = MAX_LIGHT as f32;

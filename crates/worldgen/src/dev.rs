@@ -2,8 +2,8 @@
 //! Used until the real generator exists. Worlds made with it are disposable.
 
 use crate::{GenParams, PassInfo, WorldGenerator};
-use lambda_core::coords::{CHUNK_SIZE, MAX_Z, MIN_Z};
-use lambda_core::{BlockState, ChunkColumn, ChunkPos, Content, LocalPos};
+use lambda_world::coords::{CHUNK_SIZE, MAX_Z, MIN_Z};
+use lambda_world::{BlockState, ChunkColumn, ChunkPos, Content, LocalPos};
 use std::f64::consts::TAU;
 
 pub const ID: &str = "dev";
@@ -128,8 +128,8 @@ impl WorldGenerator for DevGenerator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lambda_core::WorldShape;
-    use lambda_core::coords::SECTION_VOLUME;
+    use lambda_world::WorldShape;
+    use lambda_world::coords::SECTION_VOLUME;
 
     #[test]
     fn deterministic_and_wraps() {
