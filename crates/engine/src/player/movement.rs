@@ -45,6 +45,14 @@ impl Movement {
         Self { body: Body::player(feet), mode: MoveMode::Walk, eye_lag: 0.0 }
     }
 
+    /// With feet at `feet`, the body in `state`, moving in `mode`.
+    pub fn restore(feet: DVec3, state: BodyState, mode: MoveMode) -> Self {
+        let mut movement = Self::new(feet);
+        movement.body.state = state;
+        movement.mode = mode;
+        movement
+    }
+
     /// Where the player sees from.
     pub fn eye(&self) -> DVec3 {
         self.body.pos + DVec3::Z * (self.body.eye_height() + self.eye_lag)

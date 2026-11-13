@@ -6,9 +6,6 @@ use glam::{DVec3, Mat4, Vec3};
 const FOV_Y_DEGREES: f32 = 70.0;
 /// Near clipping distance, in blocks.
 const NEAR_PLANE: f32 = 0.05;
-/// Initial view direction: heading (counter-clockwise from east) and pitch, in radians.
-const INITIAL_YAW: f32 = std::f32::consts::FRAC_PI_4;
-const INITIAL_PITCH: f32 = -0.3;
 /// How close to straight up or down the camera may look, in radians.
 const PITCH_MARGIN: f32 = 0.001;
 
@@ -24,8 +21,10 @@ pub struct Camera {
 }
 
 impl Camera {
-    pub fn new(pos: DVec3) -> Self {
-        Self { pos, yaw: INITIAL_YAW, pitch: INITIAL_PITCH, fov_y: FOV_Y_DEGREES.to_radians() }
+    /// At `pos`, looking towards `yaw` (radians counter-clockwise from east) and `pitch`
+    /// (radians above the horizon).
+    pub fn new(pos: DVec3, yaw: f32, pitch: f32) -> Self {
+        Self { pos, yaw, pitch, fov_y: FOV_Y_DEGREES.to_radians() }
     }
 
     pub fn forward(&self) -> Vec3 {

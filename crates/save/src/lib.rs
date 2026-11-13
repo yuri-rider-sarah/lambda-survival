@@ -1,18 +1,20 @@
-//! World persistence: world metadata, chunk serialisation and chunk storage.
+//! World persistence: world metadata, chunk and player serialisation, and storage.
 //!
 //! ```text
 //! <world dir>/
 //!   world.ron     world metadata (WorldMeta)
-//!   chunks.redb   chunk blobs (see `codec`)
+//!   chunks.redb   chunk blobs (see `codec`) and player blobs (see `player`)
 //! ```
 
 pub mod codec;
 mod meta;
+pub mod player;
 pub mod store;
 
 pub use codec::DecodeReport;
 pub use meta::{WORLD_FORMAT_VERSION, WorldMeta};
-pub use store::{ChunkStore, MemoryStore, RedbStore};
+pub use player::PlayerRecord;
+pub use store::{Batch, MemoryStore, RedbStore, Store};
 
 use lambda_world::{BlockRegistry, ChunkColumn, ChunkPos};
 use std::path::{Path, PathBuf};
@@ -44,7 +46,7 @@ const CORRUPT_DIR: &str = "corrupt";
 pub struct WorldSave {
     /// `None` for in-memory worlds.
     dir: Option<PathBuf>,
-    store: Box<dyn ChunkStore>,
+    store: Box<dyn Store>,
 }
 
 impl WorldSave {
@@ -84,7 +86,7 @@ impl WorldSave {
         }
     }
 
-    pub fn store(&self) -> &dyn ChunkStore {
+    pub fn store(&self) -> &dyn Store {
         &*self.store
     }
 
@@ -93,7 +95,7 @@ impl WorldSave {
     /// If the stored blob can't be decoded, it is copied to `<world>/corrupt/` and
     /// [`SaveError::Corrupt`] is returned; the caller may then regenerate the chunk.
     pub fn load_chunk(&self, pos: ChunkPos, blocks: &BlockRegistry) -> Result<Option<ChunkColumn>, SaveError> {
-        let Some(bytes) = self.store.load(pos)? else { return Ok(None) };
+        let Some(bytes) = self.store.load_chunk(pos)? else { return Ok(None) };
         match codec::decode(&bytes, blocks) {
             Ok((column, report)) => {
                 if !report.substituted.is_empty() {
@@ -102,31 +104,53 @@ impl WorldSave {
                 Ok(Some(column))
             }
             Err(e @ SaveError::Corrupt(_)) => {
-                self.quarantine(pos, &bytes)?;
+                self.quarantine(&format!("chunk_{}_{}", pos.x, pos.y), &bytes)?;
                 Err(e)
             }
             Err(e) => Err(e),
         }
     }
 
-    fn quarantine(&self, pos: ChunkPos, bytes: &[u8]) -> Result<(), SaveError> {
+    /// Loads and decodes a player's record.
+    ///
+    /// If the stored blob can't be decoded, it is copied to `<world>/corrupt/` and
+    /// [`SaveError::Corrupt`] is returned.
+    pub fn load_player(&self, name: &str) -> Result<Option<PlayerRecord>, SaveError> {
+        let Some(bytes) = self.store.load_player(name)? else { return Ok(None) };
+        match player::decode(&bytes) {
+            Ok(record) => Ok(Some(record)),
+            Err(e @ SaveError::Corrupt(_)) => {
+                let safe: String = name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+                self.quarantine(&format!("player_{safe}"), &bytes)?;
+                Err(e)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Copies a blob that can't be decoded to `<world>/corrupt/<label>_<time>.bin`.
+    fn quarantine(&self, label: &str, bytes: &[u8]) -> Result<(), SaveError> {
         let Some(dir) = &self.dir else { return Ok(()) };
         let dir = dir.join(CORRUPT_DIR);
         std::fs::create_dir_all(&dir)?;
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let path = dir.join(format!("chunk_{}_{}_{stamp}.bin", pos.x, pos.y));
+        let path = dir.join(format!("{label}_{stamp}.bin"));
         std::fs::write(&path, bytes)?;
-        log::error!("chunk {pos} is corrupt; original data saved to {}", path.display());
+        log::error!("{label} is corrupt; original data saved to {}", path.display());
         Ok(())
     }
 
-    /// Encodes and writes chunks in one atomic batch.
-    pub fn save_chunks<'a>(
+    /// Encodes and writes chunks and players in one atomic batch.
+    pub fn save<'a>(
         &self,
         columns: impl IntoIterator<Item = &'a ChunkColumn>,
+        players: impl IntoIterator<Item = (&'a str, &'a PlayerRecord)>,
         blocks: &BlockRegistry,
     ) -> Result<(), SaveError> {
-        let batch: Vec<_> = columns.into_iter().map(|c| (c.pos(), codec::encode(c, blocks))).collect();
+        let batch = Batch {
+            chunks: columns.into_iter().map(|c| (c.pos(), codec::encode(c, blocks))).collect(),
+            players: players.into_iter().map(|(name, p)| (name.to_owned(), player::encode(p))).collect(),
+        };
         self.store.save_batch(&batch)
     }
 }
@@ -148,7 +172,15 @@ mod tests {
             let save = WorldSave::create(&path, &meta).unwrap();
             let mut c = ChunkColumn::empty(ChunkPos::new(5, -5));
             c.set(LocalPos::new(0, 0, 0), granite);
-            save.save_chunks([&c], &content.blocks).unwrap();
+            let record = PlayerRecord {
+                feet: [1.0, 2.0, 3.0],
+                yaw: 0.0,
+                pitch: 0.0,
+                body: "standing".into(),
+                flying: false,
+                inventory: Default::default(),
+            };
+            save.save([&c], [("Ann", &record)], &content.blocks).unwrap();
             meta.game_time = 1234;
             save.write_meta(&meta).unwrap();
         }
@@ -164,6 +196,8 @@ mod tests {
         let c = save.load_chunk(ChunkPos::new(5, -5), &content.blocks).unwrap().unwrap();
         assert_eq!(c.get(LocalPos::new(0, 0, 0)), granite);
         assert!(save.load_chunk(ChunkPos::new(0, 0), &content.blocks).unwrap().is_none());
+        assert_eq!(save.load_player("Ann").unwrap().unwrap().feet, [1.0, 2.0, 3.0]);
+        assert!(save.load_player("Bob").unwrap().is_none());
     }
 
     #[test]
@@ -172,9 +206,12 @@ mod tests {
         let content = Content::load_default().unwrap();
         let save = WorldSave::create(dir.path(), &WorldMeta::new("T", 1, WorldShape::default(), "dev")).unwrap();
         let pos = ChunkPos::new(1, 2);
-        save.store().save_batch(&[(pos, vec![1, 0, 0xFF, 0xFF])]).unwrap();
+        let batch =
+            Batch { chunks: vec![(pos, vec![1, 0, 0xFF, 0xFF])], players: vec![("Ann".into(), vec![1, 0, 0xFF])] };
+        save.store().save_batch(&batch).unwrap();
         assert!(matches!(save.load_chunk(pos, &content.blocks), Err(SaveError::Corrupt(_))));
+        assert!(matches!(save.load_player("Ann"), Err(SaveError::Corrupt(_))));
         let files: Vec<_> = std::fs::read_dir(dir.path().join(CORRUPT_DIR)).unwrap().collect();
-        assert_eq!(files.len(), 1);
+        assert_eq!(files.len(), 2);
     }
 }

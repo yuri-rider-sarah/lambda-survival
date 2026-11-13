@@ -8,6 +8,7 @@
 //! slot, or nothing. While the inventory screen is open, a stack can be carried on the mouse
 //! cursor.
 
+use lambda_save::player::{InventoryRecord, StackRecord};
 use lambda_world::{ItemRegistry, ItemStack};
 
 /// Slots per row of the inventory grid (and in the hotbar).
@@ -162,6 +163,48 @@ impl Inventory {
     }
 }
 
+impl Inventory {
+    /// The inventory for saving: items by name.
+    pub(crate) fn to_record(&self, items: &ItemRegistry) -> InventoryRecord {
+        let stack =
+            |s: &Option<ItemStack>| s.map(|s| StackRecord { item: items.get(s.item).id.clone(), count: s.count });
+        InventoryRecord {
+            slots: self.slots.iter().map(stack).collect(),
+            selected: self.selected,
+            cursor: stack(&self.cursor),
+        }
+    }
+
+    /// A saved inventory. Unknown items are dropped and oversized stacks shrunk (content can
+    /// change between sessions), with a warning. A stack carried on the cursor goes back into
+    /// the inventory, as when the screen closes; what doesn't fit stays on the cursor.
+    pub(crate) fn from_record(record: &InventoryRecord, items: &ItemRegistry) -> Self {
+        let stack = |r: &StackRecord| {
+            let Some(item) = items.by_name(&r.item) else {
+                log::warn!("dropping {} × unknown item `{}` from a saved inventory", r.count, r.item);
+                return None;
+            };
+            let max = items.get(item).max_stack;
+            if r.count > max {
+                log::warn!("shrinking a saved stack of {} `{}` to {max}", r.count, r.item);
+            }
+            (r.count > 0).then(|| ItemStack::new(item, r.count.min(max)))
+        };
+        if record.slots.len() > SLOT_COUNT {
+            log::warn!("dropping {} saved inventory slots beyond the last", record.slots.len() - SLOT_COUNT);
+        }
+        let mut inventory = Inventory {
+            slots: std::array::from_fn(|i| record.slots.get(i).and_then(|s| s.as_ref().and_then(stack))),
+            selected: record.selected.filter(|&s| (s as usize) < COLUMNS),
+            cursor: None,
+        };
+        if let Some(carried) = record.cursor.as_ref().and_then(stack) {
+            inventory.cursor = inventory.add(carried, items);
+        }
+        inventory
+    }
+}
+
 /// A click on `slot` with `cursor` carrying a stack or not.
 fn click(slot: &mut Option<ItemStack>, cursor: &mut Option<ItemStack>, button: Click, items: &ItemRegistry) {
     match (*slot, *cursor, button) {
@@ -203,6 +246,26 @@ mod tests {
         let dirt = content.items.by_name("dirt").unwrap();
         let sand = content.items.by_name("sand").unwrap();
         (content, dirt, sand)
+    }
+
+    #[test]
+    fn saved_and_restored_by_name() {
+        let (content, dirt, sand) = setup();
+        let items = &content.items;
+        let mut inventory = Inventory::default();
+        inventory.add(ItemStack::new(dirt, 5), items);
+        inventory.add(ItemStack::new(sand, 3), items);
+        inventory.apply(InventoryAction::Select(Some(4)), items);
+        inventory.apply(InventoryAction::Click { slot: 1, button: Click::Primary }, items);
+        assert_eq!(inventory.cursor(), Some(ItemStack::new(sand, 3)));
+
+        let mut record = inventory.to_record(items);
+        assert_eq!(record.slots[0], Some(StackRecord { item: "dirt".into(), count: 5 }));
+        record.slots[2] = Some(StackRecord { item: "unobtainium".into(), count: 1 });
+        let restored = Inventory::from_record(&record, items);
+        assert_eq!(restored.slot(0), Some(ItemStack::new(dirt, 5)));
+        assert_eq!(restored.slot(1), Some(ItemStack::new(sand, 3)), "the carried stack went back");
+        assert_eq!((restored.slot(2), restored.cursor(), restored.selected()), (None, None, Some(4)));
     }
 
     #[test]

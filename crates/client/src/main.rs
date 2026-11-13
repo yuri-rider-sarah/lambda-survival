@@ -131,7 +131,7 @@ fn main() -> anyhow::Result<()> {
     let (save, meta) = lambda_engine::open_or_create_world(&args.world, args.seed)?;
     let config = EngineConfig { spawn_radius: 0, ..EngineConfig::default() };
     let mut engine = Engine::new(content, save, meta, config)?;
-    let player = engine.join("Player", load_radius);
+    let player = engine.join("Player", load_radius)?;
     let mut game = Game::new(engine, player);
     for (item, count) in args.give {
         game.execute(Command::Give { item, count })?;

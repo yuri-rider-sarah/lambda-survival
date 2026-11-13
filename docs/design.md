@@ -125,7 +125,8 @@ Target platforms: Linux and Windows.
 ```
 <world>/
   world.ron      # WorldMeta: format version, seed, shape, generator info, game time
-  chunks.redb    # chunk store (redb, ACID, pure Rust), key = (chunk x, chunk y)
+  chunks.redb    # store (redb, ACID, pure Rust): table `chunks`, key = (chunk x, chunk y);
+                 # table `players`, key = player name
 ```
 
 - Chunk blob = `u16 data version (LE)` + LZ4-compressed postcard-encoded `ChunkRecord`.
@@ -134,7 +135,13 @@ Target platforms: Linux and Windows.
 - Unknown block names load as the `missing` block and log a warning. Unknown property values
   fall back to the property default.
 - Each blob carries its data version; `lambda_save::codec` migrates old versions on load.
-- The store sits behind a `ChunkStore` trait, so the backend can be swapped.
+- Player blob = `u16 data version (LE)` + postcard-encoded `PlayerRecord`
+  (`lambda_save::player`): feet, look, body state and flight by name, and the inventory with
+  items by name. Unknown items are dropped and oversized stacks shrunk on load, with a
+  warning; a stack carried on the cursor goes back into the inventory.
+- A blob that can't be decoded (chunk or player) is quarantined to `<world>/corrupt/`.
+- The store sits behind a `Store` trait, so the backend can be swapped. Writes come in
+  batches, each one transaction.
 
 ## 7. World generation and upgrades
 
@@ -222,8 +229,11 @@ Rules:
 
 ### Players and loose items
 
-- Players join by name (`Engine::join`) at a fixed spawn point (until spawn selection
-  exists), with a ticket of their load radius (at most 36 chunks). Their controls
+- Players join by name (`Engine::join`): as they were saved, or, the first time, at a fixed
+  spawn point (until spawn selection exists). A name can be in the game only once. A corrupt
+  saved player starts afresh (the blob is quarantined); any other failure to read them
+  refuses the join, so their save is never overwritten. Each player has a ticket of their load
+  radius (at most 36 chunks). Their controls
   (`PlayerInput`: movement, hand buttons, look direction) are set before each tick; the
   engine moves them (physics, §9) and runs their hands (§10), which produce actions.
 - Players act through **actions** (`action` module), each stating what it expects to act on:
@@ -242,8 +252,11 @@ Rules:
   friction on the ground, drag, slow sinking in liquids, lifted out of blocks placed on them),
   only in loaded columns. A player picks one up when within 1 block horizontally and 0.5
   vertically of their box, 2 s after it was thrown. They despawn after 5 minutes.
-- Not saved yet: inventories (with player persistence, milestone 5) and loose items are lost
-  when the engine stops.
+- **Saving players:** every save writes every player in the game, in the same transaction as
+  the chunks (autosave, unloading, a player leaving, shutdown). Saved chunks and inventories
+  therefore always agree: an item is never both in the world and in an inventory, or in
+  neither.
+- Not saved yet: loose items are lost when the engine stops.
 
 ## 9. Client
 
@@ -609,7 +622,7 @@ predicted.
    item physics, actions and deltas) and the interface on top of it, with no in-process
    protocol.~~ Done. The old in-process protocol (and the client's inventory replay, which
    phase 3 will generalise) is in the git history.
-2. **Player persistence:** pose and inventory saved by name.
+2. ~~**Player persistence:** pose and inventory saved by name.~~ Done.
 3. **Networking:** serialisation, QUIC transport, handshake, the dedicated server accepting
    connections; the predicting engine with acks, rollback, tick stamps and lead.
 4. **Other players:** per-tick poses, appearance broadcast, jitter buffer.

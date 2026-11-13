@@ -108,6 +108,25 @@ pub enum BodyState {
 }
 
 impl BodyState {
+    const ALL: [BodyState; 5] =
+        [BodyState::Standing, BodyState::Jumping, BodyState::Swimming, BodyState::Crawling, BodyState::ClimbingOut];
+
+    /// The state's name in saves.
+    pub fn name(self) -> &'static str {
+        match self {
+            BodyState::Standing => "standing",
+            BodyState::Jumping => "jumping",
+            BodyState::Swimming => "swimming",
+            BodyState::Crawling => "crawling",
+            BodyState::ClimbingOut => "climbing_out",
+        }
+    }
+
+    /// The state with this name in saves.
+    pub fn from_name(name: &str) -> Option<BodyState> {
+        Self::ALL.into_iter().find(|s| s.name() == name)
+    }
+
     /// Height of the body's box (blocks).
     pub fn height(self) -> f64 {
         match self {

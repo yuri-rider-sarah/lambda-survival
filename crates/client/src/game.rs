@@ -57,12 +57,12 @@ pub struct Game {
 impl Game {
     /// Plays as `player` in `engine`.
     pub fn new(engine: Engine, player: PlayerId) -> Self {
-        let eye = engine.player(player).expect("player in the game").eye();
+        let pose = engine.player(player).expect("player in the game").pose();
         Self {
             engine,
             player,
-            camera: Camera::new(eye),
-            previous_eye: eye,
+            camera: Camera::new(pose.eye, pose.yaw, pose.pitch),
+            previous_eye: pose.eye,
             accumulator: 0.0,
             changes: Changes::default(),
             time_of_day_override: None,

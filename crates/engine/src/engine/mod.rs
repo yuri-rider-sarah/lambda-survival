@@ -12,14 +12,14 @@ pub use command::Command;
 
 use crate::action::{Action, Refusal, Sim};
 use crate::inventory::InventoryAction;
-use crate::io::{ChunkIo, LoadOutcome};
+use crate::io::{LoadOutcome, WorldIo};
 use crate::items::LooseItems;
 use crate::player::{Player, PlayerId, PlayerInput, Pose};
 use crate::streaming::{Streamer, Ticket, TicketId};
 use crate::world::{Changes, World};
-use anyhow::bail;
+use anyhow::{Context, bail};
 use glam::DVec3;
-use lambda_save::{WorldMeta, WorldSave};
+use lambda_save::{PlayerRecord, SaveError, WorldMeta, WorldSave};
 use lambda_world::coords::CHUNK_SHIFT;
 use lambda_world::{ChunkPos, Content, WorldShape};
 use lambda_worldgen::GenParams;
@@ -37,6 +37,9 @@ const LIGHT_BUDGET: Duration = Duration::from_millis(4);
 pub const MAX_LOAD_RADIUS: i32 = 36;
 /// Where new players appear (until spawn selection exists): their feet.
 const SPAWN: DVec3 = DVec3::new(16.0, 16.0, 40.0);
+/// Which way new players look: radians counter-clockwise from east, and above the horizon.
+const SPAWN_YAW: f32 = std::f32::consts::FRAC_PI_4;
+const SPAWN_PITCH: f32 = -0.3;
 
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
@@ -64,7 +67,7 @@ pub struct Engine {
     save: Arc<WorldSave>,
     world: World,
     streamer: Streamer,
-    io: ChunkIo,
+    io: WorldIo,
     items: LooseItems,
     players: Vec<Player>,
     next_player_id: u32,
@@ -81,7 +84,7 @@ impl Engine {
         let params = GenParams { seed: meta.seed, shape: meta.shape };
         let generator: Arc<_> = lambda_worldgen::create(&meta.generator, params, &content)?.into();
         let save = Arc::new(save);
-        let io = ChunkIo::new(save.clone(), generator, content.blocks.clone(), config.io_threads);
+        let io = WorldIo::new(save.clone(), generator, content.blocks.clone(), config.io_threads);
         let mut streamer = Streamer::new(meta.shape);
         if config.spawn_radius > 0 {
             streamer.add_ticket(Ticket { center: ChunkPos::new(0, 0), radius: config.spawn_radius });
@@ -150,23 +153,49 @@ impl Engine {
 
     // --- players ------------------------------------------------------------------------------
 
-    /// Adds a player at the spawn point, keeping the chunks within `load_radius` of them loaded
-    /// (clamped to [`MAX_LOAD_RADIUS`]).
-    pub fn join(&mut self, name: &str, load_radius: i32) -> PlayerId {
+    /// Adds a player, as they were when last saved, or at the spawn point if they are new.
+    /// Keeps the chunks within `load_radius` of them loaded (clamped to [`MAX_LOAD_RADIUS`]).
+    ///
+    /// Fails if a player of that name is already in the game, or their saved record can't be
+    /// read (other than being corrupt: then they start afresh).
+    pub fn join(&mut self, name: &str, load_radius: i32) -> anyhow::Result<PlayerId> {
+        if self.players.iter().any(|p| p.name() == name) {
+            bail!("{name} is already in the game");
+        }
+        let record = match self.io.load_player(name) {
+            Ok(record) => record,
+            Err(e @ SaveError::Corrupt(_)) => {
+                log::error!("{name}'s saved data is corrupt ({e}); starting afresh");
+                None
+            }
+            Err(e) => return Err(e).with_context(|| format!("loading {name}")),
+        };
         let id = PlayerId(self.next_player_id);
         self.next_player_id += 1;
         let load_radius = load_radius.clamp(1, MAX_LOAD_RADIUS);
         let ticket = self.streamer.add_ticket(Ticket { center: self.chunk_at(SPAWN), radius: load_radius });
-        log::info!("{name} joined (load radius {load_radius})");
-        self.players.push(Player::new(id, name.to_owned(), SPAWN, ticket, load_radius));
-        id
+        let mut player = Player::new(id, name.to_owned(), (SPAWN, SPAWN_YAW, SPAWN_PITCH), ticket, load_radius);
+        match &record {
+            Some(record) => {
+                player.restore(record, &self.content.items);
+                let center = self.chunk_at(player.body().pos);
+                self.streamer.update_ticket(ticket, Ticket { center, radius: load_radius });
+                log::info!("{name} rejoined (load radius {load_radius})");
+            }
+            None => log::info!("{name} joined for the first time (load radius {load_radius})"),
+        }
+        self.players.push(player);
+        Ok(id)
     }
 
+    /// Removes a player, saving them (and the world, so the two agree).
     pub fn leave(&mut self, id: PlayerId) {
         if let Some(i) = self.players.iter().position(|p| p.id() == id) {
             let player = self.players.remove(i);
             self.streamer.remove_ticket(player.ticket);
             log::info!("{} left", player.name());
+            let record = player.record(&self.content.items);
+            self.save_all(Some((player.name().to_owned(), record)));
         }
     }
 
@@ -242,7 +271,7 @@ impl Engine {
         self.autosave();
         let unsaved = self.io.shutdown();
         if unsaved > 0 {
-            bail!("{unsaved} chunks could not be saved");
+            bail!("{unsaved} chunks or players could not be saved");
         }
         if let Some(e) = self.fatal {
             bail!(e);
@@ -251,17 +280,29 @@ impl Engine {
         Ok(())
     }
 
-    /// Queues all modified chunks for saving and writes the world metadata.
+    /// Queues all modified chunks and every player for saving (together), and writes the world
+    /// metadata.
     pub fn autosave(&mut self) {
+        self.save_all(None);
+    }
+
+    /// Saves as [`autosave`](Self::autosave) does, plus a player who just left.
+    fn save_all(&mut self, left: Option<(String, PlayerRecord)>) {
         self.last_autosave = Instant::now();
         let dirty = self.world.take_dirty();
         log::debug!("autosave: {} chunks", dirty.len());
-        for column in dirty {
-            self.io.save(column);
-        }
+        let mut players = self.player_records();
+        players.extend(left);
+        self.io.save(dirty, players);
         if let Err(e) = self.save.write_meta(&self.meta) {
             log::error!("writing world metadata failed: {e}");
         }
+    }
+
+    /// Every player in the game, as saved. Saved with every chunk, so that saved chunks and
+    /// inventories always agree (an item is never both in the world and in an inventory).
+    fn player_records(&self) -> Vec<(String, PlayerRecord)> {
+        self.players.iter().map(|p| (p.name().to_owned(), p.record(&self.content.items))).collect()
     }
 
     fn stream_chunks(&mut self) {
@@ -292,11 +333,15 @@ impl Engine {
 
         if self.streamer.take_changed() {
             let unwanted: Vec<_> = self.world.loaded_positions().filter(|&p| !self.streamer.should_keep(p)).collect();
+            let mut unsaved = Vec::new();
             for pos in unwanted {
                 let (column, dirty) = self.world.remove(pos).expect("listed as loaded");
                 if dirty {
-                    self.io.save(column);
+                    unsaved.push(column);
                 }
+            }
+            if !unsaved.is_empty() {
+                self.io.save(unsaved, self.player_records());
             }
         }
 

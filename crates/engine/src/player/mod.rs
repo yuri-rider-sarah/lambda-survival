@@ -6,9 +6,11 @@
 //!
 //! - `movement`: walking with physics, or flying.
 //! - `hands`: aiming, breaking and placing.
+//! - `record`: saving and restoring players.
 
 mod hands;
 mod movement;
+mod record;
 
 pub use hands::HandInput;
 pub use movement::{MoveInput, MoveMode};
@@ -80,13 +82,20 @@ pub struct Player {
 }
 
 impl Player {
-    pub(crate) fn new(id: PlayerId, name: String, feet: DVec3, ticket: TicketId, load_radius: i32) -> Self {
+    /// With feet at `feet`, looking towards `yaw` and `pitch`.
+    pub(crate) fn new(
+        id: PlayerId,
+        name: String,
+        (feet, yaw, pitch): (DVec3, f32, f32),
+        ticket: TicketId,
+        load_radius: i32,
+    ) -> Self {
         Self {
             id,
             name,
             movement: Movement::new(feet),
             hands: Hands::default(),
-            input: PlayerInput::default(),
+            input: PlayerInput { yaw, pitch, ..PlayerInput::default() },
             inventory: Inventory::default(),
             ticket,
             load_radius,
