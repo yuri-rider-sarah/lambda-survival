@@ -20,7 +20,7 @@ pub const SLOT_COUNT: usize = ROWS * COLUMNS;
 pub const HOTBAR_START: usize = SLOT_COUNT - COLUMNS;
 
 /// Which mouse button clicked a slot.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Click {
     /// Picks up, puts down, merges or swaps whole stacks.
     Primary,
@@ -29,7 +29,7 @@ pub enum Click {
 }
 
 /// Something the player does with their inventory.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum InventoryAction {
     /// Holds the item in a hotbar slot (0 to [`COLUMNS`] − 1), or nothing.
     Select(Option<u8>),
@@ -47,15 +47,16 @@ pub enum InventoryAction {
 
 /// The stacks an inventory action acts on, as the player saw them. An action whose
 /// expectation no longer holds is refused rather than moving the wrong stack.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Expected {
     /// The slot clicked, or the held stack.
     slot: Option<ItemStack>,
     cursor: Option<ItemStack>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Inventory {
+    #[serde(with = "slots_serde")]
     slots: [Option<ItemStack>; SLOT_COUNT],
     /// Hotbar slot held (0 to `COLUMNS` − 1), if any.
     selected: Option<u8>,
@@ -202,6 +203,22 @@ impl Inventory {
             inventory.cursor = inventory.add(carried, items);
         }
         inventory
+    }
+}
+
+/// Slots as a sequence (serde has no arrays this long).
+mod slots_serde {
+    use super::{ItemStack, SLOT_COUNT};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(slots: &[Option<ItemStack>; SLOT_COUNT], s: S) -> Result<S::Ok, S::Error> {
+        slots.as_slice().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[Option<ItemStack>; SLOT_COUNT], D::Error> {
+        let slots = Vec::<Option<ItemStack>>::deserialize(d)?;
+        let len = slots.len();
+        slots.try_into().map_err(|_| D::Error::invalid_length(len, &"one entry per slot"))
     }
 }
 

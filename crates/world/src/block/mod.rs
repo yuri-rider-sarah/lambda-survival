@@ -18,8 +18,9 @@ pub const LIGHT_STEPS: u8 = 16;
 pub use def::{BlockDef, BlockShape, BlockTextures, Drops, RenderLayer, ToolKind};
 pub use registry::{BlockRegistry, BlockRegistryError, BlockType};
 
-/// Runtime id of a block state. `BlockState::AIR` is always 0.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// Runtime id of a block state. `BlockState::AIR` is always 0. Never persist it; it may go over
+/// the network, between games that checked they have the same content.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[repr(transparent)]
 pub struct BlockState(u16);
 

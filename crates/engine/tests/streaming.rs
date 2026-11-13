@@ -85,14 +85,14 @@ fn shutdown_persists_to_disk() {
 #[test]
 fn players_are_saved_by_name() {
     use glam::DVec3;
-    use lambda_engine::player::MoveMode;
+    use lambda_engine::player::{Control, MoveMode};
     let dir = tempfile::tempdir().unwrap();
     let eye = DVec3::new(40.5, -20.5, 90.0);
     let (dirt, held);
     {
         let mut engine = open(dir.path());
-        let ann = engine.join("Ann", 1).unwrap();
-        assert!(engine.join("Ann", 1).is_err(), "already in the game");
+        let ann = engine.join("Ann", 1, Control::Local).unwrap();
+        assert!(engine.join("Ann", 1, Control::Local).is_err(), "already in the game");
         engine.execute(lambda_engine::Command::Give { item: "dirt".into(), count: 70 }).unwrap();
         let player = engine.player_mut(ann).unwrap();
         player.set_mode(MoveMode::Fly);
@@ -103,7 +103,7 @@ fn players_are_saved_by_name() {
         engine.shutdown().unwrap();
     }
     let mut engine = open(dir.path());
-    let ann = engine.join("Ann", 1).unwrap();
+    let ann = engine.join("Ann", 1, Control::Local).unwrap();
     let player = engine.player(ann).unwrap();
     assert_eq!(player.eye(), eye, "where they left");
     assert_eq!(player.mode(), MoveMode::Fly);
@@ -113,9 +113,9 @@ fn players_are_saved_by_name() {
     // Leaving saves too; a newcomer starts afresh.
     engine.player_mut(ann).unwrap().place_eye(eye + DVec3::X);
     engine.leave(ann);
-    let ann = engine.join("Ann", 1).unwrap();
+    let ann = engine.join("Ann", 1, Control::Local).unwrap();
     assert_eq!(engine.player(ann).unwrap().eye(), eye + DVec3::X);
-    let bob = engine.join("Bob", 1).unwrap();
+    let bob = engine.join("Bob", 1, Control::Local).unwrap();
     assert_eq!(engine.player(bob).unwrap().inventory().slot(0), None);
     engine.shutdown().unwrap();
 }

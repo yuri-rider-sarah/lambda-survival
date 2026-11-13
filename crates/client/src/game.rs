@@ -1,17 +1,19 @@
-//! The game as the interface sees it: the engine, the local player in it, the camera and time.
-//! Independent of windowing, so it can also drive off-screen rendering.
+//! The game as the interface sees it: the session (an engine of our own, or a server's), the
+//! local player in it, the camera and time. Independent of windowing, so it can also drive
+//! off-screen rendering.
 //!
-//! Each frame, the engine runs as many ticks as the time that passed calls for, with the
+//! Each frame, the session runs as many ticks as the time that passed calls for, with the
 //! player's controls as they are that frame. The camera follows the player's eyes, interpolated
 //! between the last two ticks so movement looks smooth at any frame rate.
 
 use crate::camera::Camera;
 use crate::render::{HeldItem, Hud, Scene, Selection};
+use crate::session::Session;
 use crate::sky::{self, Sky, SolarTime};
 use glam::DVec3;
 use lambda_engine::inventory::InventoryAction;
 use lambda_engine::player::{HandInput, MoveInput, MoveMode, Player};
-use lambda_engine::{Changes, Command, Engine, PlayerId, PlayerInput, World};
+use lambda_engine::{Changes, Command, PlayerInput, World};
 use lambda_world::Content;
 use lambda_world::time::TICK_DURATION;
 
@@ -38,8 +40,7 @@ pub struct FrameInput {
 }
 
 pub struct Game {
-    engine: Engine,
-    player: PlayerId,
+    session: Session,
     /// Follows the player's eyes; only its orientation is set from input.
     pub camera: Camera,
     /// The player's eyes at the previous tick, for interpolation.
@@ -55,12 +56,10 @@ pub struct Game {
 }
 
 impl Game {
-    /// Plays as `player` in `engine`.
-    pub fn new(engine: Engine, player: PlayerId) -> Self {
-        let pose = engine.player(player).expect("player in the game").pose();
+    pub fn new(session: Session) -> Self {
+        let pose = session.player().pose();
         Self {
-            engine,
-            player,
+            session,
             camera: Camera::new(pose.eye, pose.yaw, pose.pitch),
             previous_eye: pose.eye,
             accumulator: 0.0,
@@ -71,29 +70,29 @@ impl Game {
     }
 
     pub fn content(&self) -> &Content {
-        self.engine.content()
+        self.session.content()
     }
 
     pub fn world(&self) -> &World {
-        self.engine.world()
+        self.session.world()
     }
 
     pub fn player(&self) -> &Player {
-        self.engine.player(self.player).expect("player in the game")
+        self.session.player()
     }
 
     fn player_mut(&mut self) -> &mut Player {
-        self.engine.player_mut(self.player).expect("player in the game")
+        self.session.player_mut()
     }
 
     /// Game time in ticks, fractional between ticks.
     pub fn game_time(&self) -> f64 {
-        self.engine.game_time() as f64 + self.accumulator / TICK_DURATION.as_secs_f64()
+        self.session.game_time() as f64 + self.accumulator / TICK_DURATION.as_secs_f64()
     }
 
     /// Whether everything around the player has been loaded and lit.
     pub fn is_loaded(&self) -> bool {
-        self.engine.is_idle()
+        self.session.is_loaded()
     }
 
     /// Advances by `dt` seconds of real time with the player's controls as given.
@@ -111,8 +110,7 @@ impl Game {
             self.previous_eye = self.player().eye();
             let (yaw, pitch) = (self.camera.yaw, self.camera.pitch);
             let input = PlayerInput { movement: input.movement, hands: input.hands, yaw, pitch };
-            self.engine.set_input(self.player, input);
-            let changes = self.engine.tick()?;
+            let changes = self.session.tick(input)?;
             self.changes.extend(changes);
         }
         self.camera.pos = self.interpolated_eye();
@@ -136,9 +134,7 @@ impl Game {
 
     /// Does something with the inventory.
     pub fn inventory_action(&mut self, action: InventoryAction) {
-        if let Err(refusal) = self.engine.inventory_action(self.player, action) {
-            log::debug!("inventory action {action:?} refused: {refusal}");
-        }
+        self.session.inventory_action(action);
     }
 
     pub fn toggle_flight(&mut self) {
@@ -158,7 +154,7 @@ impl Game {
 
     /// Runs an administrative command.
     pub fn execute(&mut self, command: Command) -> anyhow::Result<()> {
-        self.engine.execute(command)
+        self.session.execute(command)
     }
 
     pub fn sky(&self) -> Sky {
@@ -177,7 +173,7 @@ impl Game {
     /// What to draw besides the world.
     pub fn scene(&self, interface: Interface) -> Scene<'_> {
         let mut scene = Scene {
-            loose_items: self.engine.loose_items(),
+            loose_items: self.session.loose_items(),
             selection: None,
             held: None,
             hud: None,
@@ -202,8 +198,8 @@ impl Game {
         scene
     }
 
-    /// Saves the world and stops the engine.
+    /// Saves the world and stops the engine, or leaves the server.
     pub fn close(self) -> anyhow::Result<()> {
-        self.engine.shutdown()
+        self.session.close()
     }
 }

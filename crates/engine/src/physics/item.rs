@@ -17,7 +17,7 @@ pub const ITEM_AIR_DRAG: f64 = 0.4;
 const MAX_UNSTICK: i32 = 4;
 
 /// A loose item's box. `pos` is the centre of its bottom face.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ItemBody {
     pub pos: DVec3,
     pub vel: DVec3,

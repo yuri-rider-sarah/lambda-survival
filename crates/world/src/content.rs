@@ -27,6 +27,9 @@ pub enum ContentError {
 pub struct Content {
     pub blocks: Arc<BlockRegistry>,
     pub items: Arc<ItemRegistry>,
+    /// Identifies the content (a hash of its sources), so games can check they have the same
+    /// content, and so the same runtime ids, before exchanging them.
+    pub fingerprint: u64,
 }
 
 impl Content {
@@ -50,8 +53,14 @@ impl Content {
                 return Err(ContentError::UnknownDrop { block: ty.def.id.clone(), item: item.clone() });
             }
         }
-        Ok(Content { blocks: Arc::new(blocks), items: Arc::new(items) })
+        let fingerprint = fnv1a([blocks_ron, "\0", items_ron].iter().flat_map(|s| s.bytes()));
+        Ok(Content { blocks: Arc::new(blocks), items: Arc::new(items), fingerprint })
     }
+}
+
+/// 64-bit FNV-1a: simple, and stable across builds and platforms.
+fn fnv1a(bytes: impl Iterator<Item = u8>) -> u64 {
+    bytes.fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
 #[cfg(test)]
@@ -64,6 +73,14 @@ mod tests {
         let granite = c.blocks.type_by_name("granite").unwrap();
         assert!(c.items.for_block(granite).is_some());
         assert!(c.items.for_block(c.blocks.type_by_name("bedrock").unwrap()).is_none());
+    }
+
+    #[test]
+    fn fingerprint_follows_the_sources() {
+        let a = Content::from_sources(r#"[(id: "a", name: "A")]"#, "[]").unwrap();
+        let b = Content::from_sources(r#"[(id: "b", name: "B")]"#, "[]").unwrap();
+        assert_eq!(a.fingerprint, Content::from_sources(r#"[(id: "a", name: "A")]"#, "[]").unwrap().fingerprint);
+        assert_ne!(a.fingerprint, b.fingerprint);
     }
 
     #[test]

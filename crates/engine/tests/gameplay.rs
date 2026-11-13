@@ -2,7 +2,7 @@
 
 use glam::DVec3;
 use lambda_engine::inventory::{Click, HOTBAR_START, InventoryAction};
-use lambda_engine::player::{HandInput, MoveMode};
+use lambda_engine::player::{Control, HandInput, MoveMode};
 use lambda_engine::{Action, Changes, Command, Engine, EngineConfig, PlayerId, PlayerInput, Refusal};
 use lambda_save::{WorldMeta, WorldSave};
 use lambda_world::{BlockPos, BlockState, ChunkPos, Content, Face, ItemStack, WorldShape};
@@ -22,7 +22,7 @@ impl Test {
         let meta = WorldMeta::new("T", 1, WorldShape::new(64, 32).unwrap(), "dev");
         let config = EngineConfig { spawn_radius: 0, io_threads: 2, ..EngineConfig::default() };
         let mut engine = Engine::new(content.clone(), WorldSave::in_memory(), meta, config).unwrap();
-        let player = engine.join("tester", load_radius).unwrap();
+        let player = engine.join("tester", load_radius, Control::Local).unwrap();
         let mut test = Test { engine, player, content, changes: Changes::default() };
         test.run_until(|t| t.changes.lit.contains(&ChunkPos::new(0, 0)));
         test

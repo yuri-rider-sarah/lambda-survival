@@ -7,8 +7,9 @@ use crate::block::{BlockRegistry, BlockTypeId};
 use crate::names::{NameError, NameTable};
 use serde::Deserialize;
 
-/// Runtime id of an item. Never persist it.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// Runtime id of an item. Never persist it; it may go over the network, between games that
+/// checked they have the same content.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct ItemId(u16);
 
 impl ItemId {
@@ -19,7 +20,7 @@ impl ItemId {
 }
 
 /// Some number (at least 1) of one item.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ItemStack {
     pub item: ItemId,
     pub count: u16,

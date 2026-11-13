@@ -14,16 +14,15 @@ use crate::action::{Action, Refusal, Sim};
 use crate::inventory::InventoryAction;
 use crate::io::{LoadOutcome, WorldIo};
 use crate::items::LooseItems;
-use crate::player::{Player, PlayerId, PlayerInput, Pose};
-use crate::streaming::{Streamer, Ticket, TicketId};
+use crate::player::{Control, Player, PlayerId, PlayerInput, Pose};
+use crate::streaming::{Streamer, Ticket, TicketId, chunk_at};
 use crate::world::{Changes, World};
 use anyhow::{Context, bail};
 use glam::DVec3;
 use lambda_save::{PlayerRecord, SaveError, WorldMeta, WorldSave};
-use lambda_world::coords::CHUNK_SHIFT;
-use lambda_world::{ChunkPos, Content, WorldShape};
+use lambda_world::{ChunkPos, Content};
 use lambda_worldgen::GenParams;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -31,8 +30,6 @@ use std::time::{Duration, Instant};
 const DEFAULT_AUTOSAVE_INTERVAL: Duration = Duration::from_secs(60);
 /// Default radius, in chunks, of the always-loaded area around spawn.
 const DEFAULT_SPAWN_RADIUS: i32 = 4;
-/// Time per tick spent lighting newly loaded columns (lighting a column takes about 3 ms).
-const LIGHT_BUDGET: Duration = Duration::from_millis(4);
 /// Largest load radius a player may have, in chunks.
 pub const MAX_LOAD_RADIUS: i32 = 36;
 /// Where new players appear (until spawn selection exists): their feet.
@@ -70,6 +67,8 @@ pub struct Engine {
     io: WorldIo,
     items: LooseItems,
     players: Vec<Player>,
+    /// Each player's ticket and load radius (chunks).
+    tickets: FxHashMap<PlayerId, (TicketId, i32)>,
     next_player_id: u32,
     config: EngineConfig,
     /// Chunks that failed to load; not retried until restart.
@@ -93,6 +92,7 @@ impl Engine {
             world: World::new(meta.shape, content.blocks.clone()),
             items: LooseItems::default(),
             players: Vec::new(),
+            tickets: FxHashMap::default(),
             next_player_id: 0,
             content,
             meta,
@@ -158,7 +158,7 @@ impl Engine {
     ///
     /// Fails if a player of that name is already in the game, or their saved record can't be
     /// read (other than being corrupt: then they start afresh).
-    pub fn join(&mut self, name: &str, load_radius: i32) -> anyhow::Result<PlayerId> {
+    pub fn join(&mut self, name: &str, load_radius: i32, control: Control) -> anyhow::Result<PlayerId> {
         if self.players.iter().any(|p| p.name() == name) {
             bail!("{name} is already in the game");
         }
@@ -174,7 +174,8 @@ impl Engine {
         self.next_player_id += 1;
         let load_radius = load_radius.clamp(1, MAX_LOAD_RADIUS);
         let ticket = self.streamer.add_ticket(Ticket { center: self.chunk_at(SPAWN), radius: load_radius });
-        let mut player = Player::new(id, name.to_owned(), (SPAWN, SPAWN_YAW, SPAWN_PITCH), ticket, load_radius);
+        self.tickets.insert(id, (ticket, load_radius));
+        let mut player = Player::new(id, name.to_owned(), control, (SPAWN, SPAWN_YAW, SPAWN_PITCH));
         match &record {
             Some(record) => {
                 player.restore(record, &self.content.items);
@@ -192,11 +193,17 @@ impl Engine {
     pub fn leave(&mut self, id: PlayerId) {
         if let Some(i) = self.players.iter().position(|p| p.id() == id) {
             let player = self.players.remove(i);
-            self.streamer.remove_ticket(player.ticket);
+            if let Some((ticket, _)) = self.tickets.remove(&id) {
+                self.streamer.remove_ticket(ticket);
+            }
             log::info!("{} left", player.name());
             let record = player.record(&self.content.items);
             self.save_all(Some((player.name().to_owned(), record)));
         }
+    }
+
+    pub fn players(&self) -> impl Iterator<Item = &Player> {
+        self.players.iter()
     }
 
     pub fn player(&self, id: PlayerId) -> Option<&Player> {
@@ -205,6 +212,14 @@ impl Engine {
 
     pub fn player_mut(&mut self, id: PlayerId) -> Option<&mut Player> {
         self.players.iter_mut().find(|p| p.id() == id)
+    }
+
+    /// Puts a player controlled elsewhere ([`Control::Remote`]) where their engine says they
+    /// are.
+    pub fn set_pose(&mut self, id: PlayerId, pose: Pose) {
+        if let Some(player) = self.player_mut(id) {
+            player.set_pose(pose);
+        }
     }
 
     /// Sets the state of a player's controls, used from the next tick on.
@@ -234,7 +249,7 @@ impl Engine {
     }
 
     fn chunk_at(&self, pos: DVec3) -> ChunkPos {
-        chunk_at(self.world.shape(), pos)
+        chunk_at(self.world.shape(), pos.x, pos.y)
     }
 
     // --- tick ---------------------------------------------------------------------------------
@@ -245,16 +260,22 @@ impl Engine {
         let poses = self.poses();
         let mut sim = Sim { world: &mut self.world, items: &mut self.items, content: &self.content, poses: &poses };
         for player in &mut self.players {
-            player.tick(&mut sim);
+            for action in player.tick(&mut sim) {
+                // Refusals are logged; the hands simply try again if the button is still held.
+                let _ = player.act(action, &mut sim);
+            }
         }
         let shape = self.world.shape();
         for player in &self.players {
-            let ticket = Ticket { center: chunk_at(shape, player.body().pos), radius: player.load_radius };
-            self.streamer.update_ticket(player.ticket, ticket);
+            let (ticket, radius) = self.tickets[&player.id()];
+            self.streamer.update_ticket(
+                ticket,
+                Ticket { center: chunk_at(shape, player.body().pos.x, player.body().pos.y), radius },
+            );
         }
         self.stream_chunks();
         self.items.tick(&self.world, &self.content, &mut self.players);
-        self.world.light_pending(Instant::now() + LIGHT_BUDGET);
+        self.world.light_for_a_tick();
         self.meta.game_time += 1;
         if self.last_autosave.elapsed() >= self.config.autosave_interval {
             self.autosave();
@@ -361,9 +382,4 @@ impl Engine {
             }
         }
     }
-}
-
-/// The column containing a horizontal position.
-fn chunk_at(shape: WorldShape, pos: DVec3) -> ChunkPos {
-    shape.canonical_chunk(ChunkPos::new((pos.x.floor() as i32) >> CHUNK_SHIFT, (pos.y.floor() as i32) >> CHUNK_SHIFT))
 }

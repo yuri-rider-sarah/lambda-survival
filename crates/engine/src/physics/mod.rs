@@ -90,7 +90,7 @@ pub trait BlockSource {
 
 /// What a body is doing, which also sets the size of its box. The moves between states are in
 /// the `state` module.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum BodyState {
     /// Upright: on the ground, falling, sinking or wading.
     #[default]

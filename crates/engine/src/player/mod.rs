@@ -20,7 +20,6 @@ use crate::inventory::{Inventory, InventoryAction};
 use crate::items::LooseItems;
 use crate::physics::{Body, BodyState};
 use crate::raycast::RayHit;
-use crate::streaming::TicketId;
 use crate::world::World;
 use glam::DVec3;
 use hands::{Hands, HeldBlock};
@@ -29,8 +28,17 @@ use lambda_world::{BlockPos, Content, ItemRegistry, ItemStack};
 use movement::Movement;
 
 /// Identifies a player in the game, for as long as they are in it.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct PlayerId(pub(crate) u32);
+
+/// Who moves a player and uses their hands.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Control {
+    /// This engine, from the player's controls ([`PlayerInput`]).
+    Local,
+    /// Another engine (a client's), which sends the player's poses and actions.
+    Remote,
+}
 
 /// The state of a player's controls, as of a tick.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
@@ -44,7 +52,7 @@ pub struct PlayerInput {
 }
 
 /// Where a player is and where they look.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pose {
     /// Centre of the bottom of the body's box.
     pub feet: DVec3,
@@ -71,34 +79,24 @@ impl Pose {
 pub struct Player {
     id: PlayerId,
     name: String,
+    control: Control,
     movement: Movement,
     hands: Hands,
     input: PlayerInput,
     pub(crate) inventory: Inventory,
-    /// Keeps the chunks around the player loaded.
-    pub(crate) ticket: TicketId,
-    /// How far around the player chunks are loaded (chunks).
-    pub(crate) load_radius: i32,
 }
 
 impl Player {
     /// With feet at `feet`, looking towards `yaw` and `pitch`.
-    pub(crate) fn new(
-        id: PlayerId,
-        name: String,
-        (feet, yaw, pitch): (DVec3, f32, f32),
-        ticket: TicketId,
-        load_radius: i32,
-    ) -> Self {
+    pub(crate) fn new(id: PlayerId, name: String, control: Control, (feet, yaw, pitch): (DVec3, f32, f32)) -> Self {
         Self {
             id,
             name,
+            control,
             movement: Movement::new(feet),
             hands: Hands::default(),
             input: PlayerInput { yaw, pitch, ..PlayerInput::default() },
             inventory: Inventory::default(),
-            ticket,
-            load_radius,
         }
     }
 
@@ -162,8 +160,18 @@ impl Player {
         self.input = input;
     }
 
-    /// Moves, then uses the hands, applying the actions they take.
-    pub(crate) fn tick(&mut self, sim: &mut Sim) {
+    /// Puts a player controlled elsewhere where their engine says they are.
+    pub(crate) fn set_pose(&mut self, pose: Pose) {
+        self.movement.set_pose(pose);
+        (self.input.yaw, self.input.pitch) = (pose.yaw, pose.pitch);
+    }
+
+    /// Moves, then uses the hands. Returns the actions the hands take, for the engine to apply.
+    /// Players controlled elsewhere do nothing.
+    pub(crate) fn tick(&mut self, sim: &mut Sim) -> Vec<Action> {
+        if self.control == Control::Remote {
+            return Vec::new();
+        }
         let dt = TICK_DURATION.as_secs_f64();
         let input = self.input;
         self.movement.tick(dt, input.movement, input.yaw, sim.world);
@@ -172,11 +180,7 @@ impl Player {
             Some(HeldBlock { slot: self.inventory.selected()?, block })
         });
         let aim = (self.eye(), self.pose().look());
-        let actions = self.hands.tick(dt, input.hands, aim, sim.world, &self.movement.body, held);
-        for action in actions {
-            // Refusals are logged; the hands simply try again if the button is still held.
-            let _ = self.act(action, sim);
-        }
+        self.hands.tick(dt, input.hands, aim, sim.world, &self.movement.body, held)
     }
 
     /// Checks an action and carries it out.

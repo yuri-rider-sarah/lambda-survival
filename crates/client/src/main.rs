@@ -1,6 +1,9 @@
-//! The game client. Runs single-player: the interface on top of an engine.
+//! The game client: the interface on top of an engine of its own (single-player), or of a
+//! server's (multiplayer).
 //!
-//! `lambda_client [--world <dir>] [--seed <u64>] [--view-radius <chunks>]`
+//! `lambda_client [--world <dir>] [--seed <u64>] [--view-radius <chunks>]` plays single-player.
+//! `lambda_client --connect <host[:port]> [--name <name>] [--simulate-latency <ms>]` joins a
+//! server (`--simulate-latency` delays everything sent and received, to try out prediction).
 //!
 //! Controls: WASD walk, Space jump / swim up, Shift crawl / dive (Space drops off ledges while
 //! crawling), mouse look (click to capture, Esc to release), F toggles free flight (Space/Shift up and down, Ctrl faster).
@@ -20,22 +23,28 @@ mod game;
 mod headless;
 mod input;
 mod render;
+mod session;
 mod sky;
 mod ui;
 
 use anyhow::{Context, bail};
 use game::Game;
 use glam::DVec3;
-use lambda_engine::player::MoveMode;
+use lambda_engine::player::{Control, MoveMode};
 use lambda_engine::{Command, Engine, EngineConfig};
+use lambda_net::Remote;
 use lambda_world::Content;
 use lambda_world::coords::CHUNK_SIZE;
+use session::Session;
 use std::path::PathBuf;
+use std::time::Duration;
 
 const USAGE: &str = "usage: lambda_client [--world <dir>] [--seed <u64>] [--view-radius <chunks>] \
-[--screenshot <png> [--pos x,y,z] [--look yaw,pitch] [--time-of-day t] [--day-of-year d] [--size WxH] \
+[--connect <host[:port]> [--name <name>] [--simulate-latency <ms>]] [--screenshot <png> [--pos x,y,z] [--look yaw,pitch] [--time-of-day t] [--day-of-year d] [--size WxH] \
 [--hud] [--inventory] [--give item[:count]]...]";
 
+/// The player's name in single-player, and in multiplayer unless `--name` says otherwise.
+const DEFAULT_NAME: &str = "Player";
 /// Default view radius (distance rendered), in chunks.
 const DEFAULT_VIEW_RADIUS: i32 = 12;
 /// Default off-screen capture size.
@@ -55,6 +64,11 @@ struct Args {
     inventory: bool,
     /// Items to give the player at the start: (item, count).
     give: Vec<(String, u32)>,
+    /// The server to join, if not single-player.
+    connect: Option<String>,
+    name: String,
+    /// Simulated one-way network delay.
+    latency: Duration,
 }
 
 fn parse_args() -> anyhow::Result<Args> {
@@ -71,6 +85,9 @@ fn parse_args() -> anyhow::Result<Args> {
         hud: false,
         inventory: false,
         give: Vec::new(),
+        connect: None,
+        name: DEFAULT_NAME.to_owned(),
+        latency: Duration::ZERO,
     };
     let floats = |s: String, n: usize| -> anyhow::Result<Vec<f64>> {
         let v: Vec<f64> = s.split(',').map(str::parse).collect::<Result<_, _>>()?;
@@ -102,6 +119,9 @@ fn parse_args() -> anyhow::Result<Args> {
                 let (w, h) = v.split_once('x').context("--size WxH")?;
                 a.size = (w.parse()?, h.parse()?);
             }
+            "--connect" => a.connect = Some(value()?),
+            "--name" => a.name = value()?,
+            "--simulate-latency" => a.latency = Duration::from_millis(value()?.parse()?),
             "--hud" => a.hud = true,
             "--inventory" => a.inventory = true,
             "--give" => {
@@ -128,11 +148,20 @@ fn main() -> anyhow::Result<()> {
     let args = parse_args()?;
     let content = Content::load_default().context("loading content")?;
     let load_radius = args.view_radius + render::terrain::LOAD_MARGIN;
-    let (save, meta) = lambda_engine::open_or_create_world(&args.world, args.seed)?;
-    let config = EngineConfig { spawn_radius: 0, ..EngineConfig::default() };
-    let mut engine = Engine::new(content, save, meta, config)?;
-    let player = engine.join("Player", load_radius)?;
-    let mut game = Game::new(engine, player);
+    let session = match &args.connect {
+        Some(address) => {
+            let link = lambda_net::quic::connect(address)?.with_delay(args.latency);
+            Session::Remote(Remote::join(link, content, &args.name, load_radius)?)
+        }
+        None => {
+            let (save, meta) = lambda_engine::open_or_create_world(&args.world, args.seed)?;
+            let config = EngineConfig { spawn_radius: 0, ..EngineConfig::default() };
+            let mut engine = Engine::new(content, save, meta, config)?;
+            let player = engine.join(&args.name, load_radius, Control::Local)?;
+            Session::Local { engine, player }
+        }
+    };
+    let mut game = Game::new(session);
     for (item, count) in args.give {
         game.execute(Command::Give { item, count })?;
     }

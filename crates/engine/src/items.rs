@@ -32,7 +32,7 @@ const SUPPORT_SEARCH_DEPTH: f64 = 0.01;
 const THROW_HEIGHT_BELOW_EYES: f64 = 0.3;
 
 /// Identifies an entity (for now, a loose item) for as long as it exists.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct EntityId(pub u64);
 
 pub struct LooseItem {
@@ -51,8 +51,13 @@ impl LooseItem {
         self.body.pos
     }
 
+    /// Where it is and how it moves.
+    pub fn body(&self) -> ItemBody {
+        self.body
+    }
+
     /// The column the item is in.
-    pub(crate) fn chunk(&self) -> ChunkPos {
+    pub fn chunk(&self) -> ChunkPos {
         let p = self.body.pos;
         ChunkPos::new((p.x.floor() as i32) >> CHUNK_SHIFT, (p.y.floor() as i32) >> CHUNK_SHIFT)
     }
@@ -75,6 +80,32 @@ impl LooseItems {
 
     pub(crate) fn len(&self) -> usize {
         self.items.len()
+    }
+
+    /// Items spawned here get ids from `first` up (so a predicting engine's provisional items
+    /// don't clash with the server's).
+    pub(crate) fn with_ids_from(first: u64) -> Self {
+        Self { items: FxHashMap::default(), next_id: first }
+    }
+
+    /// The id the next spawned item gets.
+    pub(crate) fn next_id(&self) -> u64 {
+        self.next_id
+    }
+
+    /// Adds or replaces an item spawned elsewhere (by the server).
+    pub(crate) fn insert(&mut self, id: EntityId, stack: ItemStack, body: ItemBody) {
+        let item = LooseItem { stack, body, age: 0, pickup_delay: 0 };
+        self.items.insert(id, item);
+    }
+
+    /// Updates an item's motion (from the server). Returns the item, if it exists.
+    pub(crate) fn get_mut(&mut self, id: EntityId) -> Option<&mut LooseItem> {
+        self.items.get_mut(&id)
+    }
+
+    pub(crate) fn remove(&mut self, id: EntityId) {
+        self.items.remove(&id);
     }
 
     /// Throws a stack from a player's hands in the direction they look.
@@ -119,14 +150,10 @@ impl LooseItems {
     /// Moves items in loaded columns, lets players pick them up and despawns old ones.
     pub(crate) fn tick(&mut self, world: &World, content: &Content, players: &mut [Player]) {
         let shape = world.shape();
-        let dt = TICK_DURATION.as_secs_f64();
         self.items.retain(|_, item| {
             item.age += 1;
             item.pickup_delay = item.pickup_delay.saturating_sub(1);
-            if world.is_loaded(item.chunk()) {
-                step_item(&mut item.body, dt, world, &content.blocks);
-                item.body.pos.x = shape.wrap_x_f64(item.body.pos.x);
-            }
+            item.step(world, content);
             if item.pickup_delay == 0 {
                 for player in players.iter_mut().filter(|p| can_pick_up(shape, &p.pose(), item.body.pos)) {
                     match player.give(item.stack, &content.items) {
@@ -137,6 +164,23 @@ impl LooseItems {
             }
             item.age < ITEM_LIFETIME
         });
+    }
+
+    /// Only moves items (a predicting engine leaves pickups and despawning to the server).
+    pub(crate) fn tick_motion(&mut self, world: &World, content: &Content) {
+        for item in self.items.values_mut() {
+            item.step(world, content);
+        }
+    }
+}
+
+impl LooseItem {
+    /// Moves the item one tick, if its column is loaded.
+    pub(crate) fn step(&mut self, world: &World, content: &Content) {
+        if world.is_loaded(self.chunk()) {
+            step_item(&mut self.body, TICK_DURATION.as_secs_f64(), world, &content.blocks);
+            self.body.pos.x = world.shape().wrap_x_f64(self.body.pos.x);
+        }
     }
 }
 

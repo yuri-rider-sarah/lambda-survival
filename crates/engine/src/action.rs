@@ -7,13 +7,13 @@
 //! recorded like any others (see [`crate::world::Changes`]).
 
 use crate::interaction;
-use crate::inventory::{Expected, InventoryAction};
+use crate::inventory::{Expected, Inventory, InventoryAction};
 use crate::items::LooseItems;
 use crate::player::{Player, PlayerId, Pose};
 use crate::world::World;
 use lambda_world::{BlockPos, BlockState, Content, Face};
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
     /// Breaks the block at `pos`, which is `block`.
     Break { pos: BlockPos, block: BlockState },
@@ -123,6 +123,29 @@ fn place_block(player: &mut Player, p: Placing, sim: &mut Sim) -> Result<(), Ref
     sim.world.set_block(pos, state).expect("placement checked the block");
     player.inventory.take_held(1);
     Ok(())
+}
+
+/// Does again to `inventory` what an action already accepted once did to its player's
+/// inventory: for a predicting engine, which replays its unconfirmed actions on top of each
+/// inventory the server sends. Only the inventory is touched (what an action throws or drops
+/// is the server's to spawn).
+pub(crate) fn redo_on_inventory(inventory: &mut Inventory, action: &Action, content: &Content) {
+    match *action {
+        Action::Break { block, .. } => {
+            if let Some(drop) = interaction::drops(content, block) {
+                inventory.add(drop, &content.items);
+            }
+        }
+        Action::Place { block, slot, .. } => {
+            let held = inventory.held().and_then(|s| content.items.get(s.item).block());
+            if inventory.selected() == Some(slot) && held == Some(content.blocks.type_of(block)) {
+                inventory.take_held(1);
+            }
+        }
+        Action::Inventory { action, .. } => {
+            inventory.apply(action, &content.items);
+        }
+    }
 }
 
 /// The liquid that flows into a block broken next to it (above or beside), if any. A stand-in

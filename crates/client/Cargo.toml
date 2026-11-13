@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 lambda_world.workspace = true
 lambda_engine.workspace = true
+lambda_net.workspace = true
 log.workspace = true
 env_logger.workspace = true
 anyhow.workspace = true

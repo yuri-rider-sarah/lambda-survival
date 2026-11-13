@@ -166,7 +166,7 @@ pub const fn section_index(x: usize, y: usize, z: usize) -> usize {
 
 /// A face of a block, named by the direction it faces. The order (east, west, north, south, up,
 /// down) is also the order of per-face data everywhere (textures, mesh face indices).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Face {
     East,
     West,

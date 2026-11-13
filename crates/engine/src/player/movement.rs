@@ -53,6 +53,14 @@ impl Movement {
         movement
     }
 
+    /// Puts the body where a pose says it is, at rest.
+    pub fn set_pose(&mut self, pose: super::Pose) {
+        self.body.pos = pose.feet;
+        self.body.state = pose.body;
+        self.body.vel = DVec3::ZERO;
+        self.eye_lag = pose.eye.z - pose.feet.z - pose.body.eye_height();
+    }
+
     /// Where the player sees from.
     pub fn eye(&self) -> DVec3 {
         self.body.pos + DVec3::Z * (self.body.eye_height() + self.eye_lag)

@@ -56,6 +56,8 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
 - `cargo run --release -p lambda_client -- --world <dir> --screenshot out.png --pos x,y,z --look yaw,pitch --time-of-day 0.5 --day-of-year 20`:
   off-screen render, for checking visual changes (`--hud`, `--inventory` and
   `--give item[:count]` show the interface)
-- `cargo run -p lambda_server -- --world <dir>`: dedicated server (console: `help`)
+- `cargo run -p lambda_server -- --world <dir> [--port 24600]`: dedicated server (console:
+  `help`); join with `lambda_client --connect <host[:port]> --name <name>` (add
+  `--simulate-latency <ms>` to try prediction at high latency)
 - `python3 tools/pixelart.py [--sheet sheet.png]`: convert the hand-written pixel art in
   `assets/textures/src/*.txt` to PNGs (the sheet shows each texture tiled 3×3)

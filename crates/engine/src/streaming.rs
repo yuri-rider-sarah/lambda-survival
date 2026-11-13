@@ -5,6 +5,7 @@
 //! radius plus [`UNLOAD_MARGIN`], so moving back and forth across a chunk border doesn't cause
 //! repeated loading and unloading.
 
+use lambda_world::coords::CHUNK_SHIFT;
 use lambda_world::{ChunkPos, WorldShape};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -125,8 +126,20 @@ impl Streamer {
     }
 }
 
+/// The column containing horizontal position `(x, y)`.
+pub fn chunk_at(shape: WorldShape, x: f64, y: f64) -> ChunkPos {
+    shape.canonical_chunk(ChunkPos::new((x.floor() as i32) >> CHUNK_SHIFT, (y.floor() as i32) >> CHUNK_SHIFT))
+}
+
+/// Whether `p` lies within `radius` chunks of `center`, around the cylinder.
+pub fn in_disc(shape: WorldShape, center: ChunkPos, p: ChunkPos, radius: i32) -> bool {
+    let dx = shape.delta_chunk_x(center.x, p.x);
+    let dy = p.y - center.y;
+    dx * dx + dy * dy <= radius * radius
+}
+
 /// Chunk offsets within a disc of `radius`, nearest first.
-pub(crate) fn disc_offsets(radius: i32) -> Vec<(i32, i32)> {
+pub fn disc_offsets(radius: i32) -> Vec<(i32, i32)> {
     let mut v: Vec<_> = (-radius..=radius)
         .flat_map(|dy| (-radius..=radius).map(move |dx| (dx, dy)))
         .filter(|&(dx, dy)| dx * dx + dy * dy <= radius * radius)

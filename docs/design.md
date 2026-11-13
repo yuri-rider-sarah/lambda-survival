@@ -57,20 +57,21 @@ Pillars:
 A Cargo workspace. Crates depend only on the public APIs of crates below them.
 
 ```
-lambda_client ──┐
-                ├──> lambda_engine ──┬─> lambda_worldgen ─┐
-lambda_server ──┘                    └─> lambda_save ─────┴──> lambda_world
+lambda_client ──┬──> lambda_net ──┐
+lambda_server ──┘                 └──> lambda_engine ──┬─> lambda_worldgen ─┐
+                                                       └─> lambda_save ─────┴──> lambda_world
 ```
 
-(The client and server also use `lambda_world` directly.)
+(The client and server also use `lambda_engine` and `lambda_world` directly.)
 
 | Crate             | Responsibility |
 |-------------------|----------------|
 | `lambda_world`    | The world's data model: coordinates and world shape, block and item registries (and item stacks), the content loader, chunk data structures, time units. No rules, no I/O apart from parsing embedded content. |
 | `lambda_save`     | World metadata, chunk serialisation (codec + migrations), the chunk store backend. |
 | `lambda_worldgen` | The `WorldGenerator` trait, generation passes, and the noise and climate/geology models. |
-| `lambda_engine`   | The world and everything that happens in it (§8): loaded columns and their light, chunk loading/generation/saving, the rules (physics, inventories, breaking and placing), players and their actions, loose items, ticking. |
-| `lambda_server`   | The dedicated server: an engine ticking on its own, with a console. Accepts no connections yet (§12). |
+| `lambda_engine`   | The world and everything that happens in it (§8): loaded columns and their light, chunk loading/generation/saving, the rules (physics, inventories, breaking and placing), players and their actions, loose items, ticking. Also the client's predicting `Replica` (§12). |
+| `lambda_net`      | Multiplayer (§12): the protocol, links (QUIC, or in memory with simulated latency), the server's host and the client's remote session. |
+| `lambda_server`   | The dedicated server: an engine ticking on its own, with a console, hosting players over QUIC. |
 | `lambda_client`   | The interface (§9): window, input, rendering (wgpu + winit), sky, the inventory screen. Single-player runs an engine in the same process. |
 
 **Engine and interface.** The engine owns the world and its rules; the interface only
@@ -490,7 +491,8 @@ block-update code must not assume that simulation requires loaded chunks.
 
 ## 12. Engine, interface and synchronisation (milestone 5, in progress)
 
-The plan for multiplayer, on the engine/interface split of §3 (phase 1, done). Goals:
+Multiplayer, on the engine/interface split of §3. Phases 1–3 are done (see the plan at the
+end, and "As built" for where the implementation differs from the plan). Goals:
 
 - Single-player has **no synchronisation at all**, so it can't have synchronisation bugs.
 - Multiplayer stays smoothly playable at high latency, especially with no other players nearby.
@@ -542,13 +544,14 @@ The plan for multiplayer, on the engine/interface split of §3 (phase 1, done). 
   riding along in its regular messages, with an explicit rejection for each refused action.
 - The predicting engine keeps the deltas of unacknowledged actions in a side map by object.
   Ordinary world reads never consult it; only incoming server messages do, which are rare by
-  comparison. When the server changes an object with pending deltas, they are rolled back
-  (newest first) before applying the server's change; the server's later messages say whether
-  our action happened after all. (Refinement if contention ever matters: re-apply the
-  still-pending actions whose expectations still hold, which avoids flicker.) An ack covering an
-  action discards its deltas without touching the world.
+  comparison. A server change to an object is as of the actions its update acknowledges, so
+  it is compared with the prediction as of those actions. Usually they agree: that confirms
+  the prediction and touches nothing. If they disagree, the server's state replaces the
+  prediction, with the deltas of actions the server hasn't processed yet kept on top where
+  they still fit (the server will refuse the others). An ack covering an action discards its
+  deltas without touching the world.
 - Server changes to objects with nothing pending simply apply.
-- **Inventories** work the same way (already implemented: `client::inventory`). An item
+- **Inventories** work the same way (`Replica`: the server's copy with pending actions redone). An item
   arriving in the inventory during sorting lands in the server's copy and the pending clicks
   replay on top; a click whose expected contents no longer match is refused by both sides.
 - **Predicted simulation** (later: circuits, mobs with the server's RNG state) runs locally
@@ -616,6 +619,52 @@ predicted.
   messages carry runtime ids.
 - Block changes from one tick go in one message, grouped by column (no added latency).
 
+### As built (phase 3)
+
+- **Crates:** the predicting engine is `lambda_engine::Replica`; `lambda_net` holds the
+  protocol (`protocol`), links (`link`, `quic`), the server's side (`host::Host`, driving an
+  `Engine` with players whose `Control` is `Remote`) and the client's (`remote::Remote`,
+  driving a `Replica`). The client's `session` picks single-player or a server.
+- **Messages** (postcard): the client sends `Hello` (protocol version, content fingerprint,
+  name, load radius), its pose every tick as a datagram, and its numbered actions on the
+  stream. The server answers `Welcome` (world shape, server tick, the player as saved) or
+  `Refused`, then sends one `Update` per tick: columns (in the save format, which names its
+  blocks), unloaded columns, block changes, the inventory if it changed, item changes, the
+  rejected actions, the last action processed, and the last pose applied with its client and
+  server ticks.
+- **Content check:** `Content::fingerprint` (FNV-1a of the content sources) must match.
+- **Server:** a client's actions are applied as they arrive (between ticks), so their
+  changes go out in that tick's update together with the acknowledgement. Columns: at most 16
+  per tick per client, none while more than 1 MB waits to be sent to it. Moving items' motion
+  goes out at 10 Hz; new items, and items whose stack changed, at once.
+- **Client:** the replica records each accepted action's block changes and provisional items
+  (ids from 2⁶³ up). A server block state is as of the actions up to the update's
+  acknowledgement, so it is compared with the prediction as of those actions, not with what
+  the client shows (which may include later actions): usually they agree, which confirms the
+  prediction and changes nothing. (Comparing with what the client shows would make a block
+  placed and broken again before the server confirmed the place reappear for a round trip.)
+  If they disagree, the server's state replaces the prediction, and later pending actions'
+  changes to the block are kept where they still fit (the server will refuse the others).
+  A rejection undoes the action (each block it changed is predicted again from before it,
+  with later pending changes kept where they fit); an acknowledgement drops it and its
+  provisional items (the server's real items arrive in the same update). The inventory is the
+  server's (as of the update's acknowledgement) with the pending actions it doesn't include
+  redone on top (`action::redo_on_inventory`).
+- **Lead:** sampled from every update (the last pose's client tick against the server tick it
+  was applied at); the estimate is the minimum over the last second plus 2 ticks. Items from
+  the server are simulated forward by `client tick − (server tick − lead)` (at most 60 ticks).
+  The client's game time is its tick plus the lead.
+- **Transport:** QUIC via `quinn` on a Tokio thread; one bidirectional stream (frames: `u32`
+  length + message) and datagrams. The server makes a self-signed certificate at start and
+  clients accept any: encrypted, but the server isn't authenticated. Port 24600 by default.
+- **Links** can delay everything both ways (`--simulate-latency`; the multiplayer tests run
+  over in-memory links with 50 ms each way).
+- **Not yet:** the lead is used as estimated, without smoothing (it jumps when it changes);
+  pickups and despawning aren't predicted (items vanish when the server says so); the server
+  sends at the full tick rate (no separate network rate); columns are encoded on the server's
+  tick thread; other players aren't shown (phase 4); poses and break times aren't validated
+  (phase 5); clients can't run admin commands.
+
 ### Plan
 
 1. ~~**Single-player on the new architecture:** the engine (world, light, rules, player and
@@ -623,8 +672,8 @@ predicted.
    protocol.~~ Done. The old in-process protocol (and the client's inventory replay, which
    phase 3 will generalise) is in the git history.
 2. ~~**Player persistence:** pose and inventory saved by name.~~ Done.
-3. **Networking:** serialisation, QUIC transport, handshake, the dedicated server accepting
-   connections; the predicting engine with acks, rollback, tick stamps and lead.
+3. ~~**Networking:** serialisation, QUIC transport, handshake, the dedicated server accepting
+   connections; the predicting engine with acks, rollback, tick stamps and lead.~~ Done.
 4. **Other players:** per-tick poses, appearance broadcast, jitter buffer.
 5. **Validation:** movement, breaking, corrections with teleport acks.
 

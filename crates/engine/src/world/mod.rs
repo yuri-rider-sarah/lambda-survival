@@ -22,7 +22,10 @@ use light::Lighter;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// Time per tick spent lighting newly loaded columns (lighting a column takes about 3 ms).
+pub(crate) const LIGHT_BUDGET: Duration = Duration::from_millis(4);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum BlockAccessError {
@@ -226,7 +229,7 @@ impl World {
     }
 
     /// Lights waiting columns, oldest first, until `deadline` (at least one, if any wait).
-    pub(crate) fn light_pending(&mut self, deadline: Instant) {
+    fn light_pending(&mut self, deadline: Instant) {
         while let Some(pos) = self.unlit.pop_front() {
             self.lighter(false).light_new_column(pos);
             self.changes.lit.push(pos);
@@ -244,6 +247,21 @@ impl World {
             self.lighter(false).light_new_column(pos);
             self.changes.lit.push(pos);
         }
+    }
+
+    /// How many block changes have been recorded since the changes were last taken.
+    pub(crate) fn block_change_count(&self) -> usize {
+        self.changes.blocks.len()
+    }
+
+    /// The block changes recorded after the first `n`.
+    pub(crate) fn block_changes_after(&self, n: usize) -> &[BlockChange] {
+        &self.changes.blocks[n..]
+    }
+
+    /// Lights waiting columns within this tick's budget.
+    pub(crate) fn light_for_a_tick(&mut self) {
+        self.light_pending(Instant::now() + LIGHT_BUDGET);
     }
 
     /// The changes since the last call.
@@ -328,7 +346,7 @@ mod tests {
         let pos = ChunkPos::new(0, 0);
         assert!(w.is_loaded(pos) && !w.is_lit(pos));
         assert_eq!(w.light(BlockPos::new(1, 1, 1)), 0);
-        w.light_pending(Instant::now());
+        w.light_for_a_tick();
         assert!(w.is_lit(pos));
         assert_eq!(w.light(BlockPos::new(1, 1, 1)), FULL_SKY);
         assert_eq!(w.take_changes().lit, vec![pos]);

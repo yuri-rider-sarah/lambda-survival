@@ -10,7 +10,7 @@ use lambda_world::ItemRegistry;
 
 impl Player {
     /// The player as saved.
-    pub(crate) fn record(&self, items: &ItemRegistry) -> PlayerRecord {
+    pub fn record(&self, items: &ItemRegistry) -> PlayerRecord {
         let pose = self.pose();
         PlayerRecord {
             feet: pose.feet.to_array(),
