@@ -58,7 +58,7 @@ pub fn step_item(item: &mut ItemBody, dt: f64, world: &impl BlockSource, blocks:
     let (gravity, drag) =
         if in_liquid { (GRAVITY * LIQUID_GRAVITY_FACTOR, LIQUID_DRAG) } else { (GRAVITY, ITEM_AIR_DRAG) };
     item.vel.z = (item.vel.z - gravity * dt).max(-TERMINAL_VELOCITY);
-    item.vel *= (-drag * dt).exp();
+    item.vel *= libm::exp(-drag * dt);
     if item.on_ground {
         let horizontal = item.vel.truncate();
         let slowed = horizontal.length() - ITEM_FRICTION * GRAVITY * dt;

@@ -23,7 +23,9 @@ thiserror = "2"
 log = "0.4"
 env_logger = "0.11"
 anyhow = "1"
-glam = { version = "0.34", features = ["serde"] }
+# `libm`: the same transcendental maths on every platform (see docs/design.md §12, Players).
+glam = { version = "0.34", features = ["serde", "libm"] }
+libm = "0.2"
 crossbeam-channel = "0.5"
 rustc-hash = "2"
 ctrlc = "3"

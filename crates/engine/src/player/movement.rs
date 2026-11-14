@@ -90,7 +90,7 @@ impl Movement {
     /// Advances by `dt` seconds. `yaw` is the look direction (radians, counter-clockwise from
     /// east).
     pub fn tick(&mut self, dt: f64, input: MoveInput, yaw: f32, world: &World) {
-        let (sin, cos) = (yaw as f64).sin_cos();
+        let (sin, cos) = libm::sincos(yaw as f64);
         let forward = DVec2::new(cos, sin);
         let right = DVec2::new(sin, -cos);
         let direction = (forward * input.forward as f64 + right * input.right as f64).normalize_or_zero();
@@ -113,7 +113,7 @@ impl Movement {
                     // Keep the eyes where they were (give or take this tick's movement).
                     self.eye_lag = eye - self.body.pos.z - self.body.eye_height();
                 }
-                self.eye_lag *= (-dt / EYE_HEIGHT_SMOOTHING).exp();
+                self.eye_lag *= libm::exp(-dt / EYE_HEIGHT_SMOOTHING);
             }
         }
         let shape = world.shape();

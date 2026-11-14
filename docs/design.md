@@ -638,10 +638,9 @@ else can predict.
   client and server must compute bit-identical results from the same inputs and world. Basic
   floating-point arithmetic and `sqrt` are exact under IEEE 754; transcendental functions
   (`exp`, `sin_cos`, …) come from the platform's maths library and can differ between
-  platforms. Simulated code uses the `libm` crate (a pure-Rust port of musl's libm, the same
-  on every platform) instead, enforced with clippy's `disallowed_methods`; glam's `libm`
-  feature does the same for glam. Today's uses: `exp` in item drag, liquid drag and eye
-  smoothing; `sin_cos` for the movement direction and the look vector.
+  platforms. The engine uses the `libm` crate (a pure-Rust port of musl's libm, the same on
+  every platform) instead, enforced with clippy's `disallowed_methods`
+  (`crates/engine/clippy.toml`); glam's `libm` feature does the same for glam.
 - **Other players:** the server broadcasts every tick what others need to draw them:
   position, look, body state, held item (from the server's inventory, so it can't be faked),
   swinging and breaking. A small jitter buffer (2–3 ticks, adapting to measured jitter) keeps

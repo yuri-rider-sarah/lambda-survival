@@ -83,8 +83,8 @@ pub struct Appearance {
 impl Pose {
     /// Unit vector in the direction the player looks.
     pub fn look(&self) -> DVec3 {
-        let (sy, cy) = (self.yaw as f64).sin_cos();
-        let (sp, cp) = (self.pitch as f64).sin_cos();
+        let (sy, cy) = libm::sincos(self.yaw as f64);
+        let (sp, cp) = libm::sincos(self.pitch as f64);
         DVec3::new(cp * cy, cp * sy, sp)
     }
 }

@@ -35,7 +35,7 @@ pub(super) fn vertical(body: &mut Body, intent: MoveIntent, dt: f64) {
     if intent.vertical.wants_down() {
         body.vel.z -= SWIM_DOWN_ACCELERATION * dt;
     }
-    body.vel.z *= (-LIQUID_DRAG * dt).exp();
+    body.vel.z *= libm::exp(-LIQUID_DRAG * dt);
 }
 
 /// Upward speed a swimmer kicks off the ground with (blocks/s): a jump, slowed by the liquid.

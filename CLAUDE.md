@@ -19,6 +19,9 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
 - Changes to the network messages require a new `PROTOCOL_VERSION` in the development range
   (see `crates/net/src/protocol.rs`); a release sets the next released number.
 - World generation passes must be pure, order-independent functions of seed + position.
+- Engine maths must give bit-identical results on every platform (predictions are compared
+  exactly): use `libm` for transcendental functions, never `f64::exp`, `sin_cos` etc.
+  (enforced by `crates/engine/clippy.toml`).
 - Adding a block: add an entry to `assets/content/blocks.ron` plus its 16×16 PNG texture(s)
   under `assets/textures/block/` (picked up automatically at build time). Adding a non-block
   item: an entry in `assets/content/items.ron` plus a texture under `assets/textures/item/`.
