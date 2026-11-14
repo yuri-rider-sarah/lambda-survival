@@ -16,10 +16,15 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
   subtract raw X coordinates.
 - Never persist runtime ids (`BlockState`, `BlockTypeId`, `ItemId`). Persist string names.
 - Changes to the save format require bumping the relevant version and adding a migration.
+- Changes to the network messages require a new `PROTOCOL_VERSION` in the development range
+  (see `crates/net/src/protocol.rs`); a release sets the next released number.
 - World generation passes must be pure, order-independent functions of seed + position.
 - Adding a block: add an entry to `assets/content/blocks.ron` plus its 16×16 PNG texture(s)
   under `assets/textures/block/` (picked up automatically at build time). Adding a non-block
   item: an entry in `assets/content/items.ron` plus a texture under `assets/textures/item/`.
+- Entity models (players, later mobs) use pixels about the size of blocks' (1/16 block; a
+  small scale to fit a body's box is fine). Players have Minecraft's proportions and skin
+  layout, so existing skins work.
 - Visuals simulate real-world physics (optics, light transport) with simple models wherever
   that's reasonable, with constants near real physical values, instead of hand-tuned looks.
 - If work on one system keeps fighting another (its limits, rules or data model), consider

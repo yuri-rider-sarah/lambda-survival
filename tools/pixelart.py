@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Converts hand-written pixel art (assets/textures/src/*.txt) into PNG textures.
 
+Textures are 16×16, except in skin.txt: player skins, 64×64, laid out as Minecraft's.
+
 Source format:
 
     # comment
@@ -12,7 +14,7 @@ Source format:
 
 Usage: python3 tools/pixelart.py [--sheet out.png]
 Writes assets/textures/<dir>/<name>.png for every texture in assets/textures/src/<dir>.txt.
-The sheet shows each texture tiled 3×3 to make repetition visible.
+The sheet shows each texture tiled 3×3 to make repetition visible (skins once, untiled).
 """
 
 import re
@@ -23,10 +25,12 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent / "assets" / "textures"
 N = 16
+# Texture size by source file, where not N.
+SIZES = {"skin": 64}
 COLOR = re.compile(r"^\s+(\S)\s+([0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?)\s*$")
 
 
-def parse(path):
+def parse(path, n):
     palettes, textures = {}, {}
     current, kind = None, None
     for lineno, raw in enumerate(path.read_text().splitlines(), 1):
@@ -53,12 +57,12 @@ def parse(path):
         if kind != "texture":
             raise SystemExit(f"{where}: pixel row outside a texture")
         row = line.strip()
-        if len(row) != N:
-            raise SystemExit(f"{where}: row has {len(row)} pixels, expected {N}")
+        if len(row) != n:
+            raise SystemExit(f"{where}: row has {len(row)} pixels, expected {n}")
         current["rows"].append(row)
     for name, t in textures.items():
-        if len(t["rows"]) != N:
-            raise SystemExit(f"{t['where']}: texture `{name}` has {len(t['rows'])} rows, expected {N}")
+        if len(t["rows"]) != n:
+            raise SystemExit(f"{t['where']}: texture `{name}` has {len(t['rows'])} rows, expected {n}")
         for row in t["rows"]:
             for ch in row:
                 if ch not in t["colors"]:
@@ -67,7 +71,8 @@ def parse(path):
 
 
 def render(t):
-    img = Image.new("RGBA", (N, N))
+    n = len(t["rows"])
+    img = Image.new("RGBA", (n, n))
     for y, row in enumerate(t["rows"]):
         for x, ch in enumerate(row):
             img.putpixel((x, y), t["colors"][ch])
@@ -81,7 +86,7 @@ def main():
     for src in sorted((ROOT / "src").glob("*.txt")):
         out = ROOT / src.stem
         out.mkdir(exist_ok=True)
-        for name, t in parse(src).items():
+        for name, t in parse(src, SIZES.get(src.stem, N)).items():
             img = render(t)
             img.save(out / f"{name}.png")
             images[name] = img
@@ -92,9 +97,12 @@ def main():
         s = Image.new("RGBA", (cols * cell, rows * cell), (60, 60, 60, 255))
         for i, img in enumerate(images.values()):
             tile = Image.new("RGBA", (N * tiles, N * tiles))
-            for ty in range(tiles):
-                for tx in range(tiles):
-                    tile.paste(img, (tx * N, ty * N))
+            if img.width == N:
+                for ty in range(tiles):
+                    for tx in range(tiles):
+                        tile.paste(img, (tx * N, ty * N))
+            else:
+                tile.paste(img.resize((N * tiles,) * 2, Image.NEAREST), (0, 0))
             tile = tile.resize((N * tiles * scale,) * 2, Image.NEAREST)
             s.alpha_composite(tile, ((i % cols) * cell + 4, (i // cols) * cell + 4))
         s.save(sheet)

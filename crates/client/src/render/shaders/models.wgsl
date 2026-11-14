@@ -1,8 +1,13 @@
-// Item models (loose items in the world, the item in the player's hand): quads facing any
-// direction, lit like terrain from the light engine's levels where the item is.
+// Models (loose items, other players and what they hold, the item in the player's hand): quads
+// facing any direction, lit like terrain from the light engine's levels where the model is.
 
 @group(0) @binding(1) var block_textures: texture_2d_array<f32>;
 @group(0) @binding(2) var block_sampler: sampler;
+@group(0) @binding(3) var skin_textures: texture_2d_array<f32>;
+
+// Set in a vertex's layer when it is a layer of the skin array (`SKIN_LAYER` in
+// `render/model_pass.rs`).
+const SKIN_LAYER: u32 = 0x10000u;
 
 struct VertexIn {
     // Camera-relative position.
@@ -14,6 +19,7 @@ struct VertexIn {
     @location(3) levels: vec2<f32>,
     // Depth below a liquid surface (blocks), or -1 if the item is not in a liquid.
     @location(4) water_depth: f32,
+    // Texture layer, with SKIN_LAYER set for the skin array.
     @location(5) layer: u32,
 };
 
@@ -42,7 +48,11 @@ fn vs_main(in: VertexIn) -> VertexOut {
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    let c = textureSample(block_textures, block_sampler, in.uv, in.layer);
+    // Both sampled, so the sampling stays in uniform control flow.
+    let layer = in.layer & (SKIN_LAYER - 1u);
+    let block = textureSample(block_textures, block_sampler, in.uv, layer);
+    let skin = textureSample(skin_textures, block_sampler, in.uv, layer);
+    let c = select(block, skin, (in.layer & SKIN_LAYER) != 0u);
     if c.a < CUTOUT_THRESHOLD {
         discard;
     }

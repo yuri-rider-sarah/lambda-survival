@@ -11,14 +11,20 @@
 
 use lambda_engine::inventory::Inventory;
 use lambda_engine::player::Pose;
-use lambda_engine::replica::ItemChange;
+use lambda_engine::replica::{ItemChange, PlayerChange};
 use lambda_engine::{Action, PlayerId};
 use lambda_save::PlayerRecord;
 use lambda_world::{BlockPos, BlockState, ChunkPos, WorldShape};
 use serde::{Deserialize, Serialize};
 
-/// Changes when the game's version does, if the messages changed.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Development protocol versions are this and up; released ones are below.
+const DEV_PROTOCOL: u32 = 1 << 31;
+/// Changes with the messages, so that a client and server that don't speak the same protocol
+/// refuse each other instead of misreading messages. A released game version gets the next
+/// number below [`DEV_PROTOCOL`]. Between releases, every commit that changes the messages
+/// sets it to a new value in the development range (any value not used lately; they needn't be
+/// unique, as no release uses them), and the release sets it to the next released number.
+pub const PROTOCOL_VERSION: u32 = DEV_PROTOCOL + 1;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ClientMessage {
@@ -66,4 +72,6 @@ pub struct Update {
     pub acknowledged: u32,
     /// The latest pose applied: its client tick and the server tick it was applied at.
     pub pose_applied: Option<(u64, u64)>,
+    /// Other players in view: entering, how they look (when that changed), leaving.
+    pub players: Vec<PlayerChange>,
 }

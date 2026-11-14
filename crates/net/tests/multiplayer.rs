@@ -289,3 +289,71 @@ fn the_clock_keeps_pace_through_a_stall() {
     }
     assert!((lead(&client) - before).abs() <= 2, "the lead stays put: {before} → {}", lead(&client));
 }
+
+#[test]
+fn players_see_each_other() {
+    use lambda_engine::PlayerInput;
+    use lambda_engine::inventory::{Click, HOTBAR_START};
+    use lambda_engine::player::{HandInput, MoveMode};
+    let content = Content::load_default().unwrap();
+    let server = Server::start(&content);
+    let granite = content.blocks.default_state_of("granite");
+    let floor = BlockPos::new(18, 16, 100);
+    let mut ann = Remote::join(server.connect(), content.clone(), "Ann", 1).unwrap();
+    // (Once the column has loaded.)
+    while !server.run(move |e| e.world_mut().set_block(floor, granite).is_ok()) {
+        std::thread::sleep(TICK_DURATION);
+    }
+    server.run(|e| e.execute(lambda_engine::Command::Give { item: "dirt".into(), count: 1 }).unwrap());
+    let mut bob = Remote::join(server.connect(), content.clone(), "Bob", 1).unwrap();
+    // Ann hovers by the block, looking down at it.
+    let eye = DVec3::new(18.5, 16.5, 102.62);
+    let player = ann.replica_mut().player_mut();
+    player.set_mode(MoveMode::Fly);
+    player.place_eye(eye);
+    let mut pacer = Pacer::new();
+    let mut tick_both = |ann: &mut Remote, bob: &mut Remote| {
+        ann.tick().unwrap();
+        bob.tick().unwrap();
+        pacer.wait();
+    };
+    let start = Instant::now();
+    while ann.replica().player().inventory().slot(0).is_none() || ann.replica().world().block(floor) != Ok(granite) {
+        tick_both(&mut ann, &mut bob);
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+    }
+    let r = ann.replica_mut();
+    r.inventory_action(InventoryAction::Click { slot: 0, button: Click::Primary }).unwrap();
+    r.inventory_action(InventoryAction::Click { slot: HOTBAR_START as u8, button: Click::Primary }).unwrap();
+    // Ann starts breaking the block (slowly: granite takes a while).
+    let dig =
+        PlayerInput { hands: HandInput { breaking: true, placing: false }, pitch: -1.5, ..PlayerInput::default() };
+    ann.replica_mut().set_input(dig);
+
+    // Bob sees her there, holding the dirt, breaking the block.
+    let dirt = content.items.by_name("dirt").unwrap();
+    let start = Instant::now();
+    loop {
+        tick_both(&mut ann, &mut bob);
+        let seen = bob.replica().others(bob.replica().clock() as f64);
+        if let [(id, appearance)] = seen[..]
+            && appearance.held == Some(dirt)
+            && appearance.pose.breaking.is_some_and(|b| b.pos == floor)
+        {
+            assert_eq!(bob.replica().other_name(id), Some("Ann"));
+            assert!((appearance.pose.eye - eye).length() < 1e-6, "{:?}", appearance.pose.eye);
+            assert!(appearance.pose.swing.is_some(), "swinging while breaking");
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "Bob sees {seen:?}");
+    }
+
+    // Once she leaves, she's gone.
+    drop(ann);
+    let start = Instant::now();
+    while !bob.replica().others(bob.replica().clock() as f64).is_empty() {
+        bob.tick().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(10), "Ann is still there");
+        std::thread::sleep(TICK_DURATION);
+    }
+}

@@ -7,7 +7,7 @@
 //! between the last two ticks so movement looks smooth at any frame rate.
 
 use crate::camera::Camera;
-use crate::render::{HeldItem, Hud, Scene, Selection};
+use crate::render::{HeldItem, Hud, Scene};
 use crate::session::Session;
 use crate::sky::{self, Sky, SolarTime};
 use glam::DVec3;
@@ -177,24 +177,28 @@ impl Game {
 
     /// What to draw besides the world.
     pub fn scene(&self, interface: Interface) -> Scene<'_> {
+        let clock = self.clock();
+        let world = self.world();
+        let player = self.player();
+        let players = self.session.others(clock);
+        // Cracks on every block being broken, by anyone.
+        let breaking = players.iter().map(|(_, a)| a.pose.breaking).chain([player.breaking()]).flatten();
+        let cracks = breaking.filter_map(|b| Some((b.pos, b.progress(world)?))).collect();
         let mut scene = Scene {
             loose_items: self.session.loose_items(),
+            players,
             selection: None,
+            cracks,
             held: None,
             hud: None,
-            clock: self.clock(),
+            clock,
         };
         if interface == Interface::Hidden {
             return scene;
         }
-        let player = self.player();
         let inventory = player.inventory();
         scene.held = inventory.held().map(|stack| HeldItem { item: stack.item, swing: player.swing() });
-        let world = self.world();
-        scene.selection = player.target().map(|hit| {
-            let pos = world.shape().canonical_block(hit.pos);
-            Selection { pos, breaking: player.breaking(world).filter(|&(p, _)| p == pos).map(|(_, f)| f) }
-        });
+        scene.selection = player.target().map(|hit| world.shape().canonical_block(hit.pos));
         let screen = match interface {
             Interface::Inventory { mouse } => Some(mouse),
             _ => None,

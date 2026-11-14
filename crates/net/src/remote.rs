@@ -127,6 +127,7 @@ impl Remote {
             inventory: update.inventory,
             items: update.items,
             pose_applied: update.pose_applied,
+            players: update.players,
         });
         Ok(())
     }

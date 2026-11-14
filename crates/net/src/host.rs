@@ -5,6 +5,11 @@
 //! its connection keeps up) and told to drop those beyond the radius plus
 //! [`UNLOAD_MARGIN`]. Every tick it gets one [`Update`] with what changed in its view, its
 //! inventory if that changed, and which of its actions were processed.
+//!
+//! Other players in a client's view are sent as they look (pose and held item) whenever that
+//! changes, stamped with the tick of their own client's clock that the pose is from (see
+//! `lambda_engine::replica`'s `others` for why). A player is shown once their client has sent
+//! a pose.
 
 use crate::link::{Delivery, Link, LinkError};
 use crate::protocol::{ClientMessage, PROTOCOL_VERSION, ServerMessage, Update};
@@ -12,7 +17,8 @@ use crossbeam_channel::Receiver;
 use lambda_engine::inventory::Inventory;
 use lambda_engine::items::EntityId;
 use lambda_engine::physics::ItemBody;
-use lambda_engine::replica::ItemChange;
+use lambda_engine::player::Appearance;
+use lambda_engine::replica::{ItemChange, PlayerChange};
 use lambda_engine::streaming::{UNLOAD_MARGIN, chunk_at, disc_offsets, in_disc};
 use lambda_engine::{Changes, Control, Engine, PlayerId};
 use lambda_save::codec;
@@ -56,6 +62,8 @@ struct Session {
     rejected: Vec<u32>,
     /// The latest pose's client tick, and the server tick it was applied at.
     pose: Option<(u64, u64)>,
+    /// Other players the client knows about, with how they looked when last sent.
+    others: FxHashMap<PlayerId, Appearance>,
 }
 
 pub struct Host {
@@ -98,9 +106,16 @@ impl Host {
 
     /// Sends each client what changed in its view during the tick that made `changes`.
     pub fn send(&mut self, engine: &Engine, changes: &Changes) {
+        // Each player's latest pose's tick on their client's clock.
+        let pose_ticks: FxHashMap<PlayerId, u64> = self
+            .connections
+            .iter()
+            .filter_map(|c| c.session.as_ref())
+            .filter_map(|s| Some((s.player, s.pose?.0)))
+            .collect();
         for connection in &mut self.connections {
             if let Some(session) = &mut connection.session {
-                let update = session.update(engine, changes, connection.link.backlog());
+                let update = session.update(engine, changes, &pose_ticks, connection.link.backlog());
                 connection.link.send(Delivery::Reliable, &ServerMessage::Update(Box::new(update)));
             }
         }
@@ -135,6 +150,7 @@ fn handle(connection: &mut Connection, message: ClientMessage, engine: &mut Engi
                 acknowledged: 0,
                 rejected: Vec::new(),
                 pose: None,
+                others: FxHashMap::default(),
             });
         }
         (ClientMessage::Pose { tick, pose }, Some(session)) => {
@@ -171,9 +187,16 @@ fn leave(connection: &mut Connection, engine: &mut Engine) {
 }
 
 impl Session {
-    /// The update for the tick that made `changes`. `backlog` is how much is still waiting to
-    /// be sent to the client (bytes).
-    fn update(&mut self, engine: &Engine, changes: &Changes, backlog: usize) -> Update {
+    /// The update for the tick that made `changes`. `pose_ticks` has each player's latest
+    /// pose's client tick; `backlog` is how much is still waiting to be sent to the client
+    /// (bytes).
+    fn update(
+        &mut self,
+        engine: &Engine,
+        changes: &Changes,
+        pose_ticks: &FxHashMap<PlayerId, u64>,
+        backlog: usize,
+    ) -> Update {
         let world = engine.world();
         let shape = world.shape();
         let player = engine.player(self.player).expect("a session's player is in the game");
@@ -247,6 +270,37 @@ impl Session {
             }
             self.items.insert(id, (stack, body));
         }
+
+        update.players = self.players(engine, pose_ticks);
         update
+    }
+
+    /// What changed about the other players in view.
+    fn players(&mut self, engine: &Engine, pose_ticks: &FxHashMap<PlayerId, u64>) -> Vec<PlayerChange> {
+        let shape = engine.world().shape();
+        let visible: FxHashMap<PlayerId, (&str, u64, Appearance)> = engine
+            .players()
+            .filter(|p| p.id() != self.player)
+            .filter(|p| self.sent.contains(&chunk_at(shape, p.body().pos.x, p.body().pos.y)))
+            .filter_map(|p| Some((p.id(), (p.name(), *pose_ticks.get(&p.id())?, p.appearance()))))
+            .collect();
+        let mut changes = Vec::new();
+        self.others.retain(|id, _| {
+            let keep = visible.contains_key(id);
+            if !keep {
+                changes.push(PlayerChange::Left(*id));
+            }
+            keep
+        });
+        for (&id, &(name, tick, appearance)) in &visible {
+            match self.others.get(&id) {
+                None => changes.push(PlayerChange::Entered { id, name: name.to_owned() }),
+                Some(last) if *last == appearance => continue,
+                Some(_) => {}
+            }
+            changes.push(PlayerChange::Seen { id, tick, appearance });
+            self.others.insert(id, appearance);
+        }
+        changes
     }
 }

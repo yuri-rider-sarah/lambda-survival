@@ -7,6 +7,7 @@ use crate::physics::{BlockSource, Body};
 use crate::raycast::RayHit;
 use crate::world::World;
 use glam::DVec3;
+use lambda_world::time::TICK_DURATION;
 use lambda_world::{BlockPos, BlockTypeId};
 
 /// After breaking a block that breaks instantly, how long until breaking the next one starts
@@ -25,6 +26,27 @@ pub struct HandInput {
     pub placing: bool,
 }
 
+/// A block being broken: where, and for how many ticks the button has been held on it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Breaking {
+    pub pos: BlockPos,
+    pub ticks: u32,
+}
+
+impl Breaking {
+    /// How long the button has been held on the block (s).
+    pub fn seconds(&self) -> f64 {
+        self.ticks as f64 * TICK_DURATION.as_secs_f64()
+    }
+
+    /// How far along breaking the block in `world` is (0–1), if it can be broken.
+    pub fn progress(&self, world: &World) -> Option<f32> {
+        let state = world.block_at(self.pos)?;
+        let total = interaction::break_time(world.blocks(), state)?;
+        Some(if total > 0.0 { (self.seconds() / total).min(1.0) as f32 } else { 1.0 })
+    }
+}
+
 /// What the player holds that can be placed: the hotbar slot and the block it places.
 #[derive(Copy, Clone, Debug)]
 pub(super) struct HeldBlock {
@@ -36,8 +58,7 @@ pub(super) struct HeldBlock {
 pub(super) struct Hands {
     /// The block aimed at.
     target: Option<RayHit>,
-    /// The block being broken, and for how long so far (s).
-    breaking: Option<(BlockPos, f64)>,
+    breaking: Option<Breaking>,
     /// Time left before breaking can start again (s).
     cooldown: f64,
     /// While placing is held, time left until it repeats (s).
@@ -52,12 +73,9 @@ impl Hands {
         self.target
     }
 
-    /// The block being broken and how far along it is (0–1).
-    pub fn breaking(&self, world: &World) -> Option<(BlockPos, f32)> {
-        let (pos, spent) = self.breaking?;
-        let state = world.block_at(pos)?;
-        let total = interaction::break_time(world.blocks(), state)?;
-        Some((pos, if total > 0.0 { (spent / total).min(1.0) as f32 } else { 1.0 }))
+    /// The block being broken.
+    pub fn breaking(&self) -> Option<Breaking> {
+        self.breaking
     }
 
     /// How far through a swing the arm is (0–1), if swinging.
@@ -65,17 +83,23 @@ impl Hands {
         self.swing.map(|t| (t / SWING_DURATION) as f32)
     }
 
-    /// Advances by `dt` seconds, aiming from `eye` along `look`, holding `held` (if it places a
+    /// Takes on what another engine says the hands are doing (for a player controlled there).
+    pub fn set(&mut self, breaking: Option<Breaking>, swing: Option<f32>) {
+        self.breaking = breaking;
+        self.swing = swing.map(|s| s as f64 * SWING_DURATION);
+    }
+
+    /// Advances one tick, aiming from `eye` along `look`, holding `held` (if it places a
     /// block). Returns the actions taken.
     pub fn tick(
         &mut self,
-        dt: f64,
         input: HandInput,
         (eye, look): (DVec3, DVec3),
         world: &World,
         body: &Body,
         held: Option<HeldBlock>,
     ) -> Vec<Action> {
+        let dt = TICK_DURATION.as_secs_f64();
         let blocks = world.blocks();
         let shape = world.shape();
         let mut out = Vec::new();
@@ -93,14 +117,16 @@ impl Hands {
         match self.target.filter(|_| input.breaking && self.cooldown == 0.0) {
             Some(hit) => {
                 let pos = shape.canonical_block(hit.pos);
-                let spent = match self.breaking {
-                    Some((p, spent)) if p == pos => spent + dt,
-                    _ => dt,
+                let ticks = match self.breaking {
+                    Some(b) if b.pos == pos => b.ticks + 1,
+                    _ => 1,
                 };
-                self.breaking = Some((pos, spent));
+                let breaking = Breaking { pos, ticks };
+                self.breaking = Some(breaking);
+                // (Compared with a tolerance: the time is a sum of ticks.)
                 if let Some(block) = world.block_at(pos)
                     && let Some(time) = interaction::break_time(blocks, block)
-                    && spent >= time
+                    && breaking.seconds() >= time - 1e-9
                 {
                     out.push(Action::Break { pos, block });
                     self.breaking = None;
@@ -183,7 +209,7 @@ mod tests {
         let granite = 2.0 * interaction::BREAK_TIME_PER_HARDNESS;
         let mut sent = Vec::new();
         for i in 1..=((granite + 0.5) / dt()) as usize {
-            for a in hands.tick(dt(), input, aim, &world, &body, None) {
+            for a in hands.tick(input, aim, &world, &body, None) {
                 sent.push((i as f64 * dt(), a));
             }
         }
@@ -205,7 +231,7 @@ mod tests {
         let input = HandInput { breaking: true, placing: false };
         let mut times = Vec::new();
         for i in 0..90 {
-            if !hands.tick(dt(), input, aim, &world, &body, None).is_empty() {
+            if !hands.tick(input, aim, &world, &body, None).is_empty() {
                 times.push(i as f64 * dt());
             }
         }
@@ -223,7 +249,7 @@ mod tests {
         let mut count = 0;
         // 0.9 s: placed at once, then every PLACE_REPEAT_INTERVAL.
         for _ in 0..54 {
-            for a in hands.tick(dt(), input, aim, &world, &elsewhere, granite) {
+            for a in hands.tick(input, aim, &world, &elsewhere, granite) {
                 assert!(matches!(
                     a,
                     Action::Place { face: Face::Up, slot: 2, pos, replaced, .. }
@@ -237,8 +263,8 @@ mod tests {
         // Not with nothing to place, nor where the player stands.
         let standing_there = Body::player(DVec3::new(16.5, 16.5, 11.0));
         let mut hands = Hands::default();
-        assert!(hands.tick(dt(), input, aim, &world, &elsewhere, None).is_empty());
+        assert!(hands.tick(input, aim, &world, &elsewhere, None).is_empty());
         let mut hands = Hands::default();
-        assert!(hands.tick(dt(), input, aim, &world, &standing_there, granite).is_empty());
+        assert!(hands.tick(input, aim, &world, &standing_there, granite).is_empty());
     }
 }

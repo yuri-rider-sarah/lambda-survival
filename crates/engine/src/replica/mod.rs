@@ -11,26 +11,31 @@
 //! ahead, so what it shows may include actions the server hasn't seen yet. See `server`.
 //!
 //! Loose items move here between server updates; picking them up and despawning are left to
-//! the server.
+//! the server. Other players are shown as the server last saw them, a little behind (see
+//! `others`).
 //!
 //! - `server`: applying the server's updates: confirming or correcting predictions.
 //! - `lead`: how far the client's timeline runs ahead of the server's.
+//! - `others`: other players, played back through a jitter buffer.
 
 mod lead;
+mod others;
 mod server;
 
+pub use others::PlayerChange;
 pub use server::{ItemChange, ServerUpdate};
 
 use crate::action::{Action, Refusal, Sim};
 use crate::inventory::{Inventory, InventoryAction};
 use crate::items::{EntityId, LooseItems};
 use crate::physics::ItemBody;
-use crate::player::{Control, Player, PlayerId, PlayerInput, Pose};
+use crate::player::{Appearance, Control, Player, PlayerId, PlayerInput, Pose};
 use crate::world::{BlockChange, Changes, World};
 use glam::DVec3;
 use lambda_save::PlayerRecord;
 use lambda_world::{Content, WorldShape};
 use lead::Lead;
+use others::Others;
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
 
@@ -77,6 +82,7 @@ pub struct Replica {
     item_history: FxHashMap<EntityId, VecDeque<ItemBody>>,
     /// How many server states of items the client hadn't predicted (diagnostics).
     corrected_items: u64,
+    others: Others,
 }
 
 impl Replica {
@@ -105,6 +111,7 @@ impl Replica {
             lead: Lead::default(),
             item_history: FxHashMap::default(),
             corrected_items: 0,
+            others: Others::default(),
         }
     }
 
@@ -145,6 +152,17 @@ impl Replica {
         (self.tick as i64 + self.lead.get()).max(0) as u64
     }
 
+    /// The other players in view as shown at client time `clock` (ticks, fractional between
+    /// ticks, as [`clock`](Self::clock) runs; not before the last tick).
+    pub fn others(&self, clock: f64) -> Vec<(PlayerId, Appearance)> {
+        self.others.at(clock, self.world.shape())
+    }
+
+    /// Another player's name, if they are in view.
+    pub fn other_name(&self, id: PlayerId) -> Option<&str> {
+        self.others.name(id)
+    }
+
     /// Unconfirmed actions.
     pub fn pending_count(&self) -> usize {
         self.pending.len()
@@ -162,7 +180,7 @@ impl Replica {
     /// Advances the local player and the loose items by one tick. Returns what changed in the
     /// world, including what the server changed since the last tick.
     pub fn tick(&mut self) -> Changes {
-        let poses = [(self.player.id(), self.player.pose())];
+        let poses = self.poses();
         let mut sim = Sim { world: &mut self.world, items: &mut self.items, content: &self.content, poses: &poses };
         for action in self.player.tick(&mut sim) {
             let _ = self.act(action);
@@ -172,6 +190,7 @@ impl Replica {
         self.record_item_motion();
         self.world.light_for_a_tick();
         self.tick += 1;
+        self.others.tick(self.tick);
         self.world.take_changes()
     }
 
@@ -185,7 +204,7 @@ impl Replica {
     pub fn act(&mut self, action: Action) -> Result<(), Refusal> {
         let blocks_before = self.world.block_change_count();
         let first_item = self.items.next_id();
-        let poses = [(self.player.id(), self.player.pose())];
+        let poses = self.poses();
         let mut sim = Sim { world: &mut self.world, items: &mut self.items, content: &self.content, poses: &poses };
         self.player.act(action, &mut sim)?;
         let seq = self.next_seq;
@@ -198,6 +217,13 @@ impl Replica {
         });
         self.outgoing.push(Outgoing::Action { seq, tick: self.tick, action });
         Ok(())
+    }
+
+    /// Every player's pose as shown now: the local player's, and the others' (so a block isn't
+    /// predicted to be placed where one stands).
+    fn poses(&self) -> Vec<(PlayerId, Pose)> {
+        let others = self.others(self.tick as f64).into_iter().map(|(id, a)| (id, a.pose));
+        std::iter::once((self.player.id(), self.player.pose())).chain(others).collect()
     }
 
     /// What to send to the server since the last call.

@@ -21,7 +21,7 @@
 //! Only one that isn't (the client didn't know about something that disturbed it) replaces the
 //! item's state and is simulated forward to the client's present.
 
-use super::Replica;
+use super::{PlayerChange, Replica};
 use crate::action;
 use crate::inventory::Inventory;
 use crate::items::EntityId;
@@ -59,6 +59,8 @@ pub struct ServerUpdate {
     /// The latest of the local player's poses the server applied: its client tick, and the
     /// server tick it was applied at.
     pub pose_applied: Option<(u64, u64)>,
+    /// Other players in view, in order.
+    pub players: Vec<PlayerChange>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -103,6 +105,9 @@ impl Replica {
                 ItemChange::Moved { id, body } => self.server_item(id, None, body, update.tick),
                 ItemChange::Removed(id) => self.items.remove(id),
             }
+        }
+        for change in update.players {
+            self.others.apply(change, self.tick);
         }
         for seq in update.rejected {
             self.reject(seq);

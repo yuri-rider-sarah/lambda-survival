@@ -7,17 +7,20 @@
 //! - [`mesh`]: CPU meshing of sections; [`meshing`] runs it on worker threads.
 //! - [`terrain`]: section meshes on the GPU, scheduling and drawing.
 //! - `item_models`: what items look like (cubes and extruded sprites).
-//! - `items`: loose items in the world and the item in the player's hand.
-//! - `selection`: the outline of the block aimed at, and cracks while breaking it.
+//! - `figures`: what other players look like (box figures).
+//! - `model_pass`: drawing models: loose items, other players and what they hold, and the
+//!   item in the player's hand.
+//! - `selection`: the outline of the block aimed at, and cracks on blocks being broken.
 //! - `ui`: the interface (hotbar, inventory screen).
 //! - `sky_pass`: the sky background.
 //! - `underwater`: the water around the camera, for the underwater view.
 //! - [`screenshot`]: off-screen rendering to PNG.
 
+mod figures;
 mod item_models;
-mod items;
 pub mod mesh;
 pub mod meshing;
+mod model_pass;
 pub mod models;
 mod padded;
 pub mod screenshot;
@@ -28,24 +31,25 @@ pub mod textures;
 mod ui;
 mod underwater;
 
-pub use items::HeldItem;
-pub use selection::Selection;
+pub use model_pass::HeldItem;
 pub use ui::Hud;
 
 use crate::camera::Camera;
 use crate::sky::Sky;
+use figures::Figures;
 use item_models::ItemModels;
-use items::ItemPass;
 use lambda_engine::items::LooseItems;
-use lambda_engine::{Changes, World};
+use lambda_engine::player::Appearance;
+use lambda_engine::{Changes, PlayerId, World};
 use lambda_world::block::LIGHT_STEPS;
-use lambda_world::{BlockRegistry, BlockState, Content};
+use lambda_world::{BlockPos, BlockRegistry, BlockState, Content};
+use model_pass::ModelPass;
 use models::BlockModels;
 use selection::SelectionPass;
 use sky_pass::SkyPass;
 use std::sync::Arc;
 use terrain::Terrain;
-use textures::{MIP_LEVELS, TEXTURE_SIZE, TextureSet};
+use textures::TextureSet;
 use ui::UiPass;
 use underwater::WaterView;
 
@@ -78,8 +82,12 @@ struct Globals {
 /// What to draw besides the terrain and sky.
 pub struct Scene<'a> {
     pub loose_items: &'a LooseItems,
+    /// Other players.
+    pub players: Vec<(PlayerId, Appearance)>,
     /// The block aimed at.
-    pub selection: Option<Selection>,
+    pub selection: Option<BlockPos>,
+    /// Blocks being broken (by anyone), and how far along (0–1).
+    pub cracks: Vec<(BlockPos, f32)>,
     pub held: Option<HeldItem>,
     /// The interface, if shown.
     pub hud: Option<Hud<'a>>,
@@ -96,7 +104,7 @@ pub struct Renderer {
     bind_group: wgpu::BindGroup,
     sky: SkyPass,
     terrain: Terrain,
-    items: ItemPass,
+    models: ModelPass,
     selection: SelectionPass,
     ui: UiPass,
     /// Distance at which terrain is fully hidden by fog.
@@ -119,6 +127,8 @@ impl Renderer {
         let models = Arc::new(BlockModels::new(blocks, &textures));
         let item_models = Arc::new(ItemModels::new(&content.items, blocks, &models, &textures));
         let texture_view = upload_textures(&device, &queue, &textures);
+        let skins = TextureSet::load_skins();
+        let skin_view = upload_textures(&device, &queue, &skins);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("blocks"),
             mag_filter: wgpu::FilterMode::Nearest,
@@ -161,6 +171,16 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -170,6 +190,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&texture_view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&skin_view) },
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -188,11 +209,12 @@ impl Renderer {
         };
         let terrain_shader = shader("terrain", include_str!("shaders/terrain.wgsl"));
         let sky_shader = shader("sky", include_str!("shaders/sky.wgsl"));
-        let items_shader = shader("items", include_str!("shaders/items.wgsl"));
+        let models_shader = shader("models", include_str!("shaders/models.wgsl"));
         let selection_shader = shader("selection", include_str!("shaders/selection.wgsl"));
         let sky = SkyPass::new(&device, &layout, &sky_shader, format);
         let terrain = Terrain::new(&device, &layout, &terrain_shader, format, models);
-        let items = ItemPass::new(&device, &layout, &items_shader, format, item_models.clone());
+        let figures = Figures::new(&skins);
+        let models = ModelPass::new(&device, &layout, &models_shader, format, item_models.clone(), figures);
         let crack_layer = textures.layer("misc/breaking");
         let selection = SelectionPass::new(&device, &layout, &selection_shader, format, crack_layer);
         let ui = UiPass::new(&device, &queue, format, &texture_view, item_models, content.items.clone());
@@ -207,7 +229,7 @@ impl Renderer {
             bind_group,
             sky,
             terrain,
-            items,
+            models,
             selection,
             ui,
             view_distance,
@@ -277,8 +299,8 @@ impl Renderer {
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.terrain.prepare(&self.device, &self.queue, world, camera, view_proj);
-        self.items.prepare(&self.device, &self.queue, world, camera, scene);
-        self.selection.prepare(&self.queue, world, camera, scene.selection);
+        self.models.prepare(&self.device, &self.queue, world, camera, scene);
+        self.selection.prepare(&self.device, &self.queue, world, camera, scene.selection, &scene.cracks);
         self.ui.prepare(&self.device, &self.queue, self.size, scene.hud.as_ref());
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -287,7 +309,7 @@ impl Renderer {
             pass.set_bind_group(0, &self.bind_group, &[]);
             self.sky.draw(&mut pass);
             self.terrain.draw_opaque(&mut pass);
-            self.items.draw_loose(&mut pass);
+            self.models.draw_world(&mut pass);
             self.terrain.draw_translucent(&mut pass);
             self.selection.draw(&mut pass);
         }
@@ -296,7 +318,7 @@ impl Renderer {
             // doesn't sink into walls.
             let mut pass = begin_pass(&mut encoder, "held item", target, false, Some(&self.depth));
             pass.set_bind_group(0, &self.bind_group, &[]);
-            self.items.draw_held(&mut pass);
+            self.models.draw_held(&mut pass);
         }
         self.ui.draw(&mut begin_pass(&mut encoder, "ui", target, false, None));
         self.queue.submit([encoder.finish()]);
@@ -356,11 +378,12 @@ fn depth_view(device: &wgpu::Device, (w, h): (u32, u32)) -> wgpu::TextureView {
         .create_view(&Default::default())
 }
 
+/// Uploads a texture set as a texture array.
 fn upload_textures(device: &wgpu::Device, queue: &wgpu::Queue, set: &TextureSet) -> wgpu::TextureView {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("textures"),
-        size: wgpu::Extent3d { width: TEXTURE_SIZE, height: TEXTURE_SIZE, depth_or_array_layers: set.len() },
-        mip_level_count: MIP_LEVELS,
+        size: wgpu::Extent3d { width: set.size(), height: set.size(), depth_or_array_layers: set.len() },
+        mip_level_count: set.mip_levels(),
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
@@ -369,7 +392,7 @@ fn upload_textures(device: &wgpu::Device, queue: &wgpu::Queue, set: &TextureSet)
     });
     for (layer, mips) in set.mips.iter().enumerate() {
         for (level, pixels) in mips.iter().enumerate() {
-            let size = TEXTURE_SIZE >> level;
+            let size = set.size() >> level;
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &texture,

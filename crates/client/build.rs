@@ -1,16 +1,26 @@
-//! Embeds every PNG in `assets/textures/{block,item,misc}/` into the binary, named
-//! `<dir>/<file stem>` (e.g. `block/granite`).
+//! Embeds every PNG in `assets/textures/{block,item,misc}/` (as `TEXTURES`) and
+//! `assets/textures/skin/` (as `SKINS`) into the binary, named `<dir>/<file stem>` (e.g.
+//! `block/granite`, `skin/default`).
 
 use std::fmt::Write;
 use std::path::Path;
 
-/// Texture folders under `assets/textures/`.
-const DIRS: [&str; 3] = ["block", "item", "misc"];
+/// Texture folders under `assets/textures/`, by the list they go into: 16×16 textures, and
+/// 64×64 player skins.
+const LISTS: [(&str, &[&str]); 2] = [("TEXTURES", &["block", "item", "misc"]), ("SKINS", &["skin"])];
 
 fn main() {
+    let mut code = String::new();
+    for (list, dirs) in LISTS {
+        embed(&mut code, list, dirs);
+    }
+    std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join("textures.rs"), code).unwrap();
+}
+
+fn embed(code: &mut String, list: &str, dirs: &[&str]) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/textures");
-    let mut code = String::from("pub static TEXTURES: &[(&str, &[u8])] = &[\n");
-    for dir_name in DIRS {
+    writeln!(code, "pub static {list}: &[(&str, &[u8])] = &[").unwrap();
+    for &dir_name in dirs {
         let dir = root.join(dir_name);
         println!("cargo:rerun-if-changed={}", dir.display());
         let mut entries: Vec<_> = std::fs::read_dir(&dir)
@@ -28,5 +38,4 @@ fn main() {
         }
     }
     code.push_str("];\n");
-    std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join("textures.rs"), code).unwrap();
 }

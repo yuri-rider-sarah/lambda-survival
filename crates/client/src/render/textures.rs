@@ -1,7 +1,9 @@
-//! Textures (blocks, items, misc): decoding the embedded PNGs into a mipmapped texture array.
+//! Textures: decoding the embedded PNGs into mipmapped texture arrays, one per size: the 16×16
+//! textures of blocks, items and the like, and 64×64 player skins (laid out as Minecraft's, see
+//! `figures`).
 //!
 //! Textures are named by folder and file stem under `assets/textures/`: `block/granite`,
-//! `item/stick`, `misc/breaking`.
+//! `item/stick`, `misc/breaking`, `skin/default`.
 
 use rustc_hash::FxHashMap;
 
@@ -9,34 +11,64 @@ mod embedded {
     include!(concat!(env!("OUT_DIR"), "/textures.rs"));
 }
 
-/// Edge length of a texture.
+/// Edge length of a block, item or misc texture: the size of a block's pixel (1/16 block).
 pub const TEXTURE_SIZE: u32 = 16;
-/// Mip levels down to 1×1.
-pub const MIP_LEVELS: u32 = TEXTURE_SIZE.ilog2() + 1;
+/// Edge length of a player skin.
+pub const SKIN_SIZE: u32 = 64;
 /// Layer of the built-in "missing texture" pattern.
 pub const MISSING: u16 = 0;
 
-/// Decoded textures, one RGBA8 mip chain per array layer.
+/// Which texture array a layer is in.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Atlas {
+    /// 16×16 textures ([`TextureSet::load`]).
+    Blocks,
+    /// Player skins ([`TextureSet::load_skins`]).
+    Skins,
+}
+
+/// Decoded textures of one size, one RGBA8 mip chain per array layer.
 pub struct TextureSet {
+    size: u32,
     layers: FxHashMap<String, u16>,
     /// `mips[layer][level]` = RGBA8 pixels.
     pub mips: Vec<Vec<Vec<u8>>>,
 }
 
 impl TextureSet {
-    /// Loads all embedded textures. Invalid files are logged and skipped.
+    /// Loads the embedded 16×16 textures. Invalid files are logged and skipped.
     pub fn load() -> Self {
-        let mut set = TextureSet { layers: FxHashMap::default(), mips: vec![mip_chain(missing_pattern())] };
-        for (name, bytes) in embedded::TEXTURES {
-            match decode_png(bytes) {
+        Self::decode(embedded::TEXTURES, TEXTURE_SIZE)
+    }
+
+    /// Loads the embedded player skins.
+    pub fn load_skins() -> Self {
+        Self::decode(embedded::SKINS, SKIN_SIZE)
+    }
+
+    fn decode(files: &[(&str, &[u8])], size: u32) -> Self {
+        let mut set =
+            TextureSet { size, layers: FxHashMap::default(), mips: vec![mip_chain(missing_pattern(size), size)] };
+        for (name, bytes) in files {
+            match decode_png(bytes, size) {
                 Ok(rgba) => {
                     set.layers.insert((*name).to_owned(), set.mips.len() as u16);
-                    set.mips.push(mip_chain(rgba));
+                    set.mips.push(mip_chain(rgba, size));
                 }
                 Err(e) => log::error!("texture `{name}`: {e}"),
             }
         }
         set
+    }
+
+    /// Edge length of the textures.
+    pub fn size(&self) -> u32 {
+        self.size
+    }
+
+    /// Mip levels down to 1×1.
+    pub fn mip_levels(&self) -> u32 {
+        self.size.ilog2() + 1
     }
 
     /// Layer of a named texture, or [`MISSING`].
@@ -57,14 +89,14 @@ impl TextureSet {
     }
 }
 
-fn decode_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
+fn decode_png(bytes: &[u8], size: u32) -> Result<Vec<u8>, String> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
     let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
     let mut buf = vec![0; reader.output_buffer_size().ok_or("image too large")?];
     let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
-    if info.width != TEXTURE_SIZE || info.height != TEXTURE_SIZE {
-        return Err(format!("must be {TEXTURE_SIZE}×{TEXTURE_SIZE}, is {}×{}", info.width, info.height));
+    if info.width != size || info.height != size {
+        return Err(format!("must be {size}×{size}, is {}×{}", info.width, info.height));
     }
     let rgba = match info.color_type {
         png::ColorType::Rgba => buf[..info.buffer_size()].to_vec(),
@@ -76,8 +108,9 @@ fn decode_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(rgba)
 }
 
-fn missing_pattern() -> Vec<u8> {
-    let s = TEXTURE_SIZE as usize;
+/// Magenta and black checks, 8 pixels across.
+fn missing_pattern(size: u32) -> Vec<u8> {
+    let s = size as usize;
     (0..s * s)
         .flat_map(|i| if ((i % s) / 8 + (i / s) / 8).is_multiple_of(2) { [255, 0, 255, 255] } else { [0, 0, 0, 255] })
         .collect()
@@ -85,9 +118,9 @@ fn missing_pattern() -> Vec<u8> {
 
 /// Box-filtered mip chain. Colour is averaged weighted by alpha so transparent pixels don't
 /// darken edges.
-fn mip_chain(base: Vec<u8>) -> Vec<Vec<u8>> {
+fn mip_chain(base: Vec<u8>, size: u32) -> Vec<Vec<u8>> {
     let mut levels = vec![base];
-    let mut size = TEXTURE_SIZE as usize;
+    let mut size = size as usize;
     while size > 1 {
         let prev = levels.last().expect("non-empty");
         let half = size / 2;
@@ -127,7 +160,11 @@ mod tests {
         assert_ne!(set.layer("block/granite"), MISSING);
         assert_ne!(set.layer("item/stick"), MISSING);
         assert_ne!(set.layer("misc/breaking"), MISSING);
-        assert_eq!(set.mips[1].len(), MIP_LEVELS as usize);
-        assert_eq!(set.mips[1][MIP_LEVELS as usize - 1].len(), 4);
+        assert_eq!(set.mips[1].len(), set.mip_levels() as usize);
+        assert_eq!(set.mips[1][set.mip_levels() as usize - 1].len(), 4);
+
+        let skins = TextureSet::load_skins();
+        assert_ne!(skins.layer("skin/default"), MISSING);
+        assert_eq!(skins.pixels(skins.layer("skin/default")).len(), (SKIN_SIZE * SKIN_SIZE * 4) as usize);
     }
 }

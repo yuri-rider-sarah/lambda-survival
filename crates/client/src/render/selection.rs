@@ -1,10 +1,10 @@
-//! The block the player aims at: an outline around it, and cracks spreading over it while it
-//! is being broken.
+//! The block the player aims at, outlined, and cracks spreading over blocks being broken (by
+//! anyone).
 
 use super::item_models::face_uv;
 use super::mesh::CORNERS;
 use crate::camera::Camera;
-use glam::Vec3;
+use glam::{DVec3, Vec3};
 use lambda_engine::World;
 use lambda_world::BlockPos;
 
@@ -16,14 +16,6 @@ const CRACK_GAP: f32 = 0.001;
 const EDGES: [(usize, usize); 12] =
     [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)];
 
-/// What to draw on the block aimed at.
-#[derive(Copy, Clone, Debug)]
-pub struct Selection {
-    pub pos: BlockPos,
-    /// How far breaking it is along (0–1), if it's being broken.
-    pub breaking: Option<f32>,
-}
-
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 struct CrackVertex {
@@ -34,17 +26,23 @@ struct CrackVertex {
 }
 
 const OUTLINE_VERTICES: usize = EDGES.len() * 2;
+/// Vertices of one block's cracks.
 const CRACK_VERTICES: usize = 6 * 6;
+/// Blocks with cracks the buffer first has room for (it grows as needed).
+const INITIAL_CRACK_CAPACITY: usize = 4;
 
 pub struct SelectionPass {
     outline: wgpu::RenderPipeline,
     cracks: wgpu::RenderPipeline,
     outline_buffer: wgpu::Buffer,
     crack_buffer: wgpu::Buffer,
+    /// How many blocks' cracks the buffer has room for.
+    crack_capacity: usize,
     /// Texture layer of the crack pattern.
     crack_layer: u16,
-    /// What was prepared: an outline, and cracks too.
-    drawn: Option<bool>,
+    /// What was prepared: an outline, and how many blocks' cracks.
+    outline_drawn: bool,
+    cracks_drawn: usize,
 }
 
 impl SelectionPass {
@@ -130,75 +128,104 @@ impl SelectionPass {
             wgpu::PrimitiveTopology::TriangleList,
             multiply,
         );
-        let buffer = |label: &str, size: usize| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: size as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
         Self {
             outline,
             cracks,
-            outline_buffer: buffer("outline", OUTLINE_VERTICES * 12),
-            crack_buffer: buffer("cracks", CRACK_VERTICES * std::mem::size_of::<CrackVertex>()),
+            outline_buffer: vertex_buffer(device, "outline", OUTLINE_VERTICES * 12),
+            crack_buffer: crack_buffer(device, INITIAL_CRACK_CAPACITY),
+            crack_capacity: INITIAL_CRACK_CAPACITY,
             crack_layer,
-            drawn: None,
+            outline_drawn: false,
+            cracks_drawn: 0,
         }
     }
 
-    pub fn prepare(&mut self, queue: &wgpu::Queue, world: &World, camera: &Camera, selection: Option<Selection>) {
-        self.drawn = None;
-        let Some(selection) = selection else { return };
-        let p = selection.pos;
-        let corner = glam::DVec3::new(
-            world.shape().delta_x_f64(camera.pos.x, p.x as f64),
-            p.y as f64 - camera.pos.y,
-            p.z as f64 - camera.pos.z,
-        )
-        .as_vec3();
-
-        let (lo, hi) = (corner - OUTLINE_GAP, corner + 1.0 + OUTLINE_GAP);
-        let at = |i: usize| {
-            let pick = |bit: usize, axis: usize| if i >> bit & 1 == 0 { lo[axis] } else { hi[axis] };
-            [pick(0, 0), pick(1, 1), pick(2, 2)]
+    /// Prepares an outline around `selection`, and cracks over each block in `cracks` (with
+    /// how far breaking it is along, 0–1).
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        world: &World,
+        camera: &Camera,
+        selection: Option<BlockPos>,
+        cracks: &[(BlockPos, f32)],
+    ) {
+        let corner = |p: BlockPos| {
+            DVec3::new(
+                world.shape().delta_x_f64(camera.pos.x, p.x as f64),
+                p.y as f64 - camera.pos.y,
+                p.z as f64 - camera.pos.z,
+            )
+            .as_vec3()
         };
-        let outline: Vec<[f32; 3]> = EDGES.iter().flat_map(|&(a, b)| [at(a), at(b)]).collect();
-        queue.write_buffer(&self.outline_buffer, 0, bytemuck::cast_slice(&outline));
+        self.outline_drawn = selection.is_some();
+        if let Some(pos) = selection {
+            let corner = corner(pos);
+            let (lo, hi) = (corner - OUTLINE_GAP, corner + 1.0 + OUTLINE_GAP);
+            let at = |i: usize| {
+                let pick = |bit: usize, axis: usize| if i >> bit & 1 == 0 { lo[axis] } else { hi[axis] };
+                [pick(0, 0), pick(1, 1), pick(2, 2)]
+            };
+            let outline: Vec<[f32; 3]> = EDGES.iter().flat_map(|&(a, b)| [at(a), at(b)]).collect();
+            queue.write_buffer(&self.outline_buffer, 0, bytemuck::cast_slice(&outline));
+        }
 
-        if let Some(progress) = selection.breaking {
-            let center = corner + 0.5;
-            let vertices: Vec<CrackVertex> = CORNERS
-                .iter()
-                .flat_map(|corners| {
-                    let vertex = |c: usize| {
+        self.cracks_drawn = cracks.len();
+        if cracks.is_empty() {
+            return;
+        }
+        let layer = self.crack_layer as u32;
+        let vertices: Vec<CrackVertex> = cracks
+            .iter()
+            .flat_map(|&(pos, progress)| {
+                let center = corner(pos) + 0.5;
+                CORNERS.iter().flat_map(move |corners| {
+                    let vertex = move |c: usize| {
                         let (x, y, z) = corners[c];
                         let offset = Vec3::new(x as f32, y as f32, z as f32) - 0.5;
                         CrackVertex {
                             pos: (center + offset * (1.0 + 2.0 * CRACK_GAP)).to_array(),
                             uv: face_uv(c, 0).to_array(),
-                            layer: self.crack_layer as u32,
+                            layer,
                             progress,
                         }
                     };
                     [0, 1, 2, 2, 3, 0].map(vertex)
                 })
-                .collect();
-            queue.write_buffer(&self.crack_buffer, 0, bytemuck::cast_slice(&vertices));
+            })
+            .collect();
+        if cracks.len() > self.crack_capacity {
+            self.crack_capacity = cracks.len().next_power_of_two();
+            self.crack_buffer = crack_buffer(device, self.crack_capacity);
         }
-        self.drawn = Some(selection.breaking.is_some());
+        queue.write_buffer(&self.crack_buffer, 0, bytemuck::cast_slice(&vertices));
     }
 
     pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
-        let Some(cracks) = self.drawn else { return };
-        if cracks {
+        if self.cracks_drawn > 0 {
             pass.set_pipeline(&self.cracks);
             pass.set_vertex_buffer(0, self.crack_buffer.slice(..));
-            pass.draw(0..CRACK_VERTICES as u32, 0..1);
+            pass.draw(0..(self.cracks_drawn * CRACK_VERTICES) as u32, 0..1);
         }
-        pass.set_pipeline(&self.outline);
-        pass.set_vertex_buffer(0, self.outline_buffer.slice(..));
-        pass.draw(0..OUTLINE_VERTICES as u32, 0..1);
+        if self.outline_drawn {
+            pass.set_pipeline(&self.outline);
+            pass.set_vertex_buffer(0, self.outline_buffer.slice(..));
+            pass.draw(0..OUTLINE_VERTICES as u32, 0..1);
+        }
     }
+}
+
+fn vertex_buffer(device: &wgpu::Device, label: &str, size: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: size as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// Room for `blocks` blocks' cracks.
+fn crack_buffer(device: &wgpu::Device, blocks: usize) -> wgpu::Buffer {
+    vertex_buffer(device, "cracks", blocks * CRACK_VERTICES * std::mem::size_of::<CrackVertex>())
 }

@@ -3,7 +3,7 @@
 
 use lambda_engine::inventory::InventoryAction;
 use lambda_engine::items::LooseItems;
-use lambda_engine::player::Player;
+use lambda_engine::player::{Appearance, Player};
 use lambda_engine::{Changes, Command, Engine, PlayerId, PlayerInput, World};
 use lambda_net::Remote;
 use lambda_world::Content;
@@ -48,6 +48,17 @@ impl Session {
         match self {
             Session::Local { engine, .. } => engine.loose_items(),
             Session::Remote(remote) => remote.replica().loose_items(),
+        }
+    }
+
+    /// The other players, as shown at `clock` (ticks of [`clock`](Self::clock), fractional
+    /// between ticks).
+    pub fn others(&self, clock: f64) -> Vec<(PlayerId, Appearance)> {
+        match self {
+            Session::Local { engine, player } => {
+                engine.players().filter(|p| p.id() != *player).map(|p| (p.id(), p.appearance())).collect()
+            }
+            Session::Remote(remote) => remote.replica().others(clock),
         }
     }
 

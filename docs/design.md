@@ -493,7 +493,7 @@ block-update code must not assume that simulation requires loaded chunks.
 
 ## 12. Engine, interface and synchronisation (milestone 5, in progress)
 
-Multiplayer, on the engine/interface split of §3. Phases 1–3 are done (see the plan at the
+Multiplayer, on the engine/interface split of §3. Phases 1–4 are done (see the plan at the
 end, and "As built" for where the implementation differs from the plan). Goals:
 
 - Single-player has **no synchronisation at all**, so it can't have synchronisation bugs.
@@ -623,7 +623,7 @@ predicted.
   messages carry runtime ids.
 - Block changes from one tick go in one message, grouped by column (no added latency).
 
-### As built (phase 3)
+### As built (phases 3–4)
 
 - **Crates:** the predicting engine is `lambda_engine::Replica`; `lambda_net` holds the
   protocol (`protocol`), links (`link`, `quic`), the server's side (`host::Host`, driving an
@@ -636,6 +636,9 @@ predicted.
   blocks), unloaded columns, block changes, the inventory if it changed, item changes, the
   rejected actions, the last action processed, and the last pose applied with its client and
   server ticks.
+- **Protocol version:** released versions count up from 1; between releases, every commit
+  that changes the messages picks a new number from 2³¹ up (development builds), so builds
+  from different commits refuse each other instead of misreading messages.
 - **Content check:** `Content::fingerprint` (FNV-1a of the content sources) must match.
 - **Server:** a client's actions are applied as they arrive (between ticks), so their
   changes go out in that tick's update together with the acknowledgement. Columns: at most 16
@@ -681,10 +684,33 @@ predicted.
   clients accept any: encrypted, but the server isn't authenticated. Port 24600 by default.
 - **Links** can delay everything both ways (`--simulate-latency`; the multiplayer tests run
   over in-memory links with 50 ms each way).
+- **Poses** (`player::Pose`) carry the hands' state as well as the body and look: the block
+  being broken and for how many ticks the button has been held on it (`Breaking`; the pose's
+  tick minus that is "since when"), and how far through a swing the arm is. The server puts a
+  remote player's hands in that state, so it shows what they do like any other player's.
+- **Other players:** what others see of a player is their `Appearance`: the pose, and the
+  held item from the server's copy of their inventory. The server sends each client the
+  players in its view (`PlayerChange` in each `Update`: entered with their name, seen, left),
+  an appearance only when it changed, stamped with the tick of *that player's client's* clock
+  their pose is from. A player is shown once their client has sent a pose.
+- **Jitter buffer** (`replica::others`): each other player is played back by their own
+  client's clock, which keeps pace with real time, so jitter on both legs (their client to the
+  server, the server to us) is smoothed out. Every arrival is a sample of `their tick − our
+  clock`; playback runs at the smallest sample of the last 2 s (the latest arrival) minus 2
+  ticks, so the delay adapts to the jitter seen. Playback slews towards a new delay at up to
+  5% of real time, and jumps changes over 30 ticks. Positions, look and swing are
+  interpolated between appearances; the rest is the nearer one's. A player not mentioned in
+  an update looks as last seen. The replica counts other players' poses when checking that a
+  placed block doesn't land in someone.
+- **Drawing** (client `render::figures`): box figures with Minecraft's proportions, textured
+  with a 64×64 skin in Minecraft's layout (classic arms, no overlay layers), so existing skins
+  can be used later. A figure is 32 of its pixels tall and as tall as the player's box, so its
+  pixels are 0.9 of a block's. Skins live in their own texture array (`skin/` textures). The
+  figure faces the look's yaw, the head tilted to its pitch, lying face down while swimming or crawling. Legs
+  and arms swing with the distance walked; the right arm is raised while holding something
+  and swings with the pose's swing. The held item is in the right hand. Cracks are drawn on
+  every block being broken, by anyone.
 - **Not yet:**
-  - **Breaking state in the pose** (decided above, under Players): the pose doesn't say what
-    the player is breaking and since when. Needed for showing other players breaking
-    (phase 4) and for checking break times (phase 5).
   - **Server ticks in acknowledgements** (decided above, under Time): acknowledgements don't
     name the server tick each action was applied at (only poses' do, which is enough for
     the lead). Needed once predicted mechanisms are anchored to the action that started
@@ -698,7 +724,12 @@ predicted.
   - Pickups and despawning aren't predicted (items vanish when the server says so).
   - The server sends at the full tick rate (no separate network rate), and encodes columns
     on its tick thread.
-  - Other players aren't shown (phase 4); poses and break times aren't validated (phase 5).
+  - Poses and break times aren't validated (phase 5).
+  - Figures jump between poses (standing, lying, the arm raised to hold); they should
+    transition. Everyone wears the default skin.
+  - Other players' appearances ride the reliable update stream rather than datagrams (a lost
+    packet holds up everything behind it). No name tags yet; players don't collide with each
+    other.
   - Clients can't run admin commands.
 
 ### Plan
@@ -709,8 +740,8 @@ predicted.
 2. ~~**Player persistence:** pose and inventory saved by name.~~ Done.
 3. ~~**Networking:** serialisation, QUIC transport, handshake, the dedicated server accepting
    connections; the predicting engine with acks, rollback, tick stamps and lead.~~ Done.
-4. **Other players:** per-tick poses, appearance broadcast (with the held item and what
-   they're breaking, which the pose has to carry first), jitter buffer.
+4. ~~**Other players:** per-tick poses, appearance broadcast (with the held item and what
+   they're breaking, which the pose has to carry first), jitter buffer.~~ Done.
 5. **Validation:** movement, breaking (against the breaking state in poses), corrections with
    teleport acks.
 

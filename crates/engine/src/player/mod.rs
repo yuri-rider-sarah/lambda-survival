@@ -12,7 +12,7 @@ mod hands;
 mod movement;
 mod record;
 
-pub use hands::HandInput;
+pub use hands::{Breaking, HandInput};
 pub use movement::{MoveInput, MoveMode};
 
 use crate::action::{self, Action, Refusal, Sim};
@@ -24,7 +24,7 @@ use crate::world::World;
 use glam::DVec3;
 use hands::{Hands, HeldBlock};
 use lambda_world::time::TICK_DURATION;
-use lambda_world::{BlockPos, Content, ItemRegistry, ItemStack};
+use lambda_world::{Content, ItemId, ItemRegistry, ItemStack};
 use movement::Movement;
 
 /// Identifies a player in the game, for as long as they are in it.
@@ -51,7 +51,8 @@ pub struct PlayerInput {
     pub pitch: f32,
 }
 
-/// Where a player is and where they look.
+/// Where a player is, where they look and what their hands are doing: everything their engine
+/// decides about them (a client's, for its own player), as of a tick.
 #[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pose {
     /// Centre of the bottom of the body's box.
@@ -65,6 +66,18 @@ pub struct Pose {
     pub yaw: f32,
     /// Radians above the horizon.
     pub pitch: f32,
+    /// The block being broken.
+    pub breaking: Option<Breaking>,
+    /// How far through a swing the arm is (0–1), if swinging.
+    pub swing: Option<f32>,
+}
+
+/// What others see of a player.
+#[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Appearance {
+    pub pose: Pose,
+    /// The item in their hand.
+    pub held: Option<ItemId>,
 }
 
 impl Pose {
@@ -120,7 +133,13 @@ impl Player {
     pub fn pose(&self) -> Pose {
         let body = &self.movement.body;
         let (yaw, pitch) = (self.input.yaw, self.input.pitch);
-        Pose { feet: body.pos, body: body.state, eye: self.eye(), yaw, pitch }
+        let (breaking, swing) = (self.hands.breaking(), self.hands.swing());
+        Pose { feet: body.pos, body: body.state, eye: self.eye(), yaw, pitch, breaking, swing }
+    }
+
+    /// What others see of the player.
+    pub fn appearance(&self) -> Appearance {
+        Appearance { pose: self.pose(), held: self.inventory.held().map(|stack| stack.item) }
     }
 
     pub fn inventory(&self) -> &Inventory {
@@ -146,9 +165,9 @@ impl Player {
         self.hands.target()
     }
 
-    /// The block being broken and how far along it is (0–1).
-    pub fn breaking(&self, world: &World) -> Option<(BlockPos, f32)> {
-        self.hands.breaking(world)
+    /// The block being broken.
+    pub fn breaking(&self) -> Option<Breaking> {
+        self.hands.breaking()
     }
 
     /// How far through a swing the arm is (0–1), if swinging.
@@ -164,6 +183,7 @@ impl Player {
     pub(crate) fn set_pose(&mut self, pose: Pose) {
         self.movement.set_pose(pose);
         (self.input.yaw, self.input.pitch) = (pose.yaw, pose.pitch);
+        self.hands.set(pose.breaking, pose.swing);
     }
 
     /// Moves, then uses the hands. Returns the actions the hands take, for the engine to apply.
@@ -172,15 +192,14 @@ impl Player {
         if self.control == Control::Remote {
             return Vec::new();
         }
-        let dt = TICK_DURATION.as_secs_f64();
         let input = self.input;
-        self.movement.tick(dt, input.movement, input.yaw, sim.world);
+        self.movement.tick(TICK_DURATION.as_secs_f64(), input.movement, input.yaw, sim.world);
         let held = self.inventory.held().and_then(|stack| {
             let block = sim.content.items.get(stack.item).block()?;
             Some(HeldBlock { slot: self.inventory.selected()?, block })
         });
         let aim = (self.eye(), self.pose().look());
-        self.hands.tick(dt, input.hands, aim, sim.world, &self.movement.body, held)
+        self.hands.tick(input.hands, aim, sim.world, &self.movement.body, held)
     }
 
     /// Checks an action and carries it out.

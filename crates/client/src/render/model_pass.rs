@@ -1,13 +1,17 @@
-//! Drawing item models: loose items lying in the world, and the item in the player's hand.
+//! Drawing models lit like terrain: loose items lying in the world, other players (see
+//! `figures`) and what they hold, and the item in the player's hand.
 //!
 //! Vertices are built on the CPU each frame (there are few), camera-relative, each model lit
-//! with the light levels of the block it is in (like terrain, see `shaders/items.wgsl`).
+//! with the light levels of the block it is in (like terrain, see `shaders/models.wgsl`).
 
 use super::Scene;
-use super::item_models::{ItemModel, ItemModels};
+use super::figures::{Figures, Hand};
+use super::item_models::{ItemModel, ItemModels, ModelQuad};
+use super::textures::Atlas;
 use crate::camera::Camera;
 use glam::{DVec3, Mat3, Quat, Vec3};
 use lambda_engine::World;
+use lambda_engine::physics::PLAYER_HEIGHT;
 use lambda_engine::physics::{BlockSource, ITEM_HALF_SIZE};
 use lambda_engine::world::MAX_LIGHT;
 use lambda_world::time::TICKS_PER_SECOND;
@@ -28,6 +32,16 @@ const LOOSE_BOB_RATE: f32 = 0.4;
 /// How far away loose items are still drawn (blocks): small things vanish long before the
 /// terrain does.
 const LOOSE_VIEW_DISTANCE: f64 = 64.0;
+/// How far away other players are still drawn (blocks).
+const FIGURE_VIEW_DISTANCE: f64 = 256.0;
+/// Size of an item in another player's hand: a block, and a flat item.
+const FIGURE_HELD_BLOCK_SIZE: f32 = 0.25;
+const FIGURE_HELD_SPRITE_SIZE: f32 = 0.45;
+/// A flat item in another player's hand points this far (radians) from along the arm towards
+/// the front of the hand, like a tool held out, and is held this fraction of its size below its
+/// middle.
+const FIGURE_HELD_SPRITE_TILT: f32 = 2.0;
+const FIGURE_HELD_SPRITE_GRIP: f32 = 0.3;
 /// Deepest water above an item looked through for its depth (blocks).
 const MAX_WATER_SEARCH: i32 = 64;
 
@@ -49,7 +63,11 @@ const HELD_SPRITE_LEAN: f32 = 0.35;
 const SWING_ANGLE: f32 = 0.9;
 const SWING_DROP: f32 = 0.18;
 
-/// Vertex of `shaders/items.wgsl`.
+/// Set in a vertex's layer when it is a layer of the skin array rather than the block array
+/// (`SKIN_LAYER` in `shaders/models.wgsl`).
+const SKIN_LAYER: u32 = 1 << 16;
+
+/// Vertex of `shaders/models.wgsl`.
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 struct ItemVertex {
@@ -69,25 +87,28 @@ pub struct HeldItem {
     pub swing: Option<f32>,
 }
 
-pub struct ItemPass {
+pub struct ModelPass {
     pipeline: wgpu::RenderPipeline,
     models: Arc<ItemModels>,
+    figures: Figures,
     buffer: wgpu::Buffer,
     capacity: usize,
-    loose: Range<u32>,
+    /// Vertices of the models in the world, and of the held item.
+    world: Range<u32>,
     held: Range<u32>,
 }
 
-impl ItemPass {
+impl ModelPass {
     pub fn new(
         device: &wgpu::Device,
         layout: &wgpu::PipelineLayout,
         shader: &wgpu::ShaderModule,
         format: wgpu::TextureFormat,
         models: Arc<ItemModels>,
+        figures: Figures,
     ) -> Self {
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("items"),
+            label: Some("models"),
             layout: Some(layout),
             vertex: wgpu::VertexState {
                 module: shader,
@@ -121,7 +142,7 @@ impl ItemPass {
             cache: None,
         });
         let capacity = 4096;
-        Self { pipeline, models, buffer: vertex_buffer(device, capacity), capacity, loose: 0..0, held: 0..0 }
+        Self { pipeline, models, figures, buffer: vertex_buffer(device, capacity), capacity, world: 0..0, held: 0..0 }
     }
 
     /// Builds this frame's vertices.
@@ -154,14 +175,15 @@ impl ItemPass {
             let light = Lighting::at(world, pos + DVec3::Z * ITEM_HALF_SIZE);
             self.push_model(&mut vertices, item.stack.item, Mat3::from_quat(spin) * size, center, light);
         }
-        let loose_end = vertices.len() as u32;
+        self.push_figures(&mut vertices, world, camera, scene);
+        let world_end = vertices.len() as u32;
         if let Some(held) = scene.held {
             let (transform, offset) = held_transform(camera, self.models.get(held.item), held.swing);
             let light = Lighting::at(world, camera.pos);
             self.push_model(&mut vertices, held.item, transform, offset, light);
         }
-        self.loose = 0..loose_end;
-        self.held = loose_end..vertices.len() as u32;
+        self.world = 0..world_end;
+        self.held = world_end..vertices.len() as u32;
         if vertices.len() > self.capacity {
             self.capacity = vertices.len().next_power_of_two();
             self.buffer = vertex_buffer(device, self.capacity);
@@ -169,26 +191,53 @@ impl ItemPass {
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&vertices));
     }
 
-    /// Two triangles per model quad, transformed by `linear` and moved to `offset`
-    /// (camera-relative).
-    fn push_model(&self, out: &mut Vec<ItemVertex>, item: ItemId, linear: Mat3, offset: Vec3, light: Lighting) {
-        for quad in self.models.quads(item) {
-            let normal = (linear * quad.normal).normalize();
-            let vertex = |c: usize| ItemVertex {
-                pos: (linear * quad.corners[c] + offset).to_array(),
-                uv: quad.uvs[c].to_array(),
-                normal: normal.to_array(),
-                levels: light.levels,
-                water_depth: light.water_depth,
-                layer: quad.layer as u32,
-            };
-            out.extend([0, 1, 2, 2, 3, 0].map(vertex));
+    /// Other players, and what they hold.
+    fn push_figures(&mut self, out: &mut Vec<ItemVertex>, world: &World, camera: &Camera, scene: &Scene) {
+        let shape = world.shape();
+        let seconds = scene.clock / TICKS_PER_SECOND as f64;
+        self.figures.retain(|id| scene.players.iter().any(|(p, _)| *p == id));
+        for (id, appearance) in &scene.players {
+            let feet = appearance.pose.feet;
+            let rel = DVec3::new(shape.delta_x_f64(camera.pos.x, feet.x), feet.y - camera.pos.y, feet.z - camera.pos.z);
+            if rel.length_squared() > FIGURE_VIEW_DISTANCE * FIGURE_VIEW_DISTANCE {
+                continue;
+            }
+            let light = Lighting::at(world, feet + DVec3::Z * (PLAYER_HEIGHT / 2.0));
+            let (parts, hand) = self.figures.pose(*id, appearance, camera.pos, seconds, shape);
+            for part in parts {
+                push_quads(out, part.quads, part.linear, part.offset, light);
+            }
+            if let Some(item) = appearance.held {
+                let (linear, offset) = self.held_by_figure(item, &hand);
+                self.push_model(out, item, linear, offset, light);
+            }
         }
     }
 
-    /// Draws loose items (in the main pass, with the terrain).
-    pub fn draw_loose<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
-        self.draw(pass, self.loose.clone());
+    /// Where an item in a figure's hand is: its linear transform and position.
+    fn held_by_figure(&self, item: ItemId, hand: &Hand) -> (Mat3, Vec3) {
+        match self.models.get(item) {
+            ItemModel::Cube { .. } => (hand.rotation * FIGURE_HELD_BLOCK_SIZE, hand.pos),
+            ItemModel::Sprite { .. } => {
+                // Edge-on to the front, pointing out from the hand.
+                let turn = hand.rotation
+                    * Mat3::from_rotation_x(-FIGURE_HELD_SPRITE_TILT)
+                    * Mat3::from_rotation_z(std::f32::consts::FRAC_PI_2);
+                let up = turn * Vec3::Z;
+                let size = FIGURE_HELD_SPRITE_SIZE;
+                (turn * size, hand.pos + up * size * FIGURE_HELD_SPRITE_GRIP)
+            }
+        }
+    }
+
+    /// An item's model, transformed by `linear` and moved to `offset` (camera-relative).
+    fn push_model(&self, out: &mut Vec<ItemVertex>, item: ItemId, linear: Mat3, offset: Vec3, light: Lighting) {
+        push_quads(out, self.models.quads(item), linear, offset, light);
+    }
+
+    /// Draws the models in the world (in the main pass, with the terrain).
+    pub fn draw_world<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        self.draw(pass, self.world.clone());
     }
 
     /// Draws the held item (in its own pass, over everything, with a cleared depth buffer).
@@ -203,6 +252,25 @@ impl ItemPass {
         pass.set_pipeline(&self.pipeline);
         pass.set_vertex_buffer(0, self.buffer.slice(..));
         pass.draw(range, 0..1);
+    }
+}
+
+/// Two triangles per quad, transformed by `linear` and moved to `offset` (camera-relative).
+fn push_quads(out: &mut Vec<ItemVertex>, quads: &[ModelQuad], linear: Mat3, offset: Vec3, light: Lighting) {
+    for quad in quads {
+        let normal = (linear * quad.normal).normalize();
+        let vertex = |c: usize| ItemVertex {
+            pos: (linear * quad.corners[c] + offset).to_array(),
+            uv: quad.uvs[c].to_array(),
+            normal: normal.to_array(),
+            levels: light.levels,
+            water_depth: light.water_depth,
+            layer: match quad.atlas {
+                Atlas::Blocks => quad.layer as u32,
+                Atlas::Skins => quad.layer as u32 | SKIN_LAYER,
+            },
+        };
+        out.extend([0, 1, 2, 2, 3, 0].map(vertex));
     }
 }
 
