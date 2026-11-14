@@ -72,3 +72,6 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
   `--simulate-latency <ms>` to try prediction at high latency)
 - `python3 tools/pixelart.py [--sheet sheet.png]`: convert the hand-written pixel art in
   `assets/textures/src/*.txt` to PNGs (the sheet shows each texture tiled 3×3)
+- `python3 tools/skinconvert.py <minecraft-skin.png> <out.png> [--slim | --classic]`: convert a
+  Minecraft skin (legacy 64×32, or 64×64 with classic or slim arms) to the game's format
+  (overlays painted onto the base layer, 4-pixel arms)
