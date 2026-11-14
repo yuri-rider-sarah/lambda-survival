@@ -514,8 +514,9 @@ end, and "As built" for where the implementation differs from the plan). Goals:
 - **Controls and actions:** the interface sets the player's controls (movement, hand
   buttons, look); the engine's player code turns them into movement and actions, since
   aiming, break times and placement are rules. In multiplayer, the client's engine does this
-  for its own player and sends the resulting poses and actions; the server's engine only
-  checks and applies them.
+  for its own player and sends the controls and resulting actions; the server's engine does
+  the same with those controls (see Players), and checks the actions against its own state
+  of the player.
 - **Multiplayer:** the client's engine is a **predicting** engine. It applies the local
   player's actions at once, sends them to the server, and reconciles with what the server
   says. The server's engine is authoritative. The interface can't tell which kind of engine
@@ -581,6 +582,8 @@ roughly the upload latency plus a margin.
   with the current lead estimate, compares it with the prediction it recorded for that tick
   (keeping about one round trip of history per predicted object), and on a mismatch takes the
   server's state and re-simulates forward to the present.
+- The server chooses each client's playback delay (Players); the lead the client sees is
+  that delay plus the upload latency.
 - **Lead management:** the estimate follows the recent *minimum* (over a short window, about
   a second) plus a jitter margin, so a latency spike stops affecting it as soon as the spike
   ends. Small changes are slewed; large ones jump (re-simulating the predicted objects
@@ -590,19 +593,55 @@ roughly the upload latency plus a margin.
 
 ### Players
 
-Players are their own category, not entities: they're driven by human input and can't be
-predicted.
+Players are their own category, not entities: they're driven by human input, which no one
+else can predict.
 
-- **Own player:** the client is the source of truth for its own movement, simulated by its
-  engine, so a delayed message can't walk the player off a cliff. It sends its pose every
-  tick, as *state*, so any one pose tells the whole story and a lost one doesn't matter:
-  position, body state, look, and **what it's breaking and since when**.
-- The server **validates** poses against the physics (speed, acceleration, not inside solid
-  blocks, plausible falling) and breaking against break times, with a latency tolerance. It
-  **corrects** with a numbered teleport; the client snaps to it and acknowledges, and the
-  server ignores poses until the ack. Pushes and knockback are sent to the pushed player's
-  client as impulses for its own simulation. Fall damage (later) is computed from the
-  accepted trajectory, so a reverted fall never hurts.
+- **Inputs, not poses:** a client sends its player's controls (movement, look, hand buttons,
+  and mode switches such as flight) for every tick it simulates, stamped with that tick, in
+  order on a reliable stream, together with its actions. A tick whose controls didn't change
+  is sent as a short "same as before", so the server always knows exactly which ticks are
+  confirmed. The client's clock skipping ahead after a stall is sent as an event too ("skipped
+  to tick X"), since the client didn't simulate those ticks either. Bandwidth is a few dozen
+  bytes per tick, batched into packets.
+- **The server simulates the player** with the same engine code, on the client's timeline. It
+  plays each client's inputs back at real-time rate, a little behind their arrival, through a
+  buffer like the jitter buffer for other players (its delay adapting to the arrival
+  jitter). Normally an input arrives before it is needed. When one hasn't arrived (a lost
+  packet waiting to be resent), that player's playback **pauses** until it does: no
+  extrapolation and no re-simulation, so nothing that already happened is rewritten. Others see
+  that player stand still for the moment, and the buffer delay grows after a loss spike.
+  An action is applied when playback reaches the tick it was taken at.
+- **Validation needs no rules of its own:** the server's simulation *is* the rules. A client
+  whose clock runs fast only lengthens its queue (playback never runs faster than real time).
+  Flight is an input the server accepts or ignores. Break times are counted in played-back
+  ticks, exact for an honest client, with no tolerance. The eye's glide after a change of eye
+  height is part of the simulated state, not reported. Actions are still checked against the
+  server's state of the player at their tick: reach from its eye, the hands' breaking state
+  and how long they have held, the held item.
+- **Reconciling the own player:** the server's state of the player at client tick C can
+  differ from the client's prediction, because the server simulates tick C in its world as it
+  is when playback reaches C. That world is newer, by about a round trip, than the one the
+  client predicted C in (another player's block placed or removed, later pushes). The server
+  sends the player's whole movement state (body, velocity, ground contact, jump wait, eye lag,
+  hands, mode) as of the last tick it played back. The client compares it with what it
+  recorded for that tick: agreement (the usual case) changes nothing; on a mismatch it takes
+  the server's state and re-simulates its inputs since. This is the rule used for blocks:
+  server state is compared with the prediction as of what the server has seen.
+  A delayed message still can't walk the player off a cliff (the reason for the earlier plan
+  of making the client the source of truth for its movement): inputs are played back by their
+  tick, so a delay changes when the server simulates a tick, not what happens in it.
+- **Teleports, pushes, knockback** (server-side changes to the player: admin moves, later
+  spawning, knockback) are made at the current playback tick and reach the client as a
+  reconciliation like any other: it re-simulates its later inputs on top. They need no
+  numbering or acknowledgement. Fall damage (later) comes from the server's simulation.
+- **Determinism:** agreement is checked exactly (as it already is for loose items), so the
+  client and server must compute bit-identical results from the same inputs and world. Basic
+  floating-point arithmetic and `sqrt` are exact under IEEE 754; transcendental functions
+  (`exp`, `sin_cos`, …) come from the platform's maths library and can differ between
+  platforms. Simulated code uses the `libm` crate (a pure-Rust port of musl's libm, the same
+  on every platform) instead, enforced with clippy's `disallowed_methods`; glam's `libm`
+  feature does the same for glam. Today's uses: `exp` in item drag, liquid drag and eye
+  smoothing; `sin_cos` for the movement direction and the look vector.
 - **Other players:** the server broadcasts every tick what others need to draw them:
   position, look, body state, held item (from the server's inventory, so it can't be faked),
   swinging and breaking. A small jitter buffer (2–3 ticks, adapting to measured jitter) keeps
@@ -615,9 +654,12 @@ predicted.
 - **QUIC** (`quinn`): encrypted, congestion-controlled, with several reliable ordered streams
   plus unreliable datagrams.
 - Anything that must stay in order relative to something else goes on the same stream
-  (a column and the changes to it). Latest-value-wins data (poses, entity state) goes in
-  datagrams. Start with one reliable stream plus datagrams; split streams only when chunk
-  traffic visibly delays other messages.
+  (a column and the changes to it; a client's inputs and its actions). A client's inputs and
+  actions get a stream of their own, so they never wait behind column data.
+- **No unreliable messages for game state.** Data that seems latest-value-wins (poses) still
+  opened whole classes of subtle bugs when sent unreliably: reordering against the reliable
+  messages it depends on, and gaps the receiver must guess across. The messages are small, so
+  the gain was little. Datagrams are left for later, if a measured need appears.
 - Stream flow control gives backpressure: chunks are sent only as the stream has room.
 - **Handshake:** name, protocol version, and the content's registries (or a hash), since
   messages carry runtime ids.
@@ -724,7 +766,8 @@ predicted.
   - Pickups and despawning aren't predicted (items vanish when the server says so).
   - The server sends at the full tick rate (no separate network rate), and encodes columns
     on its tick thread.
-  - Poses and break times aren't validated (phase 5).
+  - The server takes clients' poses and break times as given (phase 5 replaces poses with
+    inputs).
   - Figures jump between poses (standing, lying, the arm raised to hold); they should
     transition. Everyone wears the default skin.
   - Other players' appearances ride the reliable update stream rather than datagrams (a lost
@@ -742,8 +785,15 @@ predicted.
    connections; the predicting engine with acks, rollback, tick stamps and lead.~~ Done.
 4. ~~**Other players:** per-tick poses, appearance broadcast (with the held item and what
    they're breaking, which the pose has to carry first), jitter buffer.~~ Done.
-5. **Validation:** movement, breaking (against the breaking state in poses), corrections with
-   teleport acks.
+5. **Server-simulated players:** inputs instead of poses, on their own reliable stream; input
+   playback with pausing; the client reconciling its own player; `libm` for simulated maths
+   (see Players). A first attempt, discarded, kept per-tick poses sent unreliably and checked
+   them against physical bounds (speed, a ballistic rise since the last support, axis-by-axis
+   paths between poses), since lost poses rule out re-simulating. It needed tolerances that
+   favoured cheaters (breaks up to 0.1 s early), had to hold poses until the actions before
+   them arrived, and still corrected honest players: a landing hidden among lost poses, support
+   removed by someone else at more than about 0.28 s round trip (a jump's time to its apex),
+   and a stall draining the clock budget.
 
 ## 13. Milestones for v0.1
 
