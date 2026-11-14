@@ -83,8 +83,8 @@ pub struct Scene<'a> {
     pub held: Option<HeldItem>,
     /// The interface, if shown.
     pub hud: Option<Hud<'a>>,
-    /// Game time (ticks), for animations.
-    pub game_time: f64,
+    /// A steady clock (ticks) for animations (not the game time, which can jump in multiplayer).
+    pub clock: f64,
 }
 
 pub struct Renderer {

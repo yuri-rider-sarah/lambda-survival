@@ -59,6 +59,15 @@ impl Session {
         }
     }
 
+    /// A steady clock (ticks), for animations: unlike the game time, it doesn't jump when a
+    /// remote session's estimate of the server's time changes.
+    pub fn clock(&self) -> u64 {
+        match self {
+            Session::Local { engine, .. } => engine.game_time(),
+            Session::Remote(remote) => remote.replica().clock(),
+        }
+    }
+
     /// Whether everything around the player has been loaded and lit.
     pub fn is_loaded(&self) -> bool {
         match self {

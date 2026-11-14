@@ -234,9 +234,11 @@ Rules:
   spawn point (until spawn selection exists). A name can be in the game only once. A corrupt
   saved player starts afresh (the blob is quarantined); any other failure to read them
   refuses the join, so their save is never overwritten. Each player has a ticket of their load
-  radius (at most 36 chunks). Their controls
-  (`PlayerInput`: movement, hand buttons, look direction) are set before each tick; the
-  engine moves them (physics, §9) and runs their hands (§10), which produce actions.
+  radius (at most 36 chunks). A player is controlled either by the engine (`Control::Local`):
+  their controls (`PlayerInput`: movement, hand buttons, look direction) are set before each
+  tick, and the engine moves them (physics, §9) and runs their hands (§10), which produce
+  actions; or by a client (`Control::Remote`, §12), whose poses are set as they arrive and
+  whose actions the engine checks and applies.
 - Players act through **actions** (`action` module), each stating what it expects to act on:
   break block B at P; place block B at P, replacing B′, with the item in hotbar slot S, aiming
   at a face of T; an inventory action with the stacks it expects to find. Actions are checked
@@ -532,9 +534,11 @@ end, and "As built" for where the implementation differs from the plan). Goals:
 - A **delta** is one change to one object (a block, an inventory, an entity), carrying enough to
   undo it: "XYZ: `granite` → `air`". Every action and every tick produces deltas. The
   interface consumes them for remeshing, sounds and the like, instead of rescanning.
-  Implemented so far: block changes (`world::BlockChange`, in each tick's `Changes`).
-  Inventory and entity deltas come with the predicting engine (phase 3), which is what needs
-  to undo them; until then the interface reads inventories and entities directly.
+  As built: block changes are deltas (`world::BlockChange`, in each tick's `Changes`, and in
+  the replica's pending actions). Inventories and loose items are reconciled without deltas:
+  an inventory is the server's copy with the pending actions replayed on top, and an item is
+  checked against its recorded recent states (see "As built" below). The interface reads
+  inventories and items directly.
 - Each object is tracked separately, so independent changes never roll each other back.
 
 ### Prediction and reconciliation (multiplayer)
@@ -638,7 +642,10 @@ predicted.
   per tick per client, none while more than 1 MB waits to be sent to it. Moving items' motion
   goes out at 10 Hz; new items, and items whose stack changed, at once.
 - **Client:** the replica records each accepted action's block changes and provisional items
-  (ids from 2⁶³ up). A server block state is as of the actions up to the update's
+  (ids from 2⁶³ up). Server state reaches it only as whole updates (`Replica::apply` with a
+  `ServerUpdate`, which carries the acknowledgement; `replica::server` applies the parts in
+  order), so no server state can be applied without knowing which actions it includes. A
+  server block state is as of the actions up to the update's
   acknowledgement, so it is compared with the prediction as of those actions, not with what
   the client shows (which may include later actions): usually they agree, which confirms the
   prediction and changes nothing. (Comparing with what the client shows would make a block
@@ -651,31 +658,61 @@ predicted.
   server's (as of the update's acknowledgement) with the pending actions it doesn't include
   redone on top (`action::redo_on_inventory`).
 - **Lead:** sampled from every update (the last pose's client tick against the server tick it
-  was applied at); the estimate is the minimum over the last second plus 2 ticks. Items from
-  the server are simulated forward by `client tick − (server tick − lead)` (at most 60 ticks).
-  The client's game time is its tick plus the lead.
+  was applied at); the estimate is the minimum over the last second plus 2 ticks. The client's
+  game time is its tick plus the lead.
+- **Items** are deterministic, and the client simulates them with the same physics and world,
+  so the server's state of an item is normally one the client's simulation already went
+  through. The replica keeps each item's recent states (up to 120, recorded only while it
+  moves); a server state found among them confirms the prediction at the cost of a lookup.
+  Only a new item, or a state the client didn't predict (something it didn't know about
+  disturbed the item), replaces the item's state and is simulated forward by
+  `client tick − (server tick − lead)` ticks (at most 60).
+- **Predicted items are kept:** the server tells the client which of its actions spawned an
+  item (`cause` in `ItemChange::Added`); the item the client predicted for that action takes
+  the server's id and keeps its state and history, so the server's state of it is checked
+  like any other. How an item looks (its animation's phase) comes from a seed fixed when it
+  first appears in an engine (`LooseItem::seed`), not from its id, so it survives the rename.
+- **Clock:** the client's clock keeps pace with real time, as the server's does: if it falls
+  more than 3 ticks behind (a stall, or ticks dropped to catch up) it skips ahead, so the lead
+  stays put. Animations run on this steady clock, not on the game time (which follows the
+  lead estimate).
 - **Transport:** QUIC via `quinn` on a Tokio thread; one bidirectional stream (frames: `u32`
   length + message) and datagrams. The server makes a self-signed certificate at start and
   clients accept any: encrypted, but the server isn't authenticated. Port 24600 by default.
 - **Links** can delay everything both ways (`--simulate-latency`; the multiplayer tests run
   over in-memory links with 50 ms each way).
-- **Not yet:** the lead is used as estimated, without smoothing (it jumps when it changes);
-  pickups and despawning aren't predicted (items vanish when the server says so); the server
-  sends at the full tick rate (no separate network rate); columns are encoded on the server's
-  tick thread; other players aren't shown (phase 4); poses and break times aren't validated
-  (phase 5); clients can't run admin commands.
+- **Not yet:**
+  - **Breaking state in the pose** (decided above, under Players): the pose doesn't say what
+    the player is breaking and since when. Needed for showing other players breaking
+    (phase 4) and for checking break times (phase 5).
+  - **Server ticks in acknowledgements** (decided above, under Time): acknowledgements don't
+    name the server tick each action was applied at (only poses' do, which is enough for
+    the lead). Needed once predicted mechanisms are anchored to the action that started
+    them.
+  - The rate of item updates isn't configurable, and one tick's block changes aren't grouped
+    by column.
+  - The lead is used as estimated, without smoothing (it jumps when it changes, e.g. with the
+    network's latency).
+  - Moving items' states are sent at 10 Hz even though clients predict them (they could be
+    sent only when something disturbs an item).
+  - Pickups and despawning aren't predicted (items vanish when the server says so).
+  - The server sends at the full tick rate (no separate network rate), and encodes columns
+    on its tick thread.
+  - Other players aren't shown (phase 4); poses and break times aren't validated (phase 5).
+  - Clients can't run admin commands.
 
 ### Plan
 
 1. ~~**Single-player on the new architecture:** the engine (world, light, rules, player and
    item physics, actions and deltas) and the interface on top of it, with no in-process
-   protocol.~~ Done. The old in-process protocol (and the client's inventory replay, which
-   phase 3 will generalise) is in the git history.
+   protocol.~~ Done. The old in-process protocol is in the git history.
 2. ~~**Player persistence:** pose and inventory saved by name.~~ Done.
 3. ~~**Networking:** serialisation, QUIC transport, handshake, the dedicated server accepting
    connections; the predicting engine with acks, rollback, tick stamps and lead.~~ Done.
-4. **Other players:** per-tick poses, appearance broadcast, jitter buffer.
-5. **Validation:** movement, breaking, corrections with teleport acks.
+4. **Other players:** per-tick poses, appearance broadcast (with the held item and what
+   they're breaking, which the pose has to carry first), jitter buffer.
+5. **Validation:** movement, breaking (against the breaking state in poses), corrections with
+   teleport acks.
 
 ## 13. Milestones for v0.1
 

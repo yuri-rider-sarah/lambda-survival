@@ -10,15 +10,14 @@
 //! which names its blocks.
 
 use lambda_engine::inventory::Inventory;
-use lambda_engine::items::EntityId;
-use lambda_engine::physics::ItemBody;
 use lambda_engine::player::Pose;
+use lambda_engine::replica::ItemChange;
 use lambda_engine::{Action, PlayerId};
 use lambda_save::PlayerRecord;
-use lambda_world::{BlockPos, BlockState, ChunkPos, ItemStack, WorldShape};
+use lambda_world::{BlockPos, BlockState, ChunkPos, WorldShape};
 use serde::{Deserialize, Serialize};
 
-/// Changes whenever the messages do.
+/// Changes when the game's version does, if the messages changed.
 pub const PROTOCOL_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -60,21 +59,11 @@ pub struct Update {
     pub blocks: Vec<(BlockPos, BlockState)>,
     /// The player's inventory, if it changed.
     pub inventory: Option<Inventory>,
-    pub items: Vec<ItemUpdate>,
+    pub items: Vec<ItemChange>,
     /// Actions refused this tick.
     pub rejected: Vec<u32>,
     /// The client's actions up to this one have been processed.
     pub acknowledged: u32,
     /// The latest pose applied: its client tick and the server tick it was applied at.
     pub pose_applied: Option<(u64, u64)>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum ItemUpdate {
-    /// An item entered the view (or appeared).
-    Added { id: EntityId, stack: ItemStack, body: ItemBody },
-    /// An item's motion, sent regularly while it moves.
-    Moved { id: EntityId, body: ItemBody },
-    /// An item left the view (or was picked up, or despawned).
-    Removed(EntityId),
 }

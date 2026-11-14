@@ -90,6 +90,11 @@ impl Game {
         self.session.game_time() as f64 + self.accumulator / TICK_DURATION.as_secs_f64()
     }
 
+    /// A steady clock in ticks, fractional between ticks, for animations.
+    fn clock(&self) -> f64 {
+        self.session.clock() as f64 + self.accumulator / TICK_DURATION.as_secs_f64()
+    }
+
     /// Whether everything around the player has been loaded and lit.
     pub fn is_loaded(&self) -> bool {
         self.session.is_loaded()
@@ -177,7 +182,7 @@ impl Game {
             selection: None,
             held: None,
             hud: None,
-            game_time: self.game_time(),
+            clock: self.clock(),
         };
         if interface == Interface::Hidden {
             return scene;

@@ -3,12 +3,13 @@
 //! pose and actions.
 
 use crate::link::{Delivery, Link};
-use crate::protocol::{ClientMessage, ItemUpdate, PROTOCOL_VERSION, ServerMessage, Update};
+use crate::protocol::{ClientMessage, PROTOCOL_VERSION, ServerMessage, Update};
 use anyhow::{Context, bail};
-use lambda_engine::replica::Outgoing;
+use lambda_engine::replica::{Outgoing, ServerUpdate};
 use lambda_engine::{Changes, Replica};
 use lambda_save::codec;
 use lambda_world::Content;
+use lambda_world::time::TICK_DURATION;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,10 +18,16 @@ pub type ClientLink = Link<ClientMessage, ServerMessage>;
 
 /// How long to wait for the server to answer the hello.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How far (ticks) the client's clock may fall behind real time before it skips ahead.
+const MAX_CLOCK_LAG: u64 = 3;
 
 pub struct Remote {
     replica: Replica,
     link: ClientLink,
+    /// When the client's clock read `clock_start`; it keeps pace with real time from there,
+    /// as the server's does.
+    clock_epoch: Instant,
+    clock_start: u64,
 }
 
 impl Remote {
@@ -39,7 +46,7 @@ impl Remote {
                 Some(ServerMessage::Welcome { shape, tick, player, record }) => {
                     log::info!("joined as {name}");
                     let replica = Replica::new(content, shape, tick, player, name, &record);
-                    return Ok(Self { replica, link });
+                    return Ok(Self { replica, link, clock_epoch: Instant::now(), clock_start: tick });
                 }
                 Some(ServerMessage::Refused(reason)) => bail!("the server refused: {reason}"),
                 Some(ServerMessage::Update(_)) => bail!("the server sent an update before welcoming us"),
@@ -60,6 +67,7 @@ impl Remote {
     /// Applies what the server sent, advances one tick and tells the server what the player did.
     /// Returns what changed in the world. Fails if the connection is lost.
     pub fn tick(&mut self) -> anyhow::Result<Changes> {
+        self.keep_pace();
         self.receive()?;
         let changes = self.replica.tick();
         self.flush();
@@ -79,6 +87,17 @@ impl Remote {
         }
     }
 
+    /// Skips the client's clock ahead if it fell behind real time (the game stalled, or dropped
+    /// ticks to catch up), so it keeps pace with the server's and the lead stays put.
+    fn keep_pace(&mut self) {
+        let due = self.clock_start + (self.clock_epoch.elapsed().as_nanos() / TICK_DURATION.as_nanos()) as u64;
+        let behind = due.saturating_sub(self.replica.clock());
+        if behind > MAX_CLOCK_LAG {
+            log::debug!("skipping {behind} ticks to keep pace with the server");
+            self.replica.skip_ticks(behind);
+        }
+    }
+
     fn receive(&mut self) -> anyhow::Result<()> {
         while let Some(message) = self.link.poll().context("connection to the server")? {
             match message {
@@ -90,36 +109,25 @@ impl Remote {
         Ok(())
     }
 
-    /// Applies an update: the world first, then which actions it includes.
+    /// Hands an update to the replica, decoding its columns.
     fn apply(&mut self, update: Update) -> anyhow::Result<()> {
-        let r = &mut self.replica;
-        for bytes in update.columns {
-            let (column, _) = codec::decode(&bytes, &r.content().blocks).context("a column from the server")?;
-            r.insert_column(Arc::new(column));
-        }
-        for pos in update.unloaded {
-            r.remove_column(pos);
-        }
-        for (pos, state) in update.blocks {
-            r.server_block(pos, state, update.acknowledged);
-        }
-        if let Some(inventory) = update.inventory {
-            r.server_inventory(inventory, update.acknowledged);
-        }
-        for item in update.items {
-            match item {
-                ItemUpdate::Added { id, stack, body } => r.server_item(id, stack, body, update.tick),
-                ItemUpdate::Moved { id, body } => r.server_item_motion(id, body, update.tick),
-                ItemUpdate::Removed(id) => r.remove_item(id),
-            }
-        }
-        for seq in update.rejected {
-            r.reject(seq);
-        }
-        r.acknowledge(update.acknowledged);
-        if let Some((client_tick, server_tick)) = update.pose_applied {
-            r.pose_applied(client_tick, server_tick);
-        }
+        let blocks = &self.replica.content().blocks;
+        let columns = update
+            .columns
+            .iter()
+            .map(|bytes| Ok(Arc::new(codec::decode(bytes, blocks).context("a column from the server")?.0)))
+            .collect::<anyhow::Result<_>>()?;
+        self.replica.apply(ServerUpdate {
+            tick: update.tick,
+            acknowledged: update.acknowledged,
+            rejected: update.rejected,
+            columns,
+            unloaded: update.unloaded,
+            blocks: update.blocks,
+            inventory: update.inventory,
+            items: update.items,
+            pose_applied: update.pose_applied,
+        });
         Ok(())
     }
 }

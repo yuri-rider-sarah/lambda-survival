@@ -7,11 +7,12 @@
 //! inventory if that changed, and which of its actions were processed.
 
 use crate::link::{Delivery, Link, LinkError};
-use crate::protocol::{ClientMessage, ItemUpdate, PROTOCOL_VERSION, ServerMessage, Update};
+use crate::protocol::{ClientMessage, PROTOCOL_VERSION, ServerMessage, Update};
 use crossbeam_channel::Receiver;
 use lambda_engine::inventory::Inventory;
 use lambda_engine::items::EntityId;
 use lambda_engine::physics::ItemBody;
+use lambda_engine::replica::ItemChange;
 use lambda_engine::streaming::{UNLOAD_MARGIN, chunk_at, disc_offsets, in_disc};
 use lambda_engine::{Changes, Control, Engine, PlayerId};
 use lambda_save::codec;
@@ -45,6 +46,9 @@ struct Session {
     sent: FxHashSet<ChunkPos>,
     /// Items the client knows about, with the stack and motion it was last sent.
     items: FxHashMap<EntityId, (ItemStack, ItemBody)>,
+    /// Items the player's actions spawned that the client hasn't been told about yet, with the
+    /// action.
+    spawned: FxHashMap<EntityId, u32>,
     /// The inventory the client was last sent.
     inventory: Option<Inventory>,
     /// The last action processed.
@@ -63,10 +67,6 @@ impl Host {
     /// A host for the connections arriving on `incoming`.
     pub fn new(incoming: Receiver<ServerLink>) -> Self {
         Self { incoming, connections: Vec::new() }
-    }
-
-    pub fn player_count(&self) -> usize {
-        self.connections.iter().filter(|c| c.session.is_some()).count()
     }
 
     /// Takes in new connections and everything clients sent: joins, poses, actions, leaving.
@@ -130,6 +130,7 @@ fn handle(connection: &mut Connection, message: ClientMessage, engine: &mut Engi
                 offsets: disc_offsets(load_radius),
                 sent: FxHashSet::default(),
                 items: FxHashMap::default(),
+                spawned: FxHashMap::default(),
                 inventory: None,
                 acknowledged: 0,
                 rejected: Vec::new(),
@@ -144,9 +145,16 @@ fn handle(connection: &mut Connection, message: ClientMessage, engine: &mut Engi
             }
         }
         (ClientMessage::Action { seq, action, .. }, Some(session)) => {
-            if let Err(refusal) = engine.act(session.player, action) {
-                log::debug!("{}: refused {action:?}: {refusal}", session.name);
-                session.rejected.push(seq);
+            let first_item = engine.loose_items().next_id();
+            match engine.act(session.player, action) {
+                Ok(()) => {
+                    let spawned = first_item..engine.loose_items().next_id();
+                    session.spawned.extend(spawned.map(|id| (EntityId(id), seq)));
+                }
+                Err(refusal) => {
+                    log::debug!("{}: refused {action:?}: {refusal}", session.name);
+                    session.rejected.push(seq);
+                }
             }
             session.acknowledged = seq;
         }
@@ -217,18 +225,23 @@ impl Session {
         self.items.retain(|&id, _| {
             let keep = visible(id).is_some();
             if !keep {
-                update.items.push(ItemUpdate::Removed(id));
+                update.items.push(ItemChange::Removed(id));
             }
             keep
         });
+        // Spawned items gone before the client saw them.
+        self.spawned.retain(|&id, _| items.get(id).is_some());
         let motion_due = update.tick.is_multiple_of(ITEM_MOTION_INTERVAL);
         for (id, item) in items.iter().filter(|(_, item)| self.sent.contains(&item.chunk())) {
             let (stack, body) = (item.stack, item.body());
             match self.items.get(&id).copied() {
                 // New, or a different stack (part of it was picked up): sent whole.
-                None => update.items.push(ItemUpdate::Added { id, stack, body }),
-                Some((old, _)) if old != stack => update.items.push(ItemUpdate::Added { id, stack, body }),
-                Some((_, old)) if motion_due && old != body => update.items.push(ItemUpdate::Moved { id, body }),
+                None => {
+                    let cause = self.spawned.remove(&id);
+                    update.items.push(ItemChange::Added { id, stack, body, cause });
+                }
+                Some((old, _)) if old != stack => update.items.push(ItemChange::Added { id, stack, body, cause: None }),
+                Some((_, old)) if motion_due && old != body => update.items.push(ItemChange::Moved { id, body }),
                 // The client still has the motion it was last sent.
                 Some(_) => continue,
             }

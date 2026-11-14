@@ -19,6 +19,24 @@ const DELAY: Duration = Duration::from_millis(50);
 
 type Job = Box<dyn FnOnce(&mut Engine) + Send>;
 
+/// Keeps a loop at the game's tick rate, whatever each iteration takes (as the real client and
+/// server do), so the client's and server's clocks run at the same rate.
+struct Pacer(Instant);
+
+impl Pacer {
+    fn new() -> Self {
+        Self(Instant::now())
+    }
+
+    fn wait(&mut self) {
+        self.0 += TICK_DURATION;
+        let now = Instant::now();
+        if self.0 > now {
+            std::thread::sleep(self.0 - now);
+        }
+    }
+}
+
 /// A server ticking on its own thread.
 struct Server {
     connect: Sender<ServerLink>,
@@ -39,6 +57,7 @@ impl Server {
             let stop = stop.clone();
             move || {
                 let mut host = Host::new(incoming);
+                let mut pacer = Pacer::new();
                 while !stop.load(Ordering::Relaxed) {
                     for job in job_rx.try_iter() {
                         job(&mut engine);
@@ -46,7 +65,7 @@ impl Server {
                     host.receive(&mut engine);
                     let changes = engine.tick().unwrap();
                     host.send(&engine, &changes);
-                    std::thread::sleep(TICK_DURATION);
+                    pacer.wait();
                 }
                 engine.shutdown().unwrap();
             }
@@ -85,10 +104,11 @@ impl Drop for Server {
 /// Ticks the client until `done`, at about the game's rate.
 fn run_until(client: &mut Remote, done: impl Fn(&Remote) -> bool) {
     let start = Instant::now();
+    let mut pacer = Pacer::new();
     while !done(client) {
         client.tick().unwrap();
         assert!(start.elapsed() < Duration::from_secs(20), "timed out");
-        std::thread::sleep(TICK_DURATION);
+        pacer.wait();
     }
 }
 
@@ -99,6 +119,7 @@ fn server_block(server: &Server, pos: BlockPos) -> Option<BlockState> {
 
 #[test]
 fn predicted_actions_are_confirmed_or_undone() {
+    let mut pacer = Pacer::new();
     let content = Content::load_default().unwrap();
     let server = Server::start(&content);
     let mut client = Remote::join(server.connect(), content.clone(), "Ann", 1).unwrap();
@@ -136,22 +157,34 @@ fn predicted_actions_are_confirmed_or_undone() {
     assert_eq!(client.replica().world().block(other), Ok(glass));
     assert_eq!(client.replica().player().inventory().slot(0).map(|s| s.count), Some(1), "no second drop");
 
-    // A thrown item appears at once, and is replaced by the server's.
+    // A thrown item appears at once, and the server's turns out to be the same one.
     client
         .replica_mut()
         .inventory_action(InventoryAction::Click { slot: 0, button: lambda_engine::inventory::Click::Primary })
         .unwrap();
     client.replica_mut().inventory_action(InventoryAction::DropCursor { whole_stack: true }).unwrap();
-    assert_eq!(client.replica().loose_items().iter().count(), 1);
+    let seeds = |c: &Remote| c.replica().loose_items().iter().map(|(_, item)| item.seed()).collect::<Vec<_>>();
+    let thrown = seeds(&client);
+    assert_eq!(thrown.len(), 1);
     run_until(&mut client, |c| c.replica().pending_count() == 0);
-    let ids: Vec<_> = client.replica().loose_items().iter().map(|(id, _)| id.0).collect();
-    assert_eq!(ids.len(), 1);
-    assert!(ids[0] < 1 << 63, "the server's item");
-    assert_eq!(server.run(|e| e.loose_items().iter().count()), 1);
+    let ids: Vec<_> = client.replica().loose_items().iter().map(|(id, _)| id).collect();
+    let on_server: Vec<_> = server.run(|e| e.loose_items().iter().map(|(id, _)| id).collect());
+    assert_eq!(ids, on_server, "known by the server's id");
+    assert_eq!(seeds(&client), thrown, "the same item, looking the same");
+    // While it flies and lands, the server's states of it are what the client predicted. (It may
+    // have been corrected once, when the server's version arrived: the server throws it from
+    // the pose it last received, which can be a tick older than the client's.)
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        client.tick().unwrap();
+        pacer.wait();
+    }
+    assert!(client.replica().corrected_items() <= 1, "{} corrections", client.replica().corrected_items());
 }
 
 #[test]
 fn players_come_back_where_they_left() {
+    let mut pacer = Pacer::new();
     let content = Content::load_default().unwrap();
     let server = Server::start(&content);
     let eye = DVec3::new(40.5, 10.5, 120.0);
@@ -163,7 +196,7 @@ fn players_come_back_where_they_left() {
         let start = Instant::now();
         while start.elapsed() < DELAY * 4 {
             client.tick().unwrap();
-            std::thread::sleep(TICK_DURATION);
+            pacer.wait();
         }
         assert!(Remote::join(server.connect(), content.clone(), "Bob", 1).is_err(), "already in the game");
     }
@@ -171,7 +204,7 @@ fn players_come_back_where_they_left() {
     let start = Instant::now();
     while server.run(|e| e.players().count()) > 0 {
         assert!(start.elapsed() < Duration::from_secs(5));
-        std::thread::sleep(TICK_DURATION);
+        pacer.wait();
     }
     let client = Remote::join(server.connect(), content, "Bob", 1).unwrap();
     assert!((client.replica().player().eye() - eye).length() < 1e-9);
@@ -179,6 +212,7 @@ fn players_come_back_where_they_left() {
 
 #[test]
 fn quick_successive_actions_stay_predicted() {
+    let mut pacer = Pacer::new();
     use lambda_engine::inventory::{Click, HOTBAR_START};
     let content = Content::load_default().unwrap();
     let server = Server::start(&content);
@@ -216,7 +250,7 @@ fn quick_successive_actions_stay_predicted() {
     r.act(place).unwrap();
     for _ in 0..10 {
         client.tick().unwrap();
-        std::thread::sleep(TICK_DURATION);
+        pacer.wait();
     }
     assert_eq!(client.replica().world().block(pos), Ok(dirt));
     client.replica_mut().act(Action::Break { pos, block: dirt }).unwrap();
@@ -225,8 +259,33 @@ fn quick_successive_actions_stay_predicted() {
         client.tick().unwrap();
         assert_eq!(client.replica().world().block(pos), Ok(BlockState::AIR), "after {:?}", start.elapsed());
         assert!(start.elapsed() < Duration::from_secs(10), "timed out");
-        std::thread::sleep(TICK_DURATION);
+        pacer.wait();
     }
     assert_eq!(server_block(&server, pos), Some(BlockState::AIR));
     assert_eq!(client.replica().player().inventory().slot(0).map(|s| s.count), Some(1), "the dirt came back");
+}
+
+#[test]
+fn the_clock_keeps_pace_through_a_stall() {
+    let content = Content::load_default().unwrap();
+    let server = Server::start(&content);
+    let mut client = Remote::join(server.connect(), content, "Di", 1).unwrap();
+    let lead = |c: &Remote| c.replica().game_time() as i64 - c.replica().clock() as i64;
+    let mut pacer = Pacer::new();
+    for _ in 0..90 {
+        client.tick().unwrap();
+        pacer.wait();
+    }
+    let (clock, before) = (client.replica().clock(), lead(&client));
+
+    // The game stalls for a second (as when the window is dragged).
+    std::thread::sleep(Duration::from_secs(1));
+    client.tick().unwrap();
+    assert!(client.replica().clock() >= clock + 55, "skipped ahead: {} → {}", clock, client.replica().clock());
+    let mut pacer = Pacer::new();
+    for _ in 0..30 {
+        client.tick().unwrap();
+        pacer.wait();
+    }
+    assert!((lead(&client) - before).abs() <= 2, "the lead stays put: {before} → {}", lead(&client));
 }

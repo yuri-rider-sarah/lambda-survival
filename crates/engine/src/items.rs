@@ -43,12 +43,20 @@ pub struct LooseItem {
     age: u64,
     /// Ticks left before it can be picked up.
     pickup_delay: u64,
+    /// Varies how it looks (e.g. where its animation starts), so items lying together don't
+    /// look alike. Fixed when the item first appears in this engine, and kept if its id
+    /// changes.
+    seed: u64,
 }
 
 impl LooseItem {
     /// Bottom centre of the item's box. X is canonical.
     pub fn pos(&self) -> DVec3 {
         self.body.pos
+    }
+
+    pub fn seed(&self) -> u64 {
+        self.seed
     }
 
     /// Where it is and how it moves.
@@ -88,20 +96,28 @@ impl LooseItems {
         Self { items: FxHashMap::default(), next_id: first }
     }
 
-    /// The id the next spawned item gets.
-    pub(crate) fn next_id(&self) -> u64 {
+    /// The id the next spawned item gets. Ids are handed out in order, so the items spawned by
+    /// something are those with ids from `next_id()` before it up to `next_id()` after it.
+    pub fn next_id(&self) -> u64 {
         self.next_id
     }
 
     /// Adds or replaces an item spawned elsewhere (by the server).
     pub(crate) fn insert(&mut self, id: EntityId, stack: ItemStack, body: ItemBody) {
-        let item = LooseItem { stack, body, age: 0, pickup_delay: 0 };
+        let item = LooseItem { stack, body, age: 0, pickup_delay: 0, seed: id.0 };
         self.items.insert(id, item);
     }
 
     /// Updates an item's motion (from the server). Returns the item, if it exists.
     pub(crate) fn get_mut(&mut self, id: EntityId) -> Option<&mut LooseItem> {
         self.items.get_mut(&id)
+    }
+
+    /// Gives an item another id (keeping everything else, its seed included).
+    pub(crate) fn rename(&mut self, from: EntityId, to: EntityId) {
+        if let Some(item) = self.items.remove(&from) {
+            self.items.insert(to, item);
+        }
     }
 
     pub(crate) fn remove(&mut self, id: EntityId) {
@@ -144,7 +160,8 @@ impl LooseItems {
         let id = EntityId(self.next_id);
         self.next_id += 1;
         let pos = DVec3::new(shape.wrap_x_f64(pos.x), pos.y, pos.z);
-        self.items.insert(id, LooseItem { stack, body: ItemBody::new(pos, vel), age: 0, pickup_delay });
+        let item = LooseItem { stack, body: ItemBody::new(pos, vel), age: 0, pickup_delay, seed: id.0 };
+        self.items.insert(id, item);
     }
 
     /// Moves items in loaded columns, lets players pick them up and despawns old ones.

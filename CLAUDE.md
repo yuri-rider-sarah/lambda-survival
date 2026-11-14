@@ -41,7 +41,13 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
     forced);
   - modules or functions that no longer serve a purpose and could be folded into others;
   - code repeated across modules that should be factored out;
-  - types that encode redundant information or data that's no longer needed.
+  - types that encode redundant information or data that's no longer needed;
+  - **bugs that the structure made easy**: when a bug was found (in review or by the user),
+    ask whether the code's shape invited it, and restructure so that kind of mistake is hard
+    to make, rather than only fixing the instance. A mistake made more than once is a strong
+    sign. (Example: server state reached the multiplayer replica through separate methods
+    that each had to be told which actions it included, and three of them got it wrong; now
+    it only arrives as whole updates carrying their acknowledgement.)
 
 ## Commands
 

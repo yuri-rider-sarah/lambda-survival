@@ -135,8 +135,8 @@ impl ItemPass {
     ) {
         let mut vertices = Vec::new();
         let shape = world.shape();
-        let seconds = (scene.game_time / TICKS_PER_SECOND as f64) as f32;
-        for (id, item) in scene.loose_items.iter() {
+        let seconds = (scene.clock / TICKS_PER_SECOND as f64) as f32;
+        for (_, item) in scene.loose_items.iter() {
             let pos = item.pos();
             let rel = DVec3::new(shape.delta_x_f64(camera.pos.x, pos.x), pos.y - camera.pos.y, pos.z - camera.pos.z);
             if rel.length_squared() > LOOSE_VIEW_DISTANCE * LOOSE_VIEW_DISTANCE {
@@ -147,7 +147,7 @@ impl ItemPass {
                 ItemModel::Sprite { .. } => LOOSE_SPRITE_SIZE,
             };
             // Spread the animations out so items lying together don't move in step.
-            let phase = (id.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as f32 / (1u64 << 24) as f32 * TAU;
+            let phase = (item.seed().wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as f32 / (1u64 << 24) as f32 * TAU;
             let spin = Quat::from_rotation_z(seconds * LOOSE_SPIN_RATE * TAU + phase);
             let bob = LOOSE_BOB_HEIGHT * (0.5 + 0.5 * (seconds * LOOSE_BOB_RATE * TAU + phase).sin());
             let center = rel.as_vec3() + Vec3::Z * (size / 2.0 + bob);
