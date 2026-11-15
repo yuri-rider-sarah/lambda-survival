@@ -145,7 +145,7 @@ impl BodyState {
 }
 
 /// An axis-aligned box moving through the world. `pos` is the centre of its bottom face.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Body {
     pub pos: DVec3,
     pub vel: DVec3,

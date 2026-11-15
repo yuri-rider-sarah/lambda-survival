@@ -1,18 +1,18 @@
 //! The messages between a client and the server (design doc §12).
 //!
 //! A connection starts with [`ClientMessage::Hello`], answered by [`ServerMessage::Welcome`] or
-//! [`ServerMessage::Refused`]. After that the client sends its pose every tick (unreliably:
-//! only the latest matters) and its actions (reliably, in order); the server sends one
-//! [`Update`] per tick (reliably, in order).
+//! [`ServerMessage::Refused`]. After that the client sends its player's controls for every tick
+//! it simulates, and its actions, in order ([`InputEvent`]); the server plays them back in that
+//! order (`playback`), and sends one [`Update`] per tick. Everything travels reliably and in
+//! order.
 //!
 //! Messages carry runtime block and item ids, so the handshake checks that both sides have the
 //! same content ([`lambda_world::Content::fingerprint`]). Columns are sent in the save format,
 //! which names its blocks.
 
 use lambda_engine::inventory::Inventory;
-use lambda_engine::player::Pose;
-use lambda_engine::replica::{ItemChange, PlayerChange};
-use lambda_engine::{Action, PlayerId};
+use lambda_engine::replica::{ItemChange, Played, PlayerChange};
+use lambda_engine::{Action, PlayerId, PlayerInput};
 use lambda_save::PlayerRecord;
 use lambda_world::{BlockPos, BlockState, ChunkPos, WorldShape};
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,7 @@ const DEV_PROTOCOL: u32 = 1 << 31;
 /// number below [`DEV_PROTOCOL`]. Between releases, every commit that changes the messages
 /// sets it to a new value in the development range (any value not used lately; they needn't be
 /// unique, as no release uses them), and the release sets it to the next released number.
-pub const PROTOCOL_VERSION: u32 = DEV_PROTOCOL + 1;
+pub const PROTOCOL_VERSION: u32 = DEV_PROTOCOL + 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ClientMessage {
@@ -37,10 +37,22 @@ pub enum ClientMessage {
         /// How far around the player, in chunks, the client wants the world.
         load_radius: i32,
     },
-    /// Where the player is, at client tick `tick`. Sent every tick, unreliably.
-    Pose { tick: u64, pose: Pose },
-    /// The player took `action` at client tick `tick`. Numbered from 1, in order.
-    Action { seq: u32, tick: u64, action: Action },
+    /// What the player did since the last message, in order.
+    Input(Vec<InputEvent>),
+}
+
+/// What a client's player did, in the order it happened. The client's ticks are numbered on
+/// its own clock, from the server tick in [`ServerMessage::Welcome`] up.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum InputEvent {
+    /// The client simulated its next tick with these controls.
+    Tick(PlayerInput),
+    /// The client simulated its next tick with the same controls as the one before.
+    Same,
+    /// The client's clock skipped this many ticks without simulating them (after a stall).
+    Skip(u64),
+    /// The player took an action (numbered from 1, in order), after the ticks before it.
+    Action { seq: u32, action: Action },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -70,8 +82,9 @@ pub struct Update {
     pub rejected: Vec<u32>,
     /// The client's actions up to this one have been processed.
     pub acknowledged: u32,
-    /// The latest pose applied: its client tick and the server tick it was applied at.
-    pub pose_applied: Option<(u64, u64)>,
+    /// How far the client's ticks have been played back, and the player's state there; `None`
+    /// if unchanged.
+    pub played: Option<Played>,
     /// Other players in view: entering, how they look (when that changed), leaving.
     pub players: Vec<PlayerChange>,
 }

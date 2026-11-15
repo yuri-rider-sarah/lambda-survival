@@ -237,12 +237,14 @@ Rules:
   radius (at most 36 chunks). A player is controlled either by the engine (`Control::Local`):
   their controls (`PlayerInput`: movement, hand buttons, look direction) are set before each
   tick, and the engine moves them (physics, §9) and runs their hands (§10), which produce
-  actions; or by a client (`Control::Remote`, §12), whose poses are set as they arrive and
-  whose actions the engine checks and applies.
+  actions; or by a client (`Control::Remote`, §12), which sends the controls of every tick it
+  simulated and the actions it took, for the engine to play back (`Engine::play`) and check.
 - Players act through **actions** (`action` module), each stating what it expects to act on:
   break block B at P; place block B at P, replacing B′, with the item in hotbar slot S, aiming
   at a face of T; an inventory action with the stacks it expects to find. Actions are checked
-  before they take effect: the expectation must hold, the block must be in reach and breakable
+  before they take effect: breaking and placing must be what the player's hands did in their
+  last tick (`Refusal::NotByHands` otherwise, so break times and aim are checked by the
+  simulation that produced them), the expectation must hold, the block must be in reach and breakable
   or targetable, the held item must place the block, the placement must follow the rules, and
   a solid block must not land in any player's box. Refused actions change nothing.
 - Breaking a block next to a liquid (beside or above) fills it with the liquid. This is a stand-in
@@ -471,7 +473,9 @@ The rules are in `lambda_engine` (`inventory`, `interaction`, `raycast`); the pl
   with an `axis` property take the face's axis (logs). Not into a player's box, for solid blocks.
 - **Throwing:** Q throws one of the held item, Ctrl+Q the stack: from just below the eyes at
   5 blocks/s along the look direction plus 1.5 upward.
-- Not yet: checks of break times (needed once other engines send actions, §12), support for
+- Break times, aim and repeat rates are checked by simulating the hands: an engine accepts
+  breaking and placing only as its own simulation of the player's hands did it (§8, §12).
+- Not yet: support for
   blocks that need it (torches, plants stay when the block below goes).
 
 ## 11. Long-distance networks (future)
@@ -491,9 +495,9 @@ block-update code must not assume that simulation requires loaded chunks.
 - Long wires (telegraph) can have length-dependent delay, so signals are fast but not
   necessarily instantaneous across the planet.
 
-## 12. Engine, interface and synchronisation (milestone 5, in progress)
+## 12. Engine, interface and synchronisation (milestone 5)
 
-Multiplayer, on the engine/interface split of §3. Phases 1–4 are done (see the plan at the
+Multiplayer, on the engine/interface split of §3. Phases 1–5 are done (see the plan at the
 end, and "As built" for where the implementation differs from the plan). Goals:
 
 - Single-player has **no synchronisation at all**, so it can't have synchronisation bugs.
@@ -582,8 +586,12 @@ roughly the upload latency plus a margin.
   with the current lead estimate, compares it with the prediction it recorded for that tick
   (keeping about one round trip of history per predicted object), and on a mismatch takes the
   server's state and re-simulates forward to the present.
-- The server chooses each client's playback delay (Players); the lead the client sees is
-  that delay plus the upload latency.
+- The lead the client sees is the upload latency plus how long the server holds its ticks
+  before playing them back (Players). The server never plays back faster than real time, so
+  that hold only grows by itself (a pause when a tick is late). It shrinks through the
+  client: while the server reports that every recent tick waited longer than needed, the
+  client runs its clock slightly slow (as in Overwatch's input-buffer control), so its ticks
+  arrive later.
 - **Lead management:** the estimate follows the recent *minimum* (over a short window, about
   a second) plus a jitter margin, so a latency spike stops affecting it as soon as the spike
   ends. Small changes are slewed; large ones jump (re-simulating the predicted objects
@@ -604,20 +612,23 @@ else can predict.
   to tick X"), since the client didn't simulate those ticks either. Bandwidth is a few dozen
   bytes per tick, batched into packets.
 - **The server simulates the player** with the same engine code, on the client's timeline. It
-  plays each client's inputs back at real-time rate, a little behind their arrival, through a
-  buffer like the jitter buffer for other players (its delay adapting to the arrival
-  jitter). Normally an input arrives before it is needed. When one hasn't arrived (a lost
-  packet waiting to be resent), that player's playback **pauses** until it does: no
-  extrapolation and no re-simulation, so nothing that already happened is rewritten. Others see
-  that player stand still for the moment, and the buffer delay grows after a loss spike.
+  plays each client's inputs back at real-time rate (at most one tick per server tick), a
+  little behind their arrival. Normally an input arrives before it is needed. When one hasn't
+  arrived (a lost packet waiting to be resent), that player's playback **pauses** until it
+  has, plus a small margin for jitter: no extrapolation and no re-simulation, so nothing that
+  already happened is rewritten. Others see that player stand still for the moment, and the
+  buffer delay grows after a loss spike; the client's pace brings it back down (Time).
   An action is applied when playback reaches the tick it was taken at.
 - **Validation needs no rules of its own:** the server's simulation *is* the rules. A client
   whose clock runs fast only lengthens its queue (playback never runs faster than real time).
   Flight is an input the server accepts or ignores. Break times are counted in played-back
   ticks, exact for an honest client, with no tolerance. The eye's glide after a change of eye
-  height is part of the simulated state, not reported. Actions are still checked against the
-  server's state of the player at their tick: reach from its eye, the hands' breaking state
-  and how long they have held, the held item.
+  height is part of the simulated state, not reported. Breaking and placing are accepted only
+  if the server's simulation of the hands, at that tick, did exactly the same; that covers
+  reach from its eye, aim, the breaking state and how long the button was held, and the held
+  item. What the hands do doesn't depend on whether their actions were accepted, so the two
+  simulations stay in step even when the server refuses one. Actions are then checked against
+  the world as any others are.
 - **Reconciling the own player:** the server's state of the player at client tick C can
   differ from the client's prediction, because the server simulates tick C in its world as it
   is when playback reaches C. That world is newer, by about a round trip, than the one the
@@ -627,6 +638,13 @@ else can predict.
   recorded for that tick: agreement (the usual case) changes nothing; on a mismatch it takes
   the server's state and re-simulates its inputs since. This is the rule used for blocks:
   server state is compared with the prediction as of what the server has seen.
+  The ticks after the last one played are predictions of what the server *will* compute, in
+  its world as it is when playback gets there. So when an update changes the world where it
+  could affect them (another player places a block where this one is walking), the client
+  re-simulates them at once from the server's state at the last played tick, as the server
+  will. Otherwise it would learn of the correction only a round trip later, when the server
+  has played those ticks; this way it is corrected as soon as it learns of the change, and the
+  server's states then confirm it.
   A delayed message still can't walk the player off a cliff (the reason for the earlier plan
   of making the client the source of truth for its movement): inputs are played back by their
   tick, so a delay changes when the server simulates a tick, not what happens in it.
@@ -654,7 +672,8 @@ else can predict.
   plus unreliable datagrams.
 - Anything that must stay in order relative to something else goes on the same stream
   (a column and the changes to it; a client's inputs and its actions). A client's inputs and
-  actions get a stream of their own, so they never wait behind column data.
+  actions never wait behind column data: they have the client-to-server direction of the
+  stream to themselves.
 - **No unreliable messages for game state.** Data that seems latest-value-wins (poses) still
   opened whole classes of subtle bugs when sent unreliably: reordering against the reliable
   messages it depends on, and gaps the receiver must guess across. The messages are small, so
@@ -664,25 +683,32 @@ else can predict.
   messages carry runtime ids.
 - Block changes from one tick go in one message, grouped by column (no added latency).
 
-### As built (phases 3–4)
+### As built (phases 3–5)
 
 - **Crates:** the predicting engine is `lambda_engine::Replica`; `lambda_net` holds the
   protocol (`protocol`), links (`link`, `quic`), the server's side (`host::Host`, driving an
-  `Engine` with players whose `Control` is `Remote`) and the client's (`remote::Remote`,
-  driving a `Replica`). The client's `session` picks single-player or a server.
+  `Engine` with players whose `Control` is `Remote`, and `playback`) and the client's
+  (`remote::Remote`, driving a `Replica`). The client's `session` picks single-player or a
+  server.
 - **Messages** (postcard): the client sends `Hello` (protocol version, content fingerprint,
-  name, load radius), its pose every tick as a datagram, and its numbered actions on the
-  stream. The server answers `Welcome` (world shape, server tick, the player as saved) or
-  `Refused`, then sends one `Update` per tick: columns (in the save format, which names its
-  blocks), unloaded columns, block changes, the inventory if it changed, item changes, the
-  rejected actions, the last action processed, and the last pose applied with its client and
-  server ticks.
+  name, load radius), then `Input` messages, one per tick, each a list of `InputEvent`s in the
+  order they happened: `Tick(controls)` (the client simulated its next tick with these),
+  `Same` (the next tick, with unchanged controls), `Skip(n)` (its clock skipped n ticks) and
+  `Action { seq, action }`. Ticks are numbered implicitly, from the server tick in the
+  welcome; an action's place in the list says which tick it followed. The server answers
+  `Welcome` (world shape, server tick, the player as saved) or `Refused`, then sends one
+  `Update` per tick: columns (in the save format, which names its blocks), unloaded columns,
+  block changes, the inventory if it changed, item changes, the rejected actions, the last
+  action processed, and how far the client's ticks have been played back (`Played`: the
+  client tick, the server tick it was played at, how long it waited beyond the margin, and
+  the player's `PlayerState` there, if it changed since last sent).
 - **Protocol version:** released versions count up from 1; between releases, every commit
   that changes the messages picks a new number from 2³¹ up (development builds), so builds
   from different commits refuse each other instead of misreading messages.
 - **Content check:** `Content::fingerprint` (FNV-1a of the content sources) must match.
-- **Server:** a client's actions are applied as they arrive (between ticks), so their
-  changes go out in that tick's update together with the acknowledgement. Columns: at most 16
+- **Server:** before each tick, `Host::receive` plays back each client's next tick and the
+  actions after it (so their changes go out in that tick's update together with the
+  acknowledgement). Columns: at most 16
   per tick per client, none while more than 1 MB waits to be sent to it. Moving items' motion
   goes out at 10 Hz; new items, and items whose stack changed, at once.
 - **Client:** the replica records each accepted action's block changes and provisional items
@@ -701,8 +727,36 @@ else can predict.
   provisional items (the server's real items arrive in the same update). The inventory is the
   server's (as of the update's acknowledgement) with the pending actions it doesn't include
   redone on top (`action::redo_on_inventory`).
-- **Lead:** sampled from every update (the last pose's client tick against the server tick it
-  was applied at); the estimate is the minimum over the last second plus 2 ticks. The client's
+- **Playback** (`lambda_net::playback`): each server tick plays back the client's next tick if
+  it has arrived (`Engine::play`: the player simulated with its controls), then the actions
+  after it, up to the next tick. When the next tick hasn't arrived, playback pauses, and
+  resumes once that tick has waited 2 ticks (`PLAYBACK_MARGIN`). Each played tick's
+  `surplus` is how long it waited beyond that margin. A client more than 600 ticks ahead of
+  playback is disconnected.
+- **Hands checked by simulation:** `Player::simulate` (movement, then hands) is the one way a
+  player's tick is simulated, on every engine. The breaking and placing the hands did are kept
+  until the next tick, and `Player::act` accepts only those (`Refusal::NotByHands`). A client
+  can't break or place directly (`Replica::act` is private); tests drive the hands.
+- **Reconciling the own player** (`replica::own`): the replica records each tick's controls,
+  held block and resulting `PlayerState` (movement and hands; up to 600 ticks). A `Played`
+  state equal to the recorded one confirms it; otherwise the player takes the server's state
+  and the recorded ticks since are simulated again (their actions aren't redone).
+  `Replica::corrected_player` counts corrections. A server-side change while playback waits
+  (a teleport) is sent with the same tick and a new state, which corrects like any mismatch.
+  The recorded ticks are also simulated again (without counting a correction) when an update
+  changes blocks, or brings columns, within reach plus the player's height (along each axis)
+  of where the player was in any of them.
+- **Pace** (`replica::pace`): while the least `surplus` over the last 2 s is above 0, the
+  client's clock runs at 95% (`Replica::pace`, which `Remote` and the interface's tick
+  accumulator follow).
+- **Controls** are sanitised when set (`PlayerInput::sanitized`: axes within ±1, the look
+  finite, the pitch within ±90°), on every engine, so a client's prediction sees what the
+  server sees. Flight is a control (`MoveInput::fly`, level-triggered: the mode switches at
+  the start of the next tick), so it is predicted and played back like movement. Placing the
+  player (`--pos`) only works on an engine of our own; on a server, teleports are the
+  server's (`Player::place_eye` on its engine).
+- **Lead:** sampled from every `Played` (the client tick against the server tick it was
+  played at); the estimate is the minimum over the last second plus 2 ticks. The client's
   game time is its tick plus the lead.
 - **Items** are deterministic, and the client simulates them with the same physics and world,
   so the server's state of an item is normally one the client's simulation already went
@@ -716,24 +770,24 @@ else can predict.
   the server's id and keeps its state and history, so the server's state of it is checked
   like any other. How an item looks (its animation's phase) comes from a seed fixed when it
   first appears in an engine (`LooseItem::seed`), not from its id, so it survives the rename.
-- **Clock:** the client's clock keeps pace with real time, as the server's does: if it falls
-  more than 3 ticks behind (a stall, or ticks dropped to catch up) it skips ahead, so the lead
-  stays put. Animations run on this steady clock, not on the game time (which follows the
-  lead estimate).
+- **Clock:** the client's clock keeps pace with real time (at the pace above), as the
+  server's does: if it falls more than 3 ticks behind (a stall, or ticks dropped to catch up)
+  it skips ahead, telling the server (`Skip`), so the lead stays put. Animations run on this
+  steady clock, not on the game time (which follows the lead estimate).
 - **Transport:** QUIC via `quinn` on a Tokio thread; one bidirectional stream (frames: `u32`
-  length + message) and datagrams. The server makes a self-signed certificate at start and
+  length + message). No datagrams. The server makes a self-signed certificate at start and
   clients accept any: encrypted, but the server isn't authenticated. Port 24600 by default.
 - **Links** can delay everything both ways (`--simulate-latency`; the multiplayer tests run
   over in-memory links with 50 ms each way).
-- **Poses** (`player::Pose`) carry the hands' state as well as the body and look: the block
-  being broken and for how many ticks the button has been held on it (`Breaking`; the pose's
-  tick minus that is "since when"), and how far through a swing the arm is. The server puts a
-  remote player's hands in that state, so it shows what they do like any other player's.
+- **Poses** (`player::Pose`) are what others see of a player's body and hands: the body, eyes
+  and look, the block being broken and for how many ticks the button has been held on it
+  (`Breaking`), and how far through a swing the arm is. Since the server simulates every
+  player, it takes them from its own simulation.
 - **Other players:** what others see of a player is their `Appearance`: the pose, and the
   held item from the server's copy of their inventory. The server sends each client the
   players in its view (`PlayerChange` in each `Update`: entered with their name, seen, left),
-  an appearance only when it changed, stamped with the tick of *that player's client's* clock
-  their pose is from. A player is shown once their client has sent a pose.
+  an appearance only when it changed, stamped with *that player's client's* tick last played
+  back. A player is shown once a tick of theirs has been played.
 - **Jitter buffer** (`replica::others`): each other player is played back by their own
   client's clock, which keeps pace with real time, so jitter on both legs (their client to the
   server, the server to us) is smoothed out. Every arrival is a sample of `their tick − our
@@ -753,8 +807,8 @@ else can predict.
   every block being broken, by anyone.
 - **Not yet:**
   - **Server ticks in acknowledgements** (decided above, under Time): acknowledgements don't
-    name the server tick each action was applied at (only poses' do, which is enough for
-    the lead). Needed once predicted mechanisms are anchored to the action that started
+    name the server tick each action was applied at (only the played ticks do, which is
+    enough for the lead). Needed once predicted mechanisms are anchored to the action that started
     them.
   - The rate of item updates isn't configurable, and one tick's block changes aren't grouped
     by column.
@@ -765,13 +819,16 @@ else can predict.
   - Pickups and despawning aren't predicted (items vanish when the server says so).
   - The server sends at the full tick rate (no separate network rate), and encodes columns
     on its tick thread.
-  - The server takes clients' poses and break times as given (phase 5 replaces poses with
-    inputs).
+  - A correction of the own player moves the camera at once; it should glide.
+  - Re-simulating the own player runs in the world as it is now, so blocks the client's later
+    pending actions changed are already there for earlier ticks (rarely matters; the next
+    comparison corrects it).
+  - Flight is accepted from anyone (no permissions yet).
+  - The player's state goes out every tick it changes (about 150 bytes); it could go less
+    often while the client's prediction keeps being confirmed.
   - Figures jump between poses (standing, lying, the arm raised to hold); they should
     transition. Everyone wears the default skin.
-  - Other players' appearances ride the reliable update stream rather than datagrams (a lost
-    packet holds up everything behind it). No name tags yet; players don't collide with each
-    other.
+  - No name tags yet; players don't collide with each other.
   - Clients can't run admin commands.
 
 ### Plan
@@ -784,9 +841,9 @@ else can predict.
    connections; the predicting engine with acks, rollback, tick stamps and lead.~~ Done.
 4. ~~**Other players:** per-tick poses, appearance broadcast (with the held item and what
    they're breaking, which the pose has to carry first), jitter buffer.~~ Done.
-5. **Server-simulated players:** inputs instead of poses, on their own reliable stream; input
+5. ~~**Server-simulated players:** inputs instead of poses, on their own reliable stream; input
    playback with pausing; the client reconciling its own player; `libm` for simulated maths
-   (see Players). A first attempt, discarded, kept per-tick poses sent unreliably and checked
+   (see Players).~~ Done. A first attempt, discarded, kept per-tick poses sent unreliably and checked
    them against physical bounds (speed, a ballistic rise since the last support, axis-by-axis
    paths between poses), since lost poses rule out re-simulating. It needed tolerances that
    favoured cheaters (breaks up to 0.1 s early), had to hold poses until the actions before
@@ -800,10 +857,10 @@ else can predict.
 2. ~~Server world container: chunk loading/generation/saving around players, ticking skeleton.~~ Done.
 3. ~~Client renderer: window, chunk meshing, textures, lighting (sky and block), fog, day/night.~~ Done.
 4. ~~Player: movement and physics, breaking and placing blocks, inventory.~~ Done.
-5. Networking: dedicated server plus multiple clients, persistence of players (and their
-   inventories), on the engine/interface architecture of §12. ← *next*
+5. ~~Networking: dedicated server plus multiple clients, persistence of players (and their
+   inventories), on the engine/interface architecture of §12.~~ Done.
 6. World generation: regions/climate/geology, terrain, caves, ores, vegetation, plus a debug
-   map viewer.
+   map viewer. ← *next*
 7. Basic crafting (moved after world generation, which decides what materials exist).
 
 Survival mechanics (health, hunger, mobs) are out of scope for v0.1.

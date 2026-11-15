@@ -1,5 +1,6 @@
-//! Links over QUIC (`quinn`): one reliable, ordered stream per connection for reliable
-//! messages, and datagrams for unreliable ones.
+//! Links over QUIC (`quinn`): one bidirectional stream per connection, reliable and ordered.
+//! Its two directions flow independently, so the client's inputs never wait behind the
+//! columns the server sends.
 //!
 //! Networking runs on a Tokio runtime on a thread of its own; the game only sees [`Link`]s.
 //! On the stream, each message is a frame: a `u32` length (little endian), then the message.
@@ -8,9 +9,8 @@
 //! the connection is encrypted, but the server isn't authenticated (fine among friends; a
 //! known server key or a password check can come later).
 
-use crate::link::{Delivery, Link, Wire};
+use crate::link::{Link, Wire};
 use anyhow::{Context, bail};
-use bytes::Bytes;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use quinn::rustls;
 use serde::Serialize;
@@ -139,28 +139,18 @@ where
 
 /// The link's end of a connection: tasks moving bytes between it and the game.
 fn wire(connection: quinn::Connection, mut send: quinn::SendStream, mut receive: quinn::RecvStream) -> Wire {
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(Delivery, Vec<u8>)>();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let (in_tx, in_rx) = unbounded::<Vec<u8>>();
     let backlog = Arc::new(AtomicUsize::new(0));
 
-    // Outgoing: frames on the stream, or datagrams.
+    // Outgoing frames.
     tokio::spawn({
-        let (connection, backlog) = (connection.clone(), backlog.clone());
+        let backlog = backlog.clone();
         async move {
-            while let Some((delivery, bytes)) = out_rx.recv().await {
+            while let Some(bytes) = out_rx.recv().await {
                 let len = bytes.len();
-                let sent = match delivery {
-                    Delivery::Reliable => {
-                        let header = (len as u32).to_le_bytes();
-                        send.write_all(&header).await.is_ok() && send.write_all(&bytes).await.is_ok()
-                    }
-                    Delivery::Unreliable => {
-                        // Too big for a datagram, or datagrams unsupported: dropped, as
-                        // unreliable messages may be.
-                        let _ = connection.send_datagram(Bytes::from(bytes));
-                        true
-                    }
-                };
+                let header = (len as u32).to_le_bytes();
+                let sent = send.write_all(&header).await.is_ok() && send.write_all(&bytes).await.is_ok();
                 backlog.fetch_sub(len, Ordering::Relaxed);
                 if !sent {
                     break;
@@ -174,7 +164,6 @@ fn wire(connection: quinn::Connection, mut send: quinn::SendStream, mut receive:
 
     // Incoming frames.
     tokio::spawn({
-        let in_tx = in_tx.clone();
         async move {
             loop {
                 let mut header = [0u8; 4];
@@ -194,24 +183,12 @@ fn wire(connection: quinn::Connection, mut send: quinn::SendStream, mut receive:
         }
     });
 
-    // Incoming datagrams.
-    tokio::spawn({
-        let connection = connection.clone();
-        async move {
-            while let Ok(datagram) = connection.read_datagram().await {
-                if in_tx.send(datagram.to_vec()).is_err() {
-                    break;
-                }
-            }
-        }
-    });
-
     Wire {
         send: Box::new({
             let backlog = backlog.clone();
-            move |delivery, bytes| {
+            move |bytes| {
                 backlog.fetch_add(bytes.len(), Ordering::Relaxed);
-                out_tx.send((delivery, bytes)).is_ok()
+                out_tx.send(bytes).is_ok()
             }
         }),
         receive: in_rx,

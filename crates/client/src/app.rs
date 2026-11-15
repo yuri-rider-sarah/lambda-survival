@@ -168,6 +168,8 @@ impl App {
                 right: c.axis(Action::Right, Action::Left),
                 vertical: c.up_down(),
                 fast: c.held(Action::Fast),
+                // (Flight is toggled; the game keeps track.)
+                ..MoveInput::default()
             },
             hands: HandInput { breaking: c.held(Action::Break), placing: c.held(Action::Place) },
         }

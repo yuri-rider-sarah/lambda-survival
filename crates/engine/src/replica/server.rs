@@ -21,7 +21,7 @@
 //! Only one that isn't (the client didn't know about something that disturbed it) replaces the
 //! item's state and is simulated forward to the client's present.
 
-use super::{PlayerChange, Replica};
+use super::{Played, PlayerChange, Replica};
 use crate::action;
 use crate::inventory::Inventory;
 use crate::items::EntityId;
@@ -56,9 +56,9 @@ pub struct ServerUpdate {
     /// The player's inventory, if it changed.
     pub inventory: Option<Inventory>,
     pub items: Vec<ItemChange>,
-    /// The latest of the local player's poses the server applied: its client tick, and the
-    /// server tick it was applied at.
-    pub pose_applied: Option<(u64, u64)>,
+    /// How far the server has played back the local player, and their state there; `None` if
+    /// unchanged since the last update.
+    pub played: Option<Played>,
     /// Other players in view, in order.
     pub players: Vec<PlayerChange>,
 }
@@ -78,9 +78,12 @@ pub enum ItemChange {
 impl Replica {
     /// Applies an update from the server.
     pub fn apply(&mut self, update: ServerUpdate) {
-        if let Some((client_tick, server_tick)) = update.pose_applied {
-            self.lead.sample(client_tick, server_tick, self.tick);
+        if let Some(played) = update.played {
+            self.lead.sample(played.tick, played.at, self.tick);
+            self.pace.sample(played.surplus, self.tick);
         }
+        let changes_before = self.world.block_change_count();
+        let columns: Vec<_> = update.columns.iter().map(|c| c.pos()).collect();
         for column in update.columns {
             self.world.insert(column, false);
         }
@@ -113,6 +116,9 @@ impl Replica {
             self.reject(seq);
         }
         self.acknowledge(update.acknowledged);
+        // Last, in the world as the update left it: the server simulates the player in it.
+        let blocks: Vec<_> = self.world.block_changes_after(changes_before).iter().map(|c| c.pos).collect();
+        self.server_own(update.played, &blocks, &columns);
     }
 
     /// The server's state of a block, as of the local player's actions up to `included`.

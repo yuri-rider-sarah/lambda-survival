@@ -2,8 +2,10 @@
 //! local player in it (design doc §12).
 //!
 //! The local player is simulated here, as in single-player, and their actions take effect at
-//! once. Each action is also queued for the server, numbered, and remembered with the block
-//! changes it made and the items it spawned until the server acknowledges or rejects it.
+//! once. The controls of every tick, and each action, are queued for the server in order (the
+//! server simulates the player again from them; see `own`). Each action is numbered and
+//! remembered with the block changes it made and the items it spawned until the server
+//! acknowledges or rejects it.
 //!
 //! What the server says arrives only as whole updates ([`ServerUpdate`], applied by
 //! [`Replica::apply`]), each stating which of the local player's actions it includes. Server
@@ -15,14 +17,19 @@
 //! `others`).
 //!
 //! - `server`: applying the server's updates: confirming or correcting predictions.
+//! - `own`: the local player's simulation, recorded and checked against the server's.
 //! - `lead`: how far the client's timeline runs ahead of the server's.
+//! - `pace`: how fast the client's clock runs.
 //! - `others`: other players, played back through a jitter buffer.
 
 mod lead;
 mod others;
+mod own;
+mod pace;
 mod server;
 
 pub use others::PlayerChange;
+pub use own::Played;
 pub use server::{ItemChange, ServerUpdate};
 
 use crate::action::{Action, Refusal, Sim};
@@ -36,6 +43,8 @@ use lambda_save::PlayerRecord;
 use lambda_world::{Content, WorldShape};
 use lead::Lead;
 use others::Others;
+use own::Own;
+use pace::Pace;
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
 
@@ -43,13 +52,15 @@ use std::collections::VecDeque;
 /// clear of the server's.
 const PROVISIONAL_ITEM_IDS: u64 = 1 << 63;
 
-/// What the client tells the server.
+/// What the client tells the server, in order: the server plays it back in the same order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outgoing {
-    /// Where the local player is at client tick `tick`.
-    Pose { tick: u64, pose: Pose },
-    /// The local player took `action` at client tick `tick`.
-    Action { seq: u32, tick: u64, action: Action },
+    /// The client simulated the next tick of its clock with these controls.
+    Tick(PlayerInput),
+    /// The client's clock skipped this many ticks without simulating them.
+    Skip(u64),
+    /// The local player took an action (numbered from 1), after the ticks sent before it.
+    Action { seq: u32, action: Action },
 }
 
 /// An action not yet acknowledged or rejected.
@@ -77,6 +88,8 @@ pub struct Replica {
     next_seq: u32,
     outgoing: Vec<Outgoing>,
     lead: Lead,
+    pace: Pace,
+    own: Own,
     /// Recent states of each loose item, oldest first, for recognising the server's states of
     /// it (see `server`).
     item_history: FxHashMap<EntityId, VecDeque<ItemBody>>,
@@ -109,6 +122,8 @@ impl Replica {
             next_seq: 1,
             outgoing: Vec::new(),
             lead: Lead::default(),
+            pace: Pace::default(),
+            own: Own::default(),
             item_history: FxHashMap::default(),
             corrected_items: 0,
             others: Others::default(),
@@ -127,10 +142,6 @@ impl Replica {
         &self.player
     }
 
-    pub fn player_mut(&mut self) -> &mut Player {
-        &mut self.player
-    }
-
     pub fn loose_items(&self) -> &LooseItems {
         &self.items
     }
@@ -145,6 +156,13 @@ impl Replica {
     /// keeps pace with the server's (which kept ticking).
     pub fn skip_ticks(&mut self, ticks: u64) {
         self.tick += ticks;
+        self.outgoing.push(Outgoing::Skip(ticks));
+    }
+
+    /// How fast the client's clock should run (1 is real time): a little slower while the
+    /// server holds its ticks longer than it needs to (see `pace`).
+    pub fn pace(&self) -> f64 {
+        self.pace.rate()
     }
 
     /// The server's game time (ticks) that the client's present corresponds to.
@@ -173,6 +191,12 @@ impl Replica {
         self.corrected_items
     }
 
+    /// How many server states of the local player differed from the prediction (and so
+    /// corrected it).
+    pub fn corrected_player(&self) -> u64 {
+        self.own.corrections()
+    }
+
     pub fn set_input(&mut self, input: PlayerInput) {
         self.player.set_input(input);
     }
@@ -180,12 +204,10 @@ impl Replica {
     /// Advances the local player and the loose items by one tick. Returns what changed in the
     /// world, including what the server changed since the last tick.
     pub fn tick(&mut self) -> Changes {
-        let poses = self.poses();
-        let mut sim = Sim { world: &mut self.world, items: &mut self.items, content: &self.content, poses: &poses };
-        for action in self.player.tick(&mut sim) {
+        self.outgoing.push(Outgoing::Tick(self.player.input()));
+        for action in self.simulate_own() {
             let _ = self.act(action);
         }
-        self.outgoing.push(Outgoing::Pose { tick: self.tick, pose: self.player.pose() });
         self.items.tick_motion(&self.world, &self.content);
         self.record_item_motion();
         self.world.light_for_a_tick();
@@ -201,7 +223,7 @@ impl Replica {
 
     /// Carries out an action of the local player's, if it's valid here, and queues it for the
     /// server.
-    pub fn act(&mut self, action: Action) -> Result<(), Refusal> {
+    fn act(&mut self, action: Action) -> Result<(), Refusal> {
         let blocks_before = self.world.block_change_count();
         let first_item = self.items.next_id();
         let poses = self.poses();
@@ -215,7 +237,7 @@ impl Replica {
             blocks: self.world.block_changes_after(blocks_before).to_vec(),
             items: (first_item..self.items.next_id()).map(EntityId).collect(),
         });
-        self.outgoing.push(Outgoing::Action { seq, tick: self.tick, action });
+        self.outgoing.push(Outgoing::Action { seq, action });
         Ok(())
     }
 

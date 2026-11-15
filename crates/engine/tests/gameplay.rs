@@ -2,7 +2,7 @@
 
 use glam::DVec3;
 use lambda_engine::inventory::{Click, HOTBAR_START, InventoryAction};
-use lambda_engine::player::{Control, HandInput, MoveMode};
+use lambda_engine::player::{Control, HandInput, MoveInput};
 use lambda_engine::{Action, Changes, Command, Engine, EngineConfig, PlayerId, PlayerInput, Refusal};
 use lambda_save::{WorldMeta, WorldSave};
 use lambda_world::{BlockPos, BlockState, ChunkPos, Content, Face, ItemStack, WorldShape};
@@ -49,6 +49,11 @@ impl Test {
         self.engine.set_input(self.player, PlayerInput { pitch: -0.3, ..Default::default() });
     }
 
+    /// Uses the hands as given, looking east and `pitch` down (radians).
+    fn hands(&mut self, pitch: f32, hands: HandInput) {
+        self.engine.set_input(self.player, PlayerInput { pitch: -pitch, hands, ..Default::default() });
+    }
+
     fn slot(&self, i: usize) -> Option<ItemStack> {
         self.engine.player(self.player).unwrap().inventory().slot(i)
     }
@@ -82,14 +87,20 @@ fn break_place_throw_and_pick_up() {
     t.engine.world_mut().set_block(target, dirt_block).unwrap();
     t.stand(DVec3::new(16.5, 16.5, 101.0));
     let id = t.player;
+    // From the eyes (z = 102.62), towards the middle of the top of the platform block under the
+    // dirt: first the dirt's side, then, once it's gone, the platform.
+    let pitch = libm::atan2f(1.62, 2.0);
+    let (breaking, placing) =
+        (HandInput { breaking: true, placing: false }, HandInput { breaking: false, placing: true });
 
-    // Out of reach, or not what the player saw: refused.
-    let far = BlockPos::new(23, 16, 100);
-    assert_eq!(t.engine.act(id, Action::Break { pos: far, block: stone }), Err(Refusal::OutOfReach));
-    assert_eq!(t.engine.act(id, Action::Break { pos: target, block: stone }), Err(Refusal::Unexpected));
-    // Breaking puts the dirt in the first slot.
-    t.engine.act(id, Action::Break { pos: target, block: dirt_block }).unwrap();
-    assert_eq!(t.engine.world().block(target), Ok(BlockState::AIR));
+    // Breaking and placing are what the hands do: an action they didn't take is refused.
+    assert_eq!(t.engine.act(id, Action::Break { pos: target, block: dirt_block }), Err(Refusal::NotByHands));
+    assert_eq!(t.engine.world().block(target), Ok(dirt_block));
+
+    // Holding the button breaks the dirt, which goes in the first slot.
+    t.hands(pitch, breaking);
+    t.run_until(|t| t.engine.world().block(target) == Ok(BlockState::AIR));
+    t.hands(pitch, HandInput::default());
     assert_eq!(t.slot(0), Some(dirt));
     t.tick();
     assert!(t.changes.blocks.iter().any(|c| c.pos == target && c.old == dirt_block && c.new == BlockState::AIR));
@@ -97,27 +108,33 @@ fn break_place_throw_and_pick_up() {
     // Move it to the hotbar (held) and place it back on the platform.
     t.act(InventoryAction::Click { slot: 0, button: Click::Primary });
     t.act(InventoryAction::Click { slot: HOTBAR_START as u8, button: Click::Primary });
-    // Dirt from the first hotbar slot, on top of the block at `below`.
-    let place = |below: BlockPos, slot| Action::Place {
-        target: below,
-        face: Face::Up,
-        pos: below.offset(0, 0, 1),
-        block: dirt_block,
-        replaced: BlockState::AIR,
-        slot,
-    };
-    let on_platform = BlockPos::new(18, 16, 100);
-    assert_eq!(t.engine.act(id, place(on_platform, 1)), Err(Refusal::Unexpected), "not held there");
-    t.engine.act(id, place(on_platform, 0)).unwrap();
+    t.hands(pitch, placing);
+    t.tick();
+    t.hands(pitch, HandInput::default());
     assert_eq!(t.engine.world().block(target), Ok(dirt_block));
     assert_eq!(t.slot(HOTBAR_START), None, "placing used the block up");
 
-    // Given items land in the first slot; moved to the hotbar, they can't be placed where the
+    // Given items land in the first slot; moved to the hotbar, they aren't placed where the
     // player stands.
     t.engine.execute(Command::Give { item: "dirt".into(), count: 2 }).unwrap();
     t.act(InventoryAction::Click { slot: 0, button: Click::Primary });
     t.act(InventoryAction::Click { slot: HOTBAR_START as u8, button: Click::Primary });
-    assert_eq!(t.engine.act(id, place(BlockPos::new(16, 16, 100), 0)), Err(Refusal::InTheWay));
+    t.hands(1.5, placing);
+    for _ in 0..30 {
+        t.tick();
+    }
+    assert_eq!(t.engine.world().block(BlockPos::new(16, 16, 101)), Ok(BlockState::AIR));
+    assert_eq!(t.held(), Some(ItemStack { count: 2, ..dirt }));
+    let place = Action::Place {
+        target: BlockPos::new(16, 16, 100),
+        face: Face::Up,
+        pos: BlockPos::new(16, 16, 101),
+        block: dirt_block,
+        replaced: BlockState::AIR,
+        slot: 0,
+    };
+    assert_eq!(t.engine.act(id, place), Err(Refusal::NotByHands));
+    t.stand(DVec3::new(16.5, 16.5, 101.0));
 
     // Throw one: it flies east, lands, and is picked up again once the player walks over to it
     // (after the pickup delay).
@@ -154,10 +171,13 @@ fn hands_break_blocks_while_the_button_is_held() {
     let target = BlockPos::new(16, 16, 100);
     t.engine.world_mut().set_block(target, stone).unwrap();
     // Hovering above the block, looking straight down at it.
-    let player = t.engine.player_mut(t.player).unwrap();
-    player.set_mode(MoveMode::Fly);
-    player.place_eye(DVec3::new(16.5, 16.5, 102.5));
-    let input = PlayerInput { pitch: -1.5, hands: HandInput { breaking: true, placing: false }, ..Default::default() };
+    t.engine.player_mut(t.player).unwrap().place_eye(DVec3::new(16.5, 16.5, 102.5));
+    let input = PlayerInput {
+        movement: MoveInput { fly: true, ..Default::default() },
+        pitch: -1.5,
+        hands: HandInput { breaking: true, placing: false },
+        ..Default::default()
+    };
     t.engine.set_input(t.player, input);
     t.tick();
     let player = t.engine.player(t.player).unwrap();

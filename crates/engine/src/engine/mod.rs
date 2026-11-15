@@ -1,8 +1,9 @@
 //! The engine: owns the world and everything in it, and advances it one tick at a time.
 //!
 //! Whoever drives the engine (the client's frame loop, or the dedicated server's tick loop)
-//! calls [`Engine::tick`] 60 times per second of game time, setting each player's controls
-//! beforehand. Each tick returns what changed in the world.
+//! calls [`Engine::tick`] 60 times per second of game time, setting each local player's
+//! controls beforehand (players controlled elsewhere are played back with [`Engine::play`]).
+//! Each tick returns what changed in the world.
 //!
 //! - `command`: administrative commands (console, debugging).
 
@@ -214,22 +215,26 @@ impl Engine {
         self.players.iter_mut().find(|p| p.id() == id)
     }
 
-    /// Puts a player controlled elsewhere ([`Control::Remote`]) where their engine says they
-    /// are.
-    pub fn set_pose(&mut self, id: PlayerId, pose: Pose) {
-        if let Some(player) = self.player_mut(id) {
-            player.set_pose(pose);
-        }
-    }
-
-    /// Sets the state of a player's controls, used from the next tick on.
+    /// Sets the state of a player's controls ([`Control::Local`]), used from the next tick on.
     pub fn set_input(&mut self, id: PlayerId, input: PlayerInput) {
         if let Some(player) = self.player_mut(id) {
             player.set_input(input);
         }
     }
 
-    /// Checks an action by a player and carries it out at once.
+    /// Plays back one tick of a player controlled elsewhere ([`Control::Remote`]): simulates them
+    /// with the controls their engine simulated that tick with. The actions their engine took
+    /// after it follow through [`act`](Self::act); its breaking and placing are accepted only if
+    /// this simulation's hands did the same.
+    pub fn play(&mut self, id: PlayerId, input: PlayerInput) {
+        let Some(player) = self.players.iter_mut().find(|p| p.id() == id) else { return };
+        player.set_input(input);
+        let held = player.held_block(&self.content);
+        player.simulate(&self.world, held);
+    }
+
+    /// Checks an action by a player and carries it out at once. Breaking and placing must be
+    /// what the player's hands did in their last tick.
     pub fn act(&mut self, id: PlayerId, action: Action) -> Result<(), Refusal> {
         let poses = self.poses();
         let Some(player) = self.players.iter_mut().find(|p| p.id() == id) else { return Err(Refusal::Unexpected) };
@@ -259,8 +264,10 @@ impl Engine {
     pub fn tick(&mut self) -> anyhow::Result<Changes> {
         let poses = self.poses();
         let mut sim = Sim { world: &mut self.world, items: &mut self.items, content: &self.content, poses: &poses };
-        for player in &mut self.players {
-            for action in player.tick(&mut sim) {
+        // (Players controlled elsewhere are played back by `play`.)
+        for player in self.players.iter_mut().filter(|p| p.control() == Control::Local) {
+            let held = player.held_block(sim.content);
+            for action in player.simulate(sim.world, held) {
                 // Refusals are logged; the hands simply try again if the button is still held.
                 let _ = player.act(action, &mut sim);
             }

@@ -1,12 +1,17 @@
 //! The client's side of a connection: joining a server, and keeping a [`Replica`] in step with
-//! it. Each tick applies what the server sent, advances the replica, and sends the player's
-//! pose and actions.
+//! it. Each tick applies what the server sent, advances the replica, and sends what the player
+//! did: the tick's controls and actions.
+//!
+//! The client's clock keeps pace with real time, as the server's does, except while the
+//! server holds the client's ticks longer than it needs to: then it runs a little slow
+//! ([`Replica::pace`]). If it falls behind (a stall, or ticks dropped to catch up), it skips
+//! ahead, telling the server.
 
-use crate::link::{Delivery, Link};
-use crate::protocol::{ClientMessage, PROTOCOL_VERSION, ServerMessage, Update};
+use crate::link::Link;
+use crate::protocol::{ClientMessage, InputEvent, PROTOCOL_VERSION, ServerMessage, Update};
 use anyhow::{Context, bail};
 use lambda_engine::replica::{Outgoing, ServerUpdate};
-use lambda_engine::{Changes, Replica};
+use lambda_engine::{Changes, PlayerInput, Replica};
 use lambda_save::codec;
 use lambda_world::Content;
 use lambda_world::time::TICK_DURATION;
@@ -24,10 +29,11 @@ const MAX_CLOCK_LAG: u64 = 3;
 pub struct Remote {
     replica: Replica,
     link: ClientLink,
-    /// When the client's clock read `clock_start`; it keeps pace with real time from there,
-    /// as the server's does.
-    clock_epoch: Instant,
-    clock_start: u64,
+    /// Where the client's clock should be by now (ticks, fractional), as of `paced_at`.
+    due: f64,
+    paced_at: Instant,
+    /// The controls last sent (to send "the same" instead).
+    sent_controls: Option<PlayerInput>,
 }
 
 impl Remote {
@@ -39,14 +45,15 @@ impl Remote {
             name: name.to_owned(),
             load_radius,
         };
-        link.send(Delivery::Reliable, &hello);
+        link.send(&hello);
         let deadline = Instant::now() + JOIN_TIMEOUT;
         loop {
             match link.poll().context("joining")? {
                 Some(ServerMessage::Welcome { shape, tick, player, record }) => {
                     log::info!("joined as {name}");
                     let replica = Replica::new(content, shape, tick, player, name, &record);
-                    return Ok(Self { replica, link, clock_epoch: Instant::now(), clock_start: tick });
+                    let paced_at = Instant::now();
+                    return Ok(Self { replica, link, due: tick as f64, paced_at, sent_controls: None });
                 }
                 Some(ServerMessage::Refused(reason)) => bail!("the server refused: {reason}"),
                 Some(ServerMessage::Update(_)) => bail!("the server sent an update before welcoming us"),
@@ -64,8 +71,14 @@ impl Remote {
         &mut self.replica
     }
 
+    /// How fast to tick (1 is real time; see the module documentation).
+    pub fn pace(&self) -> f64 {
+        self.replica.pace()
+    }
+
     /// Applies what the server sent, advances one tick and tells the server what the player did.
-    /// Returns what changed in the world. Fails if the connection is lost.
+    /// Returns what changed in the world. Fails if the connection is lost. Call at the rate
+    /// [`pace`](Self::pace) gives.
     pub fn tick(&mut self) -> anyhow::Result<Changes> {
         self.keep_pace();
         self.receive()?;
@@ -76,22 +89,32 @@ impl Remote {
 
     /// Sends what the replica queued (also call after acting between ticks, to send at once).
     pub fn flush(&mut self) {
-        for outgoing in self.replica.take_outgoing() {
-            let (delivery, message) = match outgoing {
-                Outgoing::Pose { tick, pose } => (Delivery::Unreliable, ClientMessage::Pose { tick, pose }),
-                Outgoing::Action { seq, tick, action } => {
-                    (Delivery::Reliable, ClientMessage::Action { seq, tick, action })
-                }
-            };
-            self.link.send(delivery, &message);
+        let outgoing = self.replica.take_outgoing();
+        if outgoing.is_empty() {
+            return;
         }
+        let events = outgoing
+            .into_iter()
+            .map(|outgoing| match outgoing {
+                Outgoing::Tick(controls) if self.sent_controls == Some(controls) => InputEvent::Same,
+                Outgoing::Tick(controls) => {
+                    self.sent_controls = Some(controls);
+                    InputEvent::Tick(controls)
+                }
+                Outgoing::Skip(ticks) => InputEvent::Skip(ticks),
+                Outgoing::Action { seq, action } => InputEvent::Action { seq, action },
+            })
+            .collect();
+        self.link.send(&ClientMessage::Input(events));
     }
 
-    /// Skips the client's clock ahead if it fell behind real time (the game stalled, or dropped
-    /// ticks to catch up), so it keeps pace with the server's and the lead stays put.
+    /// Skips the client's clock ahead if it fell behind (the game stalled, or dropped ticks to
+    /// catch up), so it keeps pace with the server's and the lead stays put.
     fn keep_pace(&mut self) {
-        let due = self.clock_start + (self.clock_epoch.elapsed().as_nanos() / TICK_DURATION.as_nanos()) as u64;
-        let behind = due.saturating_sub(self.replica.clock());
+        let now = Instant::now();
+        self.due += (now - self.paced_at).as_secs_f64() / TICK_DURATION.as_secs_f64() * self.replica.pace();
+        self.paced_at = now;
+        let behind = (self.due as u64).saturating_sub(self.replica.clock());
         if behind > MAX_CLOCK_LAG {
             log::debug!("skipping {behind} ticks to keep pace with the server");
             self.replica.skip_ticks(behind);
@@ -126,7 +149,7 @@ impl Remote {
             blocks: update.blocks,
             inventory: update.inventory,
             items: update.items,
-            pose_applied: update.pose_applied,
+            played: update.played,
             players: update.players,
         });
         Ok(())

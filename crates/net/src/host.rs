@@ -1,24 +1,26 @@
-//! The server's side of its connections: players joining and leaving, their poses and actions,
-//! and what each client is sent.
+//! The server's side of its connections: players joining and leaving, playing back their
+//! inputs and actions (`playback`), and what each client is sent.
 //!
 //! Each client is sent the columns within its load radius (nearest first, a few per tick while
 //! its connection keeps up) and told to drop those beyond the radius plus
 //! [`UNLOAD_MARGIN`]. Every tick it gets one [`Update`] with what changed in its view, its
-//! inventory if that changed, and which of its actions were processed.
+//! inventory if that changed, which of its actions were processed, and how far its ticks have
+//! been played back, with the player's state there (for the client to check its prediction).
 //!
 //! Other players in a client's view are sent as they look (pose and held item) whenever that
-//! changes, stamped with the tick of their own client's clock that the pose is from (see
-//! `lambda_engine::replica`'s `others` for why). A player is shown once their client has sent
-//! a pose.
+//! changes, stamped with the tick of their own client's clock that was last played back (see
+//! `lambda_engine::replica`'s `others` for why). A player is shown once a tick of theirs has
+//! been played.
 
-use crate::link::{Delivery, Link, LinkError};
+use crate::link::{Link, LinkError};
+use crate::playback::{Playback, Step};
 use crate::protocol::{ClientMessage, PROTOCOL_VERSION, ServerMessage, Update};
 use crossbeam_channel::Receiver;
 use lambda_engine::inventory::Inventory;
 use lambda_engine::items::EntityId;
 use lambda_engine::physics::ItemBody;
-use lambda_engine::player::Appearance;
-use lambda_engine::replica::{ItemChange, PlayerChange};
+use lambda_engine::player::{Appearance, PlayerState};
+use lambda_engine::replica::{ItemChange, Played, PlayerChange};
 use lambda_engine::streaming::{UNLOAD_MARGIN, chunk_at, disc_offsets, in_disc};
 use lambda_engine::{Changes, Control, Engine, PlayerId};
 use lambda_save::codec;
@@ -60,8 +62,9 @@ struct Session {
     /// The last action processed.
     acknowledged: u32,
     rejected: Vec<u32>,
-    /// The latest pose's client tick, and the server tick it was applied at.
-    pose: Option<(u64, u64)>,
+    playback: Playback,
+    /// The client tick and player state last sent as played.
+    played_sent: Option<(u64, PlayerState)>,
     /// Other players the client knows about, with how they looked when last sent.
     others: FxHashMap<PlayerId, Appearance>,
 }
@@ -77,19 +80,17 @@ impl Host {
         Self { incoming, connections: Vec::new() }
     }
 
-    /// Takes in new connections and everything clients sent: joins, poses, actions, leaving.
+    /// Takes in new connections and everything clients sent (joins, inputs, leaving), and plays
+    /// back each player's next tick and the actions after it. Call before each tick.
     pub fn receive(&mut self, engine: &mut Engine) {
         self.connections.extend(self.incoming.try_iter().map(|link| Connection { link, session: None }));
         self.connections.retain_mut(|connection| {
-            loop {
+            let result = loop {
                 match connection.link.poll() {
-                    Ok(None) => return true,
+                    Ok(None) => break play(connection, engine),
                     Ok(Some(message)) => {
                         if let Err(reason) = handle(connection, message, engine) {
-                            log::warn!("closing a connection: {reason}");
-                            connection.link.send(Delivery::Reliable, &ServerMessage::Refused(reason));
-                            leave(connection, engine);
-                            return false;
+                            break Err(reason);
                         }
                     }
                     Err(e) => {
@@ -100,23 +101,30 @@ impl Host {
                         return false;
                     }
                 }
+            };
+            if let Err(reason) = result {
+                log::warn!("closing a connection: {reason}");
+                connection.link.send(&ServerMessage::Refused(reason));
+                leave(connection, engine);
+                return false;
             }
+            true
         });
     }
 
     /// Sends each client what changed in its view during the tick that made `changes`.
     pub fn send(&mut self, engine: &Engine, changes: &Changes) {
-        // Each player's latest pose's tick on their client's clock.
-        let pose_ticks: FxHashMap<PlayerId, u64> = self
+        // Each player's last tick played back, on their client's clock.
+        let played_ticks: FxHashMap<PlayerId, u64> = self
             .connections
             .iter()
             .filter_map(|c| c.session.as_ref())
-            .filter_map(|s| Some((s.player, s.pose?.0)))
+            .filter_map(|s| Some((s.player, s.playback.played()?.tick)))
             .collect();
         for connection in &mut self.connections {
             if let Some(session) = &mut connection.session {
-                let update = session.update(engine, changes, &pose_ticks, connection.link.backlog());
-                connection.link.send(Delivery::Reliable, &ServerMessage::Update(Box::new(update)));
+                let update = session.update(engine, changes, &played_ticks, connection.link.backlog());
+                connection.link.send(&ServerMessage::Update(Box::new(update)));
             }
         }
     }
@@ -135,8 +143,9 @@ fn handle(connection: &mut Connection, message: ClientMessage, engine: &mut Engi
             let player = engine.join(&name, load_radius, Control::Remote).map_err(|e| format!("{e:#}"))?;
             let record = engine.player(player).expect("just joined").record(&engine.content().items);
             let shape = engine.world().shape();
-            let welcome = ServerMessage::Welcome { shape, tick: engine.game_time(), player, record };
-            connection.link.send(Delivery::Reliable, &welcome);
+            // The client's clock starts here.
+            let tick = engine.game_time();
+            connection.link.send(&ServerMessage::Welcome { shape, tick, player, record });
             let load_radius = load_radius.clamp(1, lambda_engine::MAX_LOAD_RADIUS);
             connection.session = Some(Session {
                 player,
@@ -149,33 +158,42 @@ fn handle(connection: &mut Connection, message: ClientMessage, engine: &mut Engi
                 inventory: None,
                 acknowledged: 0,
                 rejected: Vec::new(),
-                pose: None,
+                playback: Playback::new(tick),
+                played_sent: None,
                 others: FxHashMap::default(),
             });
         }
-        (ClientMessage::Pose { tick, pose }, Some(session)) => {
-            // Poses arrive unreliably: an older one may come after a newer one.
-            if session.pose.is_none_or(|(latest, _)| tick > latest) {
-                engine.set_pose(session.player, pose);
-                session.pose = Some((tick, engine.game_time()));
-            }
-        }
-        (ClientMessage::Action { seq, action, .. }, Some(session)) => {
-            let first_item = engine.loose_items().next_id();
-            match engine.act(session.player, action) {
-                Ok(()) => {
-                    let spawned = first_item..engine.loose_items().next_id();
-                    session.spawned.extend(spawned.map(|id| (EntityId(id), seq)));
-                }
-                Err(refusal) => {
-                    log::debug!("{}: refused {action:?}: {refusal}", session.name);
-                    session.rejected.push(seq);
-                }
-            }
-            session.acknowledged = seq;
-        }
+        (ClientMessage::Input(events), Some(session)) => session.playback.receive(events, engine.game_time())?,
         (ClientMessage::Hello { .. }, Some(_)) => return Err("repeated hello".into()),
         (_, None) => return Err("message before hello".into()),
+    }
+    Ok(())
+}
+
+/// Plays back the player's next tick, if it is due, and the actions after it.
+fn play(connection: &mut Connection, engine: &mut Engine) -> Result<(), String> {
+    let Some(session) = &mut connection.session else { return Ok(()) };
+    for step in session.playback.steps(engine.game_time()) {
+        match step {
+            Step::Tick(input) => engine.play(session.player, input),
+            Step::Action { seq, action } => {
+                if seq != session.acknowledged + 1 {
+                    return Err(format!("action {seq} after {}", session.acknowledged));
+                }
+                let first_item = engine.loose_items().next_id();
+                match engine.act(session.player, action) {
+                    Ok(()) => {
+                        let spawned = first_item..engine.loose_items().next_id();
+                        session.spawned.extend(spawned.map(|id| (EntityId(id), seq)));
+                    }
+                    Err(refusal) => {
+                        log::debug!("{}: refused {action:?}: {refusal}", session.name);
+                        session.rejected.push(seq);
+                    }
+                }
+                session.acknowledged = seq;
+            }
+        }
     }
     Ok(())
 }
@@ -187,14 +205,14 @@ fn leave(connection: &mut Connection, engine: &mut Engine) {
 }
 
 impl Session {
-    /// The update for the tick that made `changes`. `pose_ticks` has each player's latest
-    /// pose's client tick; `backlog` is how much is still waiting to be sent to the client
-    /// (bytes).
+    /// The update for the tick that made `changes`. `played_ticks` has each player's last tick
+    /// played back, on their client's clock; `backlog` is how much is still waiting to be sent
+    /// to the client (bytes).
     fn update(
         &mut self,
         engine: &Engine,
         changes: &Changes,
-        pose_ticks: &FxHashMap<PlayerId, u64>,
+        played_ticks: &FxHashMap<PlayerId, u64>,
         backlog: usize,
     ) -> Update {
         let world = engine.world();
@@ -240,7 +258,7 @@ impl Session {
         }
         update.rejected = std::mem::take(&mut self.rejected);
         update.acknowledged = self.acknowledged;
-        update.pose_applied = self.pose;
+        update.played = self.played(player.state());
 
         // Loose items in view.
         let items = engine.loose_items();
@@ -271,18 +289,30 @@ impl Session {
             self.items.insert(id, (stack, body));
         }
 
-        update.players = self.players(engine, pose_ticks);
+        update.players = self.players(engine, played_ticks);
         update
     }
 
+    /// How far the player's ticks have been played back and their state there (`state`), if
+    /// either changed since last sent.
+    fn played(&mut self, state: PlayerState) -> Option<Played> {
+        let played = self.playback.played()?;
+        let last = self.played_sent.replace((played.tick, state));
+        if last == Some((played.tick, state)) {
+            return None;
+        }
+        let state = (last.map(|(_, s)| s) != Some(state)).then_some(state);
+        Some(Played { tick: played.tick, at: played.at, surplus: played.surplus, state })
+    }
+
     /// What changed about the other players in view.
-    fn players(&mut self, engine: &Engine, pose_ticks: &FxHashMap<PlayerId, u64>) -> Vec<PlayerChange> {
+    fn players(&mut self, engine: &Engine, played_ticks: &FxHashMap<PlayerId, u64>) -> Vec<PlayerChange> {
         let shape = engine.world().shape();
         let visible: FxHashMap<PlayerId, (&str, u64, Appearance)> = engine
             .players()
             .filter(|p| p.id() != self.player)
             .filter(|p| self.sent.contains(&chunk_at(shape, p.body().pos.x, p.body().pos.y)))
-            .filter_map(|p| Some((p.id(), (p.name(), *pose_ticks.get(&p.id())?, p.appearance()))))
+            .filter_map(|p| Some((p.id(), (p.name(), *played_ticks.get(&p.id())?, p.appearance()))))
             .collect();
         let mut changes = Vec::new();
         self.others.retain(|id, _| {

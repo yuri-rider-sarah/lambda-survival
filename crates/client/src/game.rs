@@ -49,6 +49,8 @@ pub struct Game {
     accumulator: f64,
     /// What changed in the world since the renderer last looked.
     changes: Changes,
+    /// Whether the player flies (a control, toggled).
+    fly: bool,
     /// Fixed local time of day (0–1) overriding the clock, for screenshots.
     pub time_of_day_override: Option<f64>,
     /// Fixed day of the year overriding the calendar, for screenshots.
@@ -58,7 +60,9 @@ pub struct Game {
 impl Game {
     pub fn new(session: Session) -> Self {
         let pose = session.player().pose();
+        let fly = session.player().mode() == MoveMode::Fly;
         Self {
+            fly,
             session,
             camera: Camera::new(pose.eye, pose.yaw, pose.pitch),
             previous_eye: pose.eye,
@@ -81,10 +85,6 @@ impl Game {
         self.session.player()
     }
 
-    fn player_mut(&mut self) -> &mut Player {
-        self.session.player_mut()
-    }
-
     /// Game time in ticks, fractional between ticks.
     pub fn game_time(&self) -> f64 {
         self.session.game_time() as f64 + self.accumulator / TICK_DURATION.as_secs_f64()
@@ -103,7 +103,7 @@ impl Game {
     /// Advances by `dt` seconds of real time with the player's controls as given.
     pub fn update(&mut self, dt: f32, input: FrameInput) -> anyhow::Result<()> {
         let tick = TICK_DURATION.as_secs_f64();
-        self.accumulator += dt as f64;
+        self.accumulator += dt as f64 * self.session.pace();
         let mut ticks = 0;
         while self.accumulator >= tick {
             self.accumulator -= tick;
@@ -114,7 +114,8 @@ impl Game {
             }
             self.previous_eye = self.player().eye();
             let (yaw, pitch) = (self.camera.yaw, self.camera.pitch);
-            let input = PlayerInput { movement: input.movement, hands: input.hands, yaw, pitch };
+            let movement = MoveInput { fly: self.fly, ..input.movement };
+            let input = PlayerInput { movement, hands: input.hands, yaw, pitch };
             let changes = self.session.tick(input)?;
             self.changes.extend(changes);
         }
@@ -142,19 +143,19 @@ impl Game {
         self.session.inventory_action(action);
     }
 
+    /// Switches between walking and flying, from the next tick.
     pub fn toggle_flight(&mut self) {
-        let player = self.player_mut();
-        let mode = if player.mode() == MoveMode::Fly { MoveMode::Walk } else { MoveMode::Fly };
-        player.set_mode(mode);
+        self.fly = !self.fly;
     }
 
-    /// Moves the player so their eyes are at `eye`, in the given movement mode.
-    pub fn place_eye(&mut self, eye: DVec3, mode: MoveMode) {
-        let player = self.player_mut();
-        player.set_mode(mode);
-        player.place_eye(eye);
+    /// Moves the player so their eyes are at `eye`, flying or not (only on an engine of our
+    /// own).
+    pub fn place_eye(&mut self, eye: DVec3, fly: bool) -> anyhow::Result<()> {
+        self.session.place_eye(eye)?;
+        self.fly = fly;
         self.previous_eye = eye;
         self.camera.pos = eye;
+        Ok(())
     }
 
     /// Runs an administrative command.

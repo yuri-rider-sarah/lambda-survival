@@ -1,5 +1,6 @@
-//! Connections as the game sees them: send messages, poll for the ones received. Whatever the
-//! transport (QUIC, or in-memory for tests), messages are serialised the same way.
+//! Connections as the game sees them: send messages, poll for the ones received. Messages arrive
+//! exactly once, in order. Whatever the transport (QUIC, or in-memory for tests), they are
+//! serialised the same way.
 //!
 //! A link can delay everything it sends and receives by a fixed time, to try out the game at
 //! high latency (`--simulate-latency`) and to test prediction.
@@ -13,19 +14,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-/// How a message must arrive.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Delivery {
-    /// Exactly once, in order with the other reliable messages.
-    Reliable,
-    /// At most once, in any order (for state where only the latest matters).
-    Unreliable,
-}
-
 /// The transport's end of a link.
 pub(crate) struct Wire {
     /// Hands a serialised message to the transport. `false` if the connection is gone.
-    pub send: Box<dyn Fn(Delivery, Vec<u8>) -> bool + Send>,
+    pub send: Box<dyn Fn(Vec<u8>) -> bool + Send>,
     pub receive: Receiver<Vec<u8>>,
     /// Bytes handed to the transport and not yet sent.
     pub backlog: Arc<AtomicUsize>,
@@ -35,7 +27,7 @@ pub struct Link<S, R> {
     wire: Wire,
     delay: Duration,
     /// Messages waiting for the delay to pass before being sent.
-    outbox: VecDeque<(Instant, Delivery, Vec<u8>)>,
+    outbox: VecDeque<(Instant, Vec<u8>)>,
     /// Messages received, waiting for the delay to pass.
     inbox: VecDeque<(Instant, Vec<u8>)>,
     closed: bool,
@@ -69,12 +61,12 @@ impl<S: Serialize, R: DeserializeOwned> Link<S, R> {
     }
 
     /// Sends a message (after the delay, if any).
-    pub fn send(&mut self, delivery: Delivery, message: &S) {
+    pub fn send(&mut self, message: &S) {
         let bytes = postcard::to_allocvec(message).expect("messages serialise");
         if self.delay.is_zero() {
-            self.closed |= !(self.wire.send)(delivery, bytes);
+            self.closed |= !(self.wire.send)(bytes);
         } else {
-            self.outbox.push_back((Instant::now() + self.delay, delivery, bytes));
+            self.outbox.push_back((Instant::now() + self.delay, bytes));
         }
     }
 
@@ -82,9 +74,9 @@ impl<S: Serialize, R: DeserializeOwned> Link<S, R> {
     /// messages that are due.
     pub fn poll(&mut self) -> Result<Option<R>, LinkError> {
         let now = Instant::now();
-        while self.outbox.front().is_some_and(|(due, _, _)| *due <= now) {
-            let (_, delivery, bytes) = self.outbox.pop_front().expect("checked");
-            self.closed |= !(self.wire.send)(delivery, bytes);
+        while self.outbox.front().is_some_and(|(due, _)| *due <= now) {
+            let (_, bytes) = self.outbox.pop_front().expect("checked");
+            self.closed |= !(self.wire.send)(bytes);
         }
         loop {
             match self.wire.receive.try_recv() {
@@ -110,7 +102,7 @@ impl<S: Serialize, R: DeserializeOwned> Link<S, R> {
     /// Bytes sent but not yet on their way: a sender should hold back bulk data while this is
     /// large.
     pub fn backlog(&self) -> usize {
-        self.wire.backlog.load(Ordering::Relaxed) + self.outbox.iter().map(|(_, _, b)| b.len()).sum::<usize>()
+        self.wire.backlog.load(Ordering::Relaxed) + self.outbox.iter().map(|(_, b)| b.len()).sum::<usize>()
     }
 }
 
@@ -123,7 +115,7 @@ pub fn memory_pair<A: Serialize + DeserializeOwned, B: Serialize + DeserializeOw
 
 fn memory_wire(to_peer: Sender<Vec<u8>>, from_peer: Receiver<Vec<u8>>) -> Wire {
     Wire {
-        send: Box::new(move |_, bytes| to_peer.send(bytes).is_ok()),
+        send: Box::new(move |bytes| to_peer.send(bytes).is_ok()),
         receive: from_peer,
         backlog: Arc::new(AtomicUsize::new(0)),
     }
@@ -137,12 +129,12 @@ mod tests {
     fn messages_arrive_after_the_delay_and_closing_is_noticed() {
         let (a, mut b) = memory_pair::<String, String>();
         let mut a = a.with_delay(Duration::from_millis(30));
-        a.send(Delivery::Reliable, &"hello".to_owned());
+        a.send(&"hello".to_owned());
         assert_eq!(b.poll().unwrap(), None, "not sent yet");
         std::thread::sleep(Duration::from_millis(40));
         assert_eq!(a.poll().unwrap(), None);
         assert_eq!(b.poll().unwrap().as_deref(), Some("hello"));
-        b.send(Delivery::Reliable, &"back".to_owned());
+        b.send(&"back".to_owned());
         assert_eq!(a.poll().unwrap(), None, "received, but delayed");
         std::thread::sleep(Duration::from_millis(40));
         assert_eq!(a.poll().unwrap().as_deref(), Some("back"));

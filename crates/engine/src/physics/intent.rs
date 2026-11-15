@@ -17,7 +17,7 @@ pub struct MoveIntent {
 }
 
 /// A pair of opposing controls: which are held, and which takes priority when both are.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UpDown {
     pub up: bool,
     pub down: bool,

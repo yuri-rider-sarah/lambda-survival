@@ -1,6 +1,6 @@
 //! Saving players between sessions, and restoring them (see `lambda_save::player`).
 
-use super::movement::{MoveMode, Movement};
+use super::movement::{MoveInput, MoveMode, Movement};
 use super::{Player, PlayerInput};
 use crate::inventory::Inventory;
 use crate::physics::BodyState;
@@ -30,7 +30,8 @@ impl Player {
         });
         let mode = if record.flying { MoveMode::Fly } else { MoveMode::Walk };
         self.movement = Movement::restore(DVec3::from_array(record.feet), state, mode);
-        self.input = PlayerInput { yaw: record.yaw, pitch: record.pitch, ..PlayerInput::default() };
+        let movement = MoveInput { fly: record.flying, ..MoveInput::default() };
+        self.input = PlayerInput { movement, yaw: record.yaw, pitch: record.pitch, ..PlayerInput::default() };
         self.inventory = Inventory::from_record(&record.inventory, items);
     }
 }

@@ -1,8 +1,14 @@
 //! Players: where they are and look, their inventory, and what they do each tick.
 //!
 //! A player is controlled by [`PlayerInput`] (the state of their controls), which the engine
-//! turns into movement and [`Action`]s. Actions are checked before they take effect (see
-//! [`crate::action`]).
+//! turns into movement and [`Action`]s, one tick at a time ([`Player::simulate`]). Actions are
+//! checked before they take effect (see [`crate::action`]); breaking and placing are accepted
+//! only as the player's hands took them in their last tick.
+//!
+//! Everything the simulation carries from one tick to the next is the player's
+//! [`PlayerState`]. Engines compute it exactly the same way everywhere, so a server simulating a
+//! client's player from the same controls gets the same state as the client (design doc §12,
+//! Players).
 //!
 //! - `movement`: walking with physics, or flying.
 //! - `hands`: aiming, breaking and placing.
@@ -12,36 +18,42 @@ mod hands;
 mod movement;
 mod record;
 
+pub(crate) use hands::HeldBlock;
 pub use hands::{Breaking, HandInput};
 pub use movement::{MoveInput, MoveMode};
 
 use crate::action::{self, Action, Refusal, Sim};
+use crate::interaction;
 use crate::inventory::{Inventory, InventoryAction};
 use crate::items::LooseItems;
 use crate::physics::{Body, BodyState};
 use crate::raycast::RayHit;
 use crate::world::World;
 use glam::DVec3;
-use hands::{Hands, HeldBlock};
+use hands::Hands;
 use lambda_world::time::TICK_DURATION;
 use lambda_world::{Content, ItemId, ItemRegistry, ItemStack};
 use movement::Movement;
+use serde::{Deserialize, Serialize};
+use std::f32::consts::FRAC_PI_2;
 
 /// Identifies a player in the game, for as long as they are in it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct PlayerId(pub(crate) u32);
 
-/// Who moves a player and uses their hands.
+/// Who controls a player.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Control {
-    /// This engine, from the player's controls ([`PlayerInput`]).
+    /// This engine simulates them every tick, with the controls set by
+    /// [`Engine::set_input`](crate::Engine::set_input).
     Local,
-    /// Another engine (a client's), which sends the player's poses and actions.
+    /// Another engine (a client's) sends the controls of each tick it simulated, and the actions
+    /// it took; this one plays them back ([`Engine::play`](crate::Engine::play)).
     Remote,
 }
 
 /// The state of a player's controls, as of a tick.
-#[derive(Copy, Clone, Debug, Default, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlayerInput {
     pub movement: MoveInput,
     pub hands: HandInput,
@@ -51,9 +63,9 @@ pub struct PlayerInput {
     pub pitch: f32,
 }
 
-/// Where a player is, where they look and what their hands are doing: everything their engine
-/// decides about them (a client's, for its own player), as of a tick.
-#[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Where a player is, where they look and what their hands are doing, as of a tick: what others
+/// see of them.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pose {
     /// Centre of the bottom of the body's box.
     pub feet: DVec3,
@@ -73,11 +85,26 @@ pub struct Pose {
 }
 
 /// What others see of a player.
-#[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Appearance {
     pub pose: Pose,
     /// The item in their hand.
     pub held: Option<ItemId>,
+}
+
+impl PlayerInput {
+    /// The same controls with anything out of range brought within it (they may come from
+    /// another engine): movement axes within −1 to 1, the look finite, and the pitch between
+    /// straight down and straight up. Controls in range are unchanged.
+    fn sanitized(self) -> Self {
+        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+        let mut input = self;
+        input.movement.forward = finite(input.movement.forward).clamp(-1.0, 1.0);
+        input.movement.right = finite(input.movement.right).clamp(-1.0, 1.0);
+        input.yaw = finite(input.yaw);
+        input.pitch = finite(input.pitch).clamp(-FRAC_PI_2, FRAC_PI_2);
+        input
+    }
 }
 
 impl Pose {
@@ -89,6 +116,23 @@ impl Pose {
     }
 }
 
+/// Everything about a player that their simulation carries from one tick to the next (body,
+/// velocity, ground contact, eye lag, movement mode, hands), apart from the controls and the
+/// inventory. A server sends it to a client to check its prediction of its own player against.
+/// Compared exactly.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlayerState {
+    movement: Movement,
+    hands: Hands,
+}
+
+impl PlayerState {
+    /// Centre of the bottom of the body's box.
+    pub fn feet(&self) -> DVec3 {
+        self.movement.body.pos
+    }
+}
+
 pub struct Player {
     id: PlayerId,
     name: String,
@@ -96,6 +140,11 @@ pub struct Player {
     movement: Movement,
     hands: Hands,
     input: PlayerInput,
+    /// The block aimed at, as of the last tick.
+    target: Option<RayHit>,
+    /// Breaking and placing the hands did in the last tick that haven't been carried out: the
+    /// only ones [`act`](Self::act) accepts.
+    hand_actions: Vec<Action>,
     pub(crate) inventory: Inventory,
 }
 
@@ -109,6 +158,8 @@ impl Player {
             movement: Movement::new(feet),
             hands: Hands::default(),
             input: PlayerInput { yaw, pitch, ..PlayerInput::default() },
+            target: None,
+            hand_actions: Vec::new(),
             inventory: Inventory::default(),
         }
     }
@@ -119,6 +170,10 @@ impl Player {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub(crate) fn control(&self) -> Control {
+        self.control
     }
 
     pub fn body(&self) -> &Body {
@@ -150,19 +205,15 @@ impl Player {
         self.movement.mode
     }
 
-    /// Switches between walking and flying (a debug mode).
-    pub fn set_mode(&mut self, mode: MoveMode) {
-        self.movement.set_mode(mode);
-    }
-
-    /// Moves the player so their eyes are at `eye`.
+    /// Moves the player so their eyes are at `eye`. (On a server, the player's client takes this
+    /// on when it next hears of the player's state.)
     pub fn place_eye(&mut self, eye: DVec3) {
         self.movement.place_eye(eye);
     }
 
     /// The block aimed at, as of the last tick.
     pub fn target(&self) -> Option<RayHit> {
-        self.hands.target()
+        self.target
     }
 
     /// The block being broken.
@@ -175,40 +226,68 @@ impl Player {
         self.hands.swing()
     }
 
+    pub(crate) fn input(&self) -> PlayerInput {
+        self.input
+    }
+
     pub(crate) fn set_input(&mut self, input: PlayerInput) {
-        self.input = input;
+        self.input = input.sanitized();
     }
 
-    /// Puts a player controlled elsewhere where their engine says they are.
-    pub(crate) fn set_pose(&mut self, pose: Pose) {
-        self.movement.set_pose(pose);
-        (self.input.yaw, self.input.pitch) = (pose.yaw, pose.pitch);
-        self.hands.set(pose.breaking, pose.swing);
+    pub fn state(&self) -> PlayerState {
+        PlayerState { movement: self.movement, hands: self.hands }
     }
 
-    /// Moves, then uses the hands. Returns the actions the hands take, for the engine to apply.
-    /// Players controlled elsewhere do nothing.
-    pub(crate) fn tick(&mut self, sim: &mut Sim) -> Vec<Action> {
-        if self.control == Control::Remote {
-            return Vec::new();
-        }
+    pub(crate) fn set_state(&mut self, state: PlayerState) {
+        self.movement = state.movement;
+        self.hands = state.hands;
+    }
+
+    /// What the player holds that can be placed.
+    pub(crate) fn held_block(&self, content: &Content) -> Option<HeldBlock> {
+        let stack = self.inventory.held()?;
+        let block = content.items.get(stack.item).block()?;
+        Some(HeldBlock { slot: self.inventory.selected()?, block })
+    }
+
+    /// Simulates one tick with the controls set: moves, then uses the hands, holding `held`.
+    /// Returns the breaking and placing the hands did, for the engine to carry out
+    /// ([`act`](Self::act)). The result depends only on the player's state, the controls,
+    /// `held` and the world.
+    pub(crate) fn simulate(&mut self, world: &World, held: Option<HeldBlock>) -> Vec<Action> {
         let input = self.input;
-        self.movement.tick(TICK_DURATION.as_secs_f64(), input.movement, input.yaw, sim.world);
-        let held = self.inventory.held().and_then(|stack| {
-            let block = sim.content.items.get(stack.item).block()?;
-            Some(HeldBlock { slot: self.inventory.selected()?, block })
-        });
-        let aim = (self.eye(), self.pose().look());
-        self.hands.tick(input.hands, aim, sim.world, &self.movement.body, held)
+        self.movement.tick(TICK_DURATION.as_secs_f64(), input.movement, input.yaw, world);
+        self.target = interaction::target(world, world.blocks(), self.eye(), self.pose().look());
+        let actions = self.hands.tick(input.hands, self.target, world, &self.movement.body, held);
+        self.hand_actions.clone_from(&actions);
+        actions
     }
 
-    /// Checks an action and carries it out.
+    /// Checks an action and carries it out. Breaking and placing must be what the hands did in
+    /// the last tick.
     pub(crate) fn act(&mut self, action: Action, sim: &mut Sim) -> Result<(), Refusal> {
-        let result = action::apply(self, action, sim);
+        let result = self.take_hand_action(action).and_then(|()| action::apply(self, action, sim));
         if let Err(refusal) = result {
             log::debug!("{}: refused {action:?}: {refusal}", self.name);
         }
         result
+    }
+
+    /// Lets [`act`](Self::act) take `action` as if the hands had just done it.
+    #[cfg(test)]
+    pub(crate) fn as_if_by_hands(&mut self, action: Action) {
+        self.hand_actions.push(action);
+    }
+
+    /// Fails if `action` is breaking or placing that the hands didn't do in the last tick (or
+    /// that was already carried out).
+    fn take_hand_action(&mut self, action: Action) -> Result<(), Refusal> {
+        if matches!(action, Action::Inventory { .. }) {
+            return Ok(());
+        }
+        let i = self.hand_actions.iter().position(|a| *a == action).ok_or(Refusal::NotByHands)?;
+        self.hand_actions.remove(i);
+        Ok(())
     }
 
     /// The action doing `action` to the inventory as it is now.
@@ -239,5 +318,26 @@ impl Player {
             Some(thrown) => sim.items.throw(sim.world.shape(), thrown, &pose),
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controls_out_of_range_are_brought_within_it() {
+        let mut input = PlayerInput { yaw: 1.0, pitch: -0.5, ..PlayerInput::default() };
+        input.movement.forward = -1.0;
+        assert_eq!(input.sanitized(), input, "in range: unchanged");
+        input.movement.forward = f32::NAN;
+        input.movement.right = 1e30;
+        input.yaw = f32::INFINITY;
+        input.pitch = 7.0;
+        let sanitized = input.sanitized();
+        assert_eq!(
+            (sanitized.movement.forward, sanitized.movement.right, sanitized.yaw, sanitized.pitch),
+            (0.0, 1.0, 0.0, FRAC_PI_2)
+        );
     }
 }

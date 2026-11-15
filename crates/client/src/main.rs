@@ -30,7 +30,7 @@ mod ui;
 use anyhow::{Context, bail};
 use game::Game;
 use glam::DVec3;
-use lambda_engine::player::{Control, MoveMode};
+use lambda_engine::player::Control;
 use lambda_engine::{Command, Engine, EngineConfig};
 use lambda_net::Remote;
 use lambda_world::Content;
@@ -167,8 +167,7 @@ fn main() -> anyhow::Result<()> {
     }
     if let Some(p) = args.pos {
         // Screenshots hold the camera where it was placed.
-        let mode = if args.screenshot.is_some() { MoveMode::Fly } else { MoveMode::Walk };
-        game.place_eye(p, mode);
+        game.place_eye(p, args.screenshot.is_some())?;
     }
     if let Some((yaw, pitch)) = args.look {
         game.camera.yaw = yaw.to_radians();

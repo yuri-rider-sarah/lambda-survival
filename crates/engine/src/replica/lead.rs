@@ -1,7 +1,7 @@
 //! The lead: how far the client's timeline runs ahead of the server's (design doc §12, Time).
 //!
-//! The client numbers ticks on its own clock. Every input it sends is stamped with its tick C,
-//! and the server reports the tick S at which it applied it; `S − C` is a sample of the lead.
+//! The client numbers ticks on its own clock. The server plays back the client's tick C at its
+//! own tick S, and reports both; `S − C` is a sample of the lead.
 //! The estimate is the smallest recent sample plus a margin for jitter: following the minimum
 //! means a latency spike stops counting as soon as it ends.
 
@@ -20,14 +20,14 @@ pub(super) struct Lead {
 }
 
 impl Lead {
-    /// The server applies input the client stamped C at about server tick C + lead. (May be
+    /// The server plays back the client's tick C at about server tick C + lead. (May be
     /// negative: the two clocks' numbering is only roughly aligned.)
     pub fn get(&self) -> i64 {
         self.estimate
     }
 
-    /// Input the client stamped `client_tick` was applied by the server at `server_tick`;
-    /// learned at client tick `now`.
+    /// The client's tick `client_tick` was played back by the server at `server_tick`; learned
+    /// at client tick `now`.
     pub fn sample(&mut self, client_tick: u64, server_tick: u64, now: u64) {
         self.samples.push_back((now, server_tick as i64 - client_tick as i64));
         while self.samples.front().is_some_and(|&(at, _)| at + LEAD_WINDOW < now) {

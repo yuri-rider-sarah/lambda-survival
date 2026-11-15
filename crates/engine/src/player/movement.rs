@@ -5,6 +5,7 @@
 use crate::physics::{self, Body, BodyState, MoveIntent, UpDown};
 use crate::world::World;
 use glam::{DVec2, DVec3};
+use serde::{Deserialize, Serialize};
 
 /// Free-flight speeds (blocks/s).
 const FLY_SPEED: f64 = 12.0;
@@ -14,7 +15,7 @@ const EYE_HEIGHT_SMOOTHING: f64 = 0.08;
 
 /// Movement controls. Horizontal movement is relative to where the player looks; what up and
 /// down mean depends on the movement mode and the body's state.
-#[derive(Default, Clone, Copy, Debug, PartialEq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MoveInput {
     /// Forward (1), back (-1) or neither.
     pub forward: f32,
@@ -23,14 +24,19 @@ pub struct MoveInput {
     pub vertical: UpDown,
     /// Faster flight.
     pub fast: bool,
+    /// Free flight (a debug mode) instead of walking. The mode switches at the start of the
+    /// next tick.
+    pub fly: bool,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MoveMode {
     Walk,
     Fly,
 }
 
+/// Everything about the movement that carries over from one tick to the next.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Movement {
     pub body: Body,
     pub mode: MoveMode,
@@ -53,14 +59,6 @@ impl Movement {
         movement
     }
 
-    /// Puts the body where a pose says it is, at rest.
-    pub fn set_pose(&mut self, pose: super::Pose) {
-        self.body.pos = pose.feet;
-        self.body.state = pose.body;
-        self.body.vel = DVec3::ZERO;
-        self.eye_lag = pose.eye.z - pose.feet.z - pose.body.eye_height();
-    }
-
     /// Where the player sees from.
     pub fn eye(&self) -> DVec3 {
         self.body.pos + DVec3::Z * (self.body.eye_height() + self.eye_lag)
@@ -73,7 +71,7 @@ impl Movement {
         self.eye_lag = 0.0;
     }
 
-    pub fn set_mode(&mut self, mode: MoveMode) {
+    fn set_mode(&mut self, mode: MoveMode) {
         if mode == self.mode {
             return;
         }
@@ -90,6 +88,7 @@ impl Movement {
     /// Advances by `dt` seconds. `yaw` is the look direction (radians, counter-clockwise from
     /// east).
     pub fn tick(&mut self, dt: f64, input: MoveInput, yaw: f32, world: &World) {
+        self.set_mode(if input.fly { MoveMode::Fly } else { MoveMode::Walk });
         let (sin, cos) = libm::sincos(yaw as f64);
         let forward = DVec2::new(cos, sin);
         let right = DVec2::new(sin, -cos);
@@ -180,8 +179,7 @@ mod tests {
         }
         assert_eq!(player.body.pos, start, "no falling into unloaded terrain");
 
-        player.set_mode(MoveMode::Fly);
-        let up = MoveInput { vertical: UpDown::UP, ..Default::default() };
+        let up = MoveInput { vertical: UpDown::UP, fly: true, ..Default::default() };
         for _ in 0..30 {
             player.tick(dt(), up, 0.0, &world);
         }

@@ -3,7 +3,9 @@
 //! thing (breaking a block that was swapped for another in the meantime, say).
 //!
 //! The engine checks every action against the rules ([`crate::interaction`],
-//! [`crate::inventory`]) and the player's pose. The changes an accepted action makes are
+//! [`crate::inventory`]) and the player's pose. Breaking and placing must also be what the
+//! player's hands did in their last tick (`Player::act`): that is where break times, aim and
+//! repeat rates are checked, by the same simulation that produced them. The changes an accepted action makes are
 //! recorded like any others (see [`crate::world::Changes`]).
 
 use crate::interaction;
@@ -27,6 +29,8 @@ pub enum Action {
 /// Why an action was refused.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
+    #[error("the player's hands didn't do that")]
+    NotByHands,
     #[error("the world or inventory isn't as the player expected")]
     Unexpected,
     #[error("out of reach")]

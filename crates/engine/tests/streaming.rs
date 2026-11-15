@@ -85,7 +85,8 @@ fn shutdown_persists_to_disk() {
 #[test]
 fn players_are_saved_by_name() {
     use glam::DVec3;
-    use lambda_engine::player::{Control, MoveMode};
+    use lambda_engine::PlayerInput;
+    use lambda_engine::player::{Control, MoveInput, MoveMode};
     let dir = tempfile::tempdir().unwrap();
     let eye = DVec3::new(40.5, -20.5, 90.0);
     let (dirt, held);
@@ -94,8 +95,9 @@ fn players_are_saved_by_name() {
         let ann = engine.join("Ann", 1, Control::Local).unwrap();
         assert!(engine.join("Ann", 1, Control::Local).is_err(), "already in the game");
         engine.execute(lambda_engine::Command::Give { item: "dirt".into(), count: 70 }).unwrap();
+        let fly = MoveInput { fly: true, ..MoveInput::default() };
+        engine.set_input(ann, PlayerInput { movement: fly, ..PlayerInput::default() });
         let player = engine.player_mut(ann).unwrap();
-        player.set_mode(MoveMode::Fly);
         player.place_eye(eye);
         dirt = player.inventory().slot(0);
         held = player.inventory().slot(1);

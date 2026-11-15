@@ -1,6 +1,7 @@
 //! What the interface plays in: an engine of its own (single-player), or a predicting replica
 //! kept in step with a server (multiplayer). Both look the same from the interface.
 
+use glam::DVec3;
 use lambda_engine::inventory::InventoryAction;
 use lambda_engine::items::LooseItems;
 use lambda_engine::player::{Appearance, Player};
@@ -37,10 +38,14 @@ impl Session {
         }
     }
 
-    pub fn player_mut(&mut self) -> &mut Player {
+    /// Moves the player so their eyes are at `eye` (only on an engine of our own).
+    pub fn place_eye(&mut self, eye: DVec3) -> anyhow::Result<()> {
         match self {
-            Session::Local { engine, player } => engine.player_mut(*player).expect("player in the game"),
-            Session::Remote(remote) => remote.replica_mut().player_mut(),
+            Session::Local { engine, player } => {
+                engine.player_mut(*player).expect("player in the game").place_eye(eye);
+                Ok(())
+            }
+            Session::Remote(_) => anyhow::bail!("the server decides where the player is"),
         }
     }
 
@@ -76,6 +81,15 @@ impl Session {
         match self {
             Session::Local { engine, .. } => engine.game_time(),
             Session::Remote(remote) => remote.replica().clock(),
+        }
+    }
+
+    /// How fast to tick (1 is real time): a server may have the client's clock run a little
+    /// slow for a while.
+    pub fn pace(&self) -> f64 {
+        match self {
+            Session::Local { .. } => 1.0,
+            Session::Remote(remote) => remote.pace(),
         }
     }
 

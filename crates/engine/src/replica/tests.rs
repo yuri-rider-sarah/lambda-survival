@@ -4,6 +4,7 @@
 use super::*;
 use crate::inventory::{Click, HOTBAR_START, SLOT_COUNT};
 use crate::physics::step_item;
+use crate::player::{MoveInput, PlayerState};
 use lambda_save::player::{InventoryRecord, StackRecord};
 use lambda_world::time::TICK_DURATION;
 use lambda_world::{BlockPos, BlockState, ChunkColumn, ChunkPos, Face, ItemStack, LocalPos};
@@ -52,30 +53,45 @@ fn dt() -> f64 {
     TICK_DURATION.as_secs_f64()
 }
 
+/// Takes `action` as if the local player's hands had done it.
+fn by_hands(r: &mut Replica, action: Action) -> Result<(), Refusal> {
+    r.player.as_if_by_hands(action);
+    r.act(action)
+}
+
+/// What the server says it played back: client tick `tick`, with the player in `state`.
+fn played(tick: u64, state: Option<PlayerState>) -> ServerUpdate {
+    ServerUpdate { played: Some(Played { tick, at: tick + 4, surplus: 0, state }), ..ServerUpdate::default() }
+}
+
 #[test]
 fn actions_are_predicted_and_queued() {
     let mut r = replica();
     let pos = BlockPos::new(18, 16, 10);
     let granite = state(&r, "granite");
-    r.act(Action::Break { pos, block: granite }).unwrap();
+    by_hands(&mut r, Action::Break { pos, block: granite }).unwrap();
     assert_eq!(r.world.block(pos), Ok(BlockState::AIR), "at once");
     assert_eq!(r.player.inventory().slot(0).map(|s| s.count), Some(1), "the drop too");
-    assert_eq!(
-        r.take_outgoing(),
-        vec![Outgoing::Action { seq: 1, tick: 100, action: Action::Break { pos, block: granite } }]
-    );
+    assert_eq!(r.take_outgoing(), vec![Outgoing::Action { seq: 1, action: Action::Break { pos, block: granite } }]);
     // Invalid here: not sent.
-    assert!(r.act(Action::Break { pos, block: granite }).is_err());
+    assert!(by_hands(&mut r, Action::Break { pos, block: granite }).is_err());
+    assert!(r.act(Action::Break { pos: BlockPos::new(17, 16, 10), block: granite }).is_err(), "not by the hands");
     assert!(r.take_outgoing().is_empty());
+    // Every tick is sent with its controls.
+    let input = PlayerInput { pitch: 0.5, ..PlayerInput::default() };
+    r.set_input(input);
     r.tick();
-    assert!(matches!(r.take_outgoing()[..], [Outgoing::Pose { tick: 100, .. }]));
+    assert_eq!(r.take_outgoing(), vec![Outgoing::Tick(input)]);
+    r.skip_ticks(5);
+    assert_eq!((r.clock(), r.take_outgoing()), (106, vec![Outgoing::Skip(5)]));
 }
 
 #[test]
 fn rejected_actions_are_undone() {
     let mut r = replica();
     let pos = BlockPos::new(18, 16, 10);
-    r.act(Action::Break { pos, block: state(&r, "granite") }).unwrap();
+    let granite = state(&r, "granite");
+    by_hands(&mut r, Action::Break { pos, block: granite }).unwrap();
     r.inventory_action(InventoryAction::DropHeld { whole_stack: false }).unwrap();
     assert_eq!(dirt_count(&r), 4);
     assert_eq!(r.items.iter().count(), 1, "a provisional item");
@@ -111,7 +127,8 @@ fn rejected_actions_are_undone() {
 fn the_server_has_the_last_word_on_blocks() {
     let mut r = replica();
     let pos = BlockPos::new(18, 16, 10);
-    r.act(Action::Break { pos, block: state(&r, "granite") }).unwrap();
+    let granite = state(&r, "granite");
+    by_hands(&mut r, Action::Break { pos, block: granite }).unwrap();
     // Someone else replaced the block before our action reached the server.
     let glass = state(&r, "glass");
     r.apply(ServerUpdate { blocks: vec![(pos, glass)], ..update(0) });
@@ -127,8 +144,8 @@ fn confirmations_leave_later_predictions_alone() {
     let dirt = state(&r, "dirt");
     let (target, pos) = (BlockPos::new(18, 16, 10), BlockPos::new(18, 16, 11));
     let place = Action::Place { target, face: Face::Up, pos, block: dirt, replaced: BlockState::AIR, slot: 0 };
-    r.act(place).unwrap();
-    r.act(Action::Break { pos, block: dirt }).unwrap();
+    by_hands(&mut r, place).unwrap();
+    by_hands(&mut r, Action::Break { pos, block: dirt }).unwrap();
     assert_eq!(r.world.block(pos), Ok(BlockState::AIR));
     // The server placed the block, but hasn't seen the break yet: that confirms the place, and
     // the world doesn't change.
@@ -147,8 +164,8 @@ fn undoing_rejected_actions_rebuilds_from_before_them() {
     let dirt = state(&r, "dirt");
     let (target, pos) = (BlockPos::new(18, 16, 10), BlockPos::new(18, 16, 11));
     let place = Action::Place { target, face: Face::Up, pos, block: dirt, replaced: BlockState::AIR, slot: 0 };
-    r.act(place).unwrap();
-    r.act(Action::Break { pos, block: dirt }).unwrap();
+    by_hands(&mut r, place).unwrap();
+    by_hands(&mut r, Action::Break { pos, block: dirt }).unwrap();
     // Both refused (the place for a reason the client couldn't see): no block either way.
     r.apply(ServerUpdate { rejected: vec![1], ..update(1) });
     assert_eq!(r.world.block(pos), Ok(BlockState::AIR));
@@ -175,7 +192,7 @@ fn items_are_corrected_only_when_mispredicted() {
     let mut r = replica();
     // The server applies our input 4 ticks after we stamp it.
     for t in 0..10 {
-        r.apply(ServerUpdate { pose_applied: Some((100 + t, 104 + t)), ..update(0) });
+        r.apply(played(100 + t, None));
         r.tick();
     }
     // An item falling, as of server tick 104: brought forward to the client's present.
@@ -211,4 +228,55 @@ fn items_are_corrected_only_when_mispredicted() {
     let stopped = ItemBody::new(server.pos, DVec3::ZERO);
     r.apply(ServerUpdate { tick: 116, items: vec![ItemChange::Moved { id, body: stopped }], ..update(0) });
     assert_eq!(r.corrected_items(), 2);
+}
+
+#[test]
+fn the_own_player_is_corrected_only_when_mispredicted() {
+    let mut r = replica();
+    // Standing still on the floor: the same state tick after tick.
+    for _ in 0..30 {
+        r.tick();
+    }
+    let still = r.player.state();
+    r.apply(played(110, Some(still)));
+    r.apply(played(111, None));
+    assert_eq!(r.corrected_player(), 0);
+
+    // Walking east. The server's states are the client's.
+    r.set_input(PlayerInput { movement: MoveInput { forward: 1.0, ..MoveInput::default() }, ..r.player.input() });
+    let mut states = Vec::new();
+    for _ in 0..10 {
+        let tick = r.clock();
+        r.tick();
+        states.push((tick, r.player.state()));
+    }
+    let (tick, state) = states[4];
+    r.apply(played(tick, Some(state)));
+    assert_eq!(r.corrected_player(), 0);
+    assert_eq!(r.player.state(), states[9].1, "untouched");
+
+    // Something the client didn't know about held the player back three ticks: the client takes
+    // the server's state, and walks on from there with the controls it had.
+    let held_back = states[3].1;
+    r.apply(played(states[6].0, Some(held_back)));
+    assert_eq!(r.corrected_player(), 1);
+    let mut twin = replica();
+    twin.player.set_state(held_back);
+    twin.set_input(r.player.input());
+    let mut resimulated = Vec::new();
+    for _ in 7..10 {
+        twin.tick();
+        resimulated.push(twin.player.state());
+    }
+    assert_eq!(r.player.state(), resimulated[2], "re-simulated from the server's state");
+    assert_ne!(r.player.state(), states[9].1);
+    // From then on, the server's states are the re-simulated ones.
+    r.apply(played(states[8].0, Some(resimulated[1])));
+    assert_eq!(r.corrected_player(), 1);
+
+    // A teleport while playback waits: the same tick again, in another state.
+    twin.player.place_eye(DVec3::new(20.5, 20.5, 12.62));
+    r.apply(played(states[8].0, Some(twin.player.state())));
+    assert_eq!(r.corrected_player(), 2);
+    assert_eq!(r.player.eye().x.floor(), 20.0, "{:?}", r.player.eye());
 }

@@ -1,14 +1,18 @@
-//! A player's hands: aiming at blocks, breaking them by holding the button long enough, and
-//! placing the held block. Produces [`Action`]s, which the engine then checks like any others.
+//! A player's hands: breaking the block aimed at by holding the button long enough, and placing
+//! the held block. Produces [`Action`]s, which the engine then checks like any others.
+//!
+//! What the hands do never depends on whether their actions are accepted, so two engines
+//! simulating the same player from the same controls keep their hands in step even if one of
+//! them refuses an action (see `Player::simulate`).
 
 use crate::action::Action;
 use crate::interaction;
 use crate::physics::{BlockSource, Body};
 use crate::raycast::RayHit;
 use crate::world::World;
-use glam::DVec3;
 use lambda_world::time::TICK_DURATION;
 use lambda_world::{BlockPos, BlockTypeId};
+use serde::{Deserialize, Serialize};
 
 /// After breaking a block that breaks instantly, how long until breaking the next one starts
 /// (s), so holding the button through plants doesn't mow them all at once. Blocks that take
@@ -20,14 +24,14 @@ const PLACE_REPEAT_INTERVAL: f64 = 0.2;
 const SWING_DURATION: f64 = 0.3;
 
 /// Which hand buttons are held.
-#[derive(Copy, Clone, Debug, Default, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct HandInput {
     pub breaking: bool,
     pub placing: bool,
 }
 
 /// A block being broken: where, and for how many ticks the button has been held on it.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Breaking {
     pub pos: BlockPos,
     pub ticks: u32,
@@ -48,16 +52,15 @@ impl Breaking {
 }
 
 /// What the player holds that can be placed: the hotbar slot and the block it places.
-#[derive(Copy, Clone, Debug)]
-pub(super) struct HeldBlock {
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct HeldBlock {
     pub slot: u8,
     pub block: BlockTypeId,
 }
 
-#[derive(Default)]
+/// Everything about the hands that carries over from one tick to the next.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Hands {
-    /// The block aimed at.
-    target: Option<RayHit>,
     breaking: Option<Breaking>,
     /// Time left before breaking can start again (s).
     cooldown: f64,
@@ -68,11 +71,6 @@ pub(super) struct Hands {
 }
 
 impl Hands {
-    /// The block aimed at.
-    pub fn target(&self) -> Option<RayHit> {
-        self.target
-    }
-
     /// The block being broken.
     pub fn breaking(&self) -> Option<Breaking> {
         self.breaking
@@ -83,18 +81,12 @@ impl Hands {
         self.swing.map(|t| (t / SWING_DURATION) as f32)
     }
 
-    /// Takes on what another engine says the hands are doing (for a player controlled there).
-    pub fn set(&mut self, breaking: Option<Breaking>, swing: Option<f32>) {
-        self.breaking = breaking;
-        self.swing = swing.map(|s| s as f64 * SWING_DURATION);
-    }
-
-    /// Advances one tick, aiming from `eye` along `look`, holding `held` (if it places a
-    /// block). Returns the actions taken.
+    /// Advances one tick, aiming at `target`, holding `held` (if it places a block). Returns
+    /// the actions taken.
     pub fn tick(
         &mut self,
         input: HandInput,
-        (eye, look): (DVec3, DVec3),
+        target: Option<RayHit>,
         world: &World,
         body: &Body,
         held: Option<HeldBlock>,
@@ -103,9 +95,8 @@ impl Hands {
         let blocks = world.blocks();
         let shape = world.shape();
         let mut out = Vec::new();
-        self.target = interaction::target(world, blocks, eye, look);
         self.cooldown = (self.cooldown - dt).max(0.0);
-        let breaking_now = input.breaking && self.target.is_some();
+        let breaking_now = input.breaking && target.is_some();
         self.swing = match self.swing.map(|t| t + dt) {
             Some(t) if t < SWING_DURATION => Some(t),
             // Breaking swings the arm over and over.
@@ -114,7 +105,7 @@ impl Hands {
         };
 
         // Breaking: hold on one block for its break time.
-        match self.target.filter(|_| input.breaking && self.cooldown == 0.0) {
+        match target.filter(|_| input.breaking && self.cooldown == 0.0) {
             Some(hit) => {
                 let pos = shape.canonical_block(hit.pos);
                 let ticks = match self.breaking {
@@ -149,7 +140,7 @@ impl Hands {
         self.place_wait = wait;
         if due {
             self.place_wait = wait.map(|w| w + PLACE_REPEAT_INTERVAL);
-            if let Some(hit) = self.target
+            if let Some(hit) = target
                 && let Some(held) = held
                 && let Some((pos, block)) = interaction::placement(world, blocks, hit.pos, hit.face, held.block)
                 && !(blocks.is_solid(block) && interaction::body_blocks(shape, body.pos, body.state, pos))
@@ -173,12 +164,26 @@ impl Hands {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::DVec3;
     use lambda_world::time::TICK_DURATION;
     use lambda_world::{ChunkColumn, ChunkPos, Content, Face, LocalPos, WorldShape};
     use std::sync::Arc;
 
     fn dt() -> f64 {
         TICK_DURATION.as_secs_f64()
+    }
+
+    /// One tick of `hands`, aiming from `eye` along `look`.
+    fn tick(
+        hands: &mut Hands,
+        input: HandInput,
+        (eye, look): (DVec3, DVec3),
+        world: &World,
+        body: &Body,
+        held: Option<HeldBlock>,
+    ) -> Vec<Action> {
+        let target = interaction::target(world, world.blocks(), eye, look);
+        hands.tick(input, target, world, body, held)
     }
 
     /// Granite up to z = 10 in one column, and eyes above (16, 16) looking straight down.
@@ -209,7 +214,7 @@ mod tests {
         let granite = 2.0 * interaction::BREAK_TIME_PER_HARDNESS;
         let mut sent = Vec::new();
         for i in 1..=((granite + 0.5) / dt()) as usize {
-            for a in hands.tick(input, aim, &world, &body, None) {
+            for a in tick(&mut hands, input, aim, &world, &body, None) {
                 sent.push((i as f64 * dt(), a));
             }
         }
@@ -231,7 +236,7 @@ mod tests {
         let input = HandInput { breaking: true, placing: false };
         let mut times = Vec::new();
         for i in 0..90 {
-            if !hands.tick(input, aim, &world, &body, None).is_empty() {
+            if !tick(&mut hands, input, aim, &world, &body, None).is_empty() {
                 times.push(i as f64 * dt());
             }
         }
@@ -249,7 +254,7 @@ mod tests {
         let mut count = 0;
         // 0.9 s: placed at once, then every PLACE_REPEAT_INTERVAL.
         for _ in 0..54 {
-            for a in hands.tick(input, aim, &world, &elsewhere, granite) {
+            for a in tick(&mut hands, input, aim, &world, &elsewhere, granite) {
                 assert!(matches!(
                     a,
                     Action::Place { face: Face::Up, slot: 2, pos, replaced, .. }
@@ -263,8 +268,8 @@ mod tests {
         // Not with nothing to place, nor where the player stands.
         let standing_there = Body::player(DVec3::new(16.5, 16.5, 11.0));
         let mut hands = Hands::default();
-        assert!(hands.tick(input, aim, &world, &elsewhere, None).is_empty());
+        assert!(tick(&mut hands, input, aim, &world, &elsewhere, None).is_empty());
         let mut hands = Hands::default();
-        assert!(hands.tick(input, aim, &world, &standing_there, granite).is_empty());
+        assert!(tick(&mut hands, input, aim, &world, &standing_there, granite).is_empty());
     }
 }
