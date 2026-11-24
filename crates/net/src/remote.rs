@@ -1,5 +1,5 @@
 //! The client's side of a connection: joining a server, and keeping a [`Replica`] in step with
-//! it. Each tick applies what the server sent, advances the replica, and sends what the player
+//! it. Each tick hands the replica what the server sent, advances it, and sends what the player
 //! did: the tick's controls and actions.
 //!
 //! The client's clock keeps pace with real time, as the server's does, running a little faster
@@ -132,7 +132,7 @@ impl Remote {
         Ok(())
     }
 
-    /// Hands an update to the replica, decoding its columns.
+    /// Hands an update to the replica (which applies it when due), decoding its columns.
     fn apply(&mut self, update: Update) -> anyhow::Result<()> {
         let blocks = &self.replica.content().blocks;
         let columns = update
@@ -140,7 +140,7 @@ impl Remote {
             .iter()
             .map(|bytes| Ok(Arc::new(codec::decode(bytes, blocks).context("a column from the server")?.0)))
             .collect::<anyhow::Result<_>>()?;
-        self.replica.apply(ServerUpdate {
+        self.replica.receive(ServerUpdate {
             tick: update.tick,
             acknowledged: update.acknowledged,
             rejected: update.rejected,

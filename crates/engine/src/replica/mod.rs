@@ -7,23 +7,25 @@
 //! remembered with the block changes it made and the items it spawned until the server
 //! acknowledges or rejects it.
 //!
-//! What the server says arrives only as whole updates ([`ServerUpdate`], applied by
-//! [`Replica::apply`]), each stating which of the local player's actions it includes. Server
+//! What the server says arrives only as whole updates ([`ServerUpdate`], taken in by
+//! [`Replica::receive`]), each stating which of the local player's actions it includes. They
+//! take effect at an even pace, a little after they arrive (see `playout`). Server
 //! state is only ever compared with the prediction *as of those actions*: the client runs
 //! ahead, so what it shows may include actions the server hasn't seen yet. See `server`.
 //!
 //! Loose items move here between server updates; picking them up and despawning are left to
-//! the server. Other players are shown as the server last saw them, a little behind (see
-//! `others`).
+//! the server. Other players are shown as the server simulated them (see `others`).
 //!
 //! - `server`: applying the server's updates: confirming or correcting predictions.
 //! - `own`: the local player's simulation, recorded and checked against the server's.
 //! - `timing`: how far the client's timeline runs ahead of the server's, and how fast its
 //!   clock runs.
-//! - `others`: other players, played back through a jitter buffer.
+//! - `playout`: when the server's updates take effect: a jitter buffer.
+//! - `others`: other players, between the last two updates.
 
 mod others;
 mod own;
+mod playout;
 mod server;
 mod timing;
 
@@ -42,6 +44,7 @@ use lambda_save::PlayerRecord;
 use lambda_world::{Content, WorldShape};
 use others::Others;
 use own::Own;
+use playout::Playout;
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
 use timing::Timing;
@@ -93,6 +96,7 @@ pub struct Replica {
     /// How many server states of items the client hadn't predicted (diagnostics).
     corrected_items: u64,
     others: Others,
+    playout: Playout,
 }
 
 impl Replica {
@@ -123,6 +127,7 @@ impl Replica {
             item_history: FxHashMap::default(),
             corrected_items: 0,
             others: Others::default(),
+            playout: Playout::default(),
         }
     }
 
@@ -171,7 +176,14 @@ impl Replica {
     /// The other players in view as shown at client time `clock` (ticks, fractional between
     /// ticks, as [`clock`](Self::clock) runs; not before the last tick).
     pub fn others(&self, clock: f64) -> Vec<(PlayerId, Appearance)> {
-        self.others.at(clock, self.world.shape())
+        let progress = self.playout.progress(self.timing.real(clock));
+        self.others.at(progress, self.world.shape())
+    }
+
+    /// Takes in an update from the server. It takes effect at a later tick, at an even pace
+    /// with the others (see `playout`).
+    pub fn receive(&mut self, update: ServerUpdate) {
+        self.playout.receive(update, self.timing.real(self.tick as f64));
     }
 
     /// Another player's name, if they are in view.
@@ -202,6 +214,10 @@ impl Replica {
     /// Advances the local player and the loose items by one tick. Returns what changed in the
     /// world, including what the server changed since the last tick.
     pub fn tick(&mut self) -> Changes {
+        self.playout.tick();
+        while let Some(update) = self.playout.due(self.timing.real(self.tick as f64)) {
+            self.apply(update);
+        }
         self.outgoing.push(Outgoing::Tick(self.player.input()));
         self.timing.ticked(self.tick);
         for action in self.simulate_own() {
@@ -211,7 +227,6 @@ impl Replica {
         self.record_item_motion();
         self.world.light_for_a_tick();
         self.tick += 1;
-        self.others.tick(self.tick);
         self.world.take_changes()
     }
 

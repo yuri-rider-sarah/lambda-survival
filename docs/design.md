@@ -605,6 +605,18 @@ roughly the upload latency plus a margin.
 - The delay from the server to the client doesn't affect the lead or the pace (both are
   measured at the server); it only delays what the client sees of the server's state.
 - Game time (day/night) uses the server's clock through the same mapping.
+- **Playout:** what the client doesn't predict (other players, circuits, blocks others change)
+  is shown in the past, as the server sent it; the client can't extrapolate it. Shown as
+  updates arrive, it would inherit the jitter of the way back and every change in its delay (a
+  lamp flashing at a steady rate would flash unevenly). So the client holds the server's
+  updates in a jitter buffer and applies them at an even pace, a margin behind the latest
+  arrival of the last couple of seconds; changes in the delay are followed by playing out
+  slightly faster or slower than real time (large ones are jumped). Whole updates are held,
+  not parts: everything unpredicted is shown as of one server tick, so a player pressing a
+  button and the lamp it lights are seen together, and every piece of server state still comes
+  with its acknowledgement. Corrections of predictions arrive the margin later, which only
+  shows when a prediction was wrong. The delay from the client to the server doesn't affect
+  it.
 
 ### Players
 
@@ -668,8 +680,9 @@ else can predict.
   (`crates/engine/clippy.toml`); glam's `libm` feature does the same for glam.
 - **Other players:** the server broadcasts every tick what others need to draw them:
   position, look, body state, held item (from the server's inventory, so it can't be faked),
-  swinging and breaking. A small jitter buffer (2–3 ticks, adapting to measured jitter) keeps
-  their motion smooth despite uneven packet arrival.
+  swinging and breaking. They are shown as the server simulated them, through the playout
+  (Time), so in step with the world around them. A player whose inputs reached the server late
+  is seen to stop for the moment playback paused there, as they did in the server's world.
 - **Identity:** players are known by name. An optional server password may come later.
   Player data (pose, inventory) is saved by name.
 
@@ -719,9 +732,9 @@ else can predict.
   per tick per client, none while more than 1 MB waits to be sent to it. Moving items' motion
   goes out at 10 Hz; new items, and items whose stack changed, at once.
 - **Client:** the replica records each accepted action's block changes and provisional items
-  (ids from 2⁶³ up). Server state reaches it only as whole updates (`Replica::apply` with a
-  `ServerUpdate`, which carries the acknowledgement; `replica::server` applies the parts in
-  order), so no server state can be applied without knowing which actions it includes. A
+  (ids from 2⁶³ up). Server state reaches it only as whole updates (`Replica::receive` with a
+  `ServerUpdate`, which carries the acknowledgement; the playout lets it through when due and
+  `replica::server` applies the parts in order), so no server state can be applied without knowing which actions it includes. A
   server block state is as of the actions up to the update's
   acknowledgement, so it is compared with the prediction as of those actions, not with what
   the client shows (which may include later actions): usually they agree, which confirms the
@@ -800,17 +813,18 @@ else can predict.
 - **Other players:** what others see of a player is their `Appearance`: the pose, and the
   held item from the server's copy of their inventory. The server sends each client the
   players in its view (`PlayerChange` in each `Update`: entered with their name, seen, left),
-  an appearance only when it changed, stamped with *that player's client's* tick last played
-  back. A player is shown once a tick of theirs has been played.
-- **Jitter buffer** (`replica::others`): each other player is played back by their own
-  client's clock, which keeps pace with real time, so jitter on both legs (their client to the
-  server, the server to us) is smoothed out. Every arrival is a sample of `their tick − our
-  clock`; playback runs at the smallest sample of the last 2 s (the latest arrival) minus 2
-  ticks, so the delay adapts to the jitter seen. Playback slews towards a new delay at up to
-  5% of real time, and jumps changes over 30 ticks. Positions, look and swing are
-  interpolated between appearances; the rest is the nearer one's. A player not mentioned in
-  an update looks as last seen. The replica counts other players' poses when checking that a
-  placed block doesn't land in someone.
+  an appearance only when it changed. A player is shown once a tick of theirs has been played.
+- **Playout** (`replica::playout`): every update's arrival is a sample of `server tick −
+  real time`, where real time is the client's clock plus the drift its pacing caused (so the
+  pace doesn't disturb the playout). An update is applied at the first client tick by which
+  real time + offset has reached its tick; the offset heads for the smallest sample of the last
+  2 s (the latest arrival) minus 1 tick, slewing at up to 5% of real time and jumping changes
+  over 30 ticks.
+- **Other players** (`replica::others`) keep their appearance from before and after the last
+  update applied, and are drawn between the two as real time moves through the following
+  tick (so a tick behind the playout). Positions, look and swing are interpolated; the rest is
+  the nearer one's. A player not mentioned in an update looks as before. The replica counts
+  other players' poses when checking that a placed block doesn't land in someone.
 - **Drawing** (client `render::figures`): box figures with Minecraft's proportions, textured
   with a 64×64 skin in Minecraft's layout (classic arms, no overlay layers), so existing skins
   can be used later. A figure is 32 of its pixels tall and as tall as the player's box, so its

@@ -34,8 +34,8 @@ use std::sync::Arc;
 /// Most ticks an item from the server is simulated forward to reach the client's present.
 const MAX_CATCH_UP: i64 = 60;
 /// How many recent states of each item are kept (they change only while it moves), for
-/// recognising the server's states of it. Must cover how far the client runs ahead plus the
-/// interval between the server's motion updates.
+/// recognising the server's states of it. Must cover how far the client runs ahead, the way
+/// back and the playout's delay, plus the interval between the server's motion updates.
 const ITEM_HISTORY: usize = 120;
 
 /// What changed in the client's view during one server tick, as of the end of that tick.
@@ -76,8 +76,8 @@ pub enum ItemChange {
 }
 
 impl Replica {
-    /// Applies an update from the server.
-    pub fn apply(&mut self, update: ServerUpdate) {
+    /// Applies an update from the server (when the playout says it's due).
+    pub(super) fn apply(&mut self, update: ServerUpdate) {
         if let Some(played) = update.played {
             let lead_change = self.timing.played(played.tick, played.at, played.wait, self.tick);
             self.items_lead_changed(lead_change);
@@ -109,8 +109,9 @@ impl Replica {
                 ItemChange::Removed(id) => self.items.remove(id),
             }
         }
+        self.others.next_update();
         for change in update.players {
-            self.others.apply(change, self.tick);
+            self.others.apply(change);
         }
         for seq in update.rejected {
             self.reject(seq);

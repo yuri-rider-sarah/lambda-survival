@@ -8,9 +8,7 @@
 //! been played back, with the player's state there (for the client to check its prediction).
 //!
 //! Other players in a client's view are sent as they look (pose and held item) whenever that
-//! changes, stamped with the tick of their own client's clock that was last played back (see
-//! `lambda_engine::replica`'s `others` for why). A player is shown once a tick of theirs has
-//! been played.
+//! changes. A player is shown once a tick of theirs has been played.
 
 use crate::link::{Link, LinkError};
 use crate::playback::{Playback, Step};
@@ -114,16 +112,17 @@ impl Host {
 
     /// Sends each client what changed in its view during the tick that made `changes`.
     pub fn send(&mut self, engine: &Engine, changes: &Changes) {
-        // Each player's last tick played back, on their client's clock.
-        let played_ticks: FxHashMap<PlayerId, u64> = self
+        // The players a tick of whose has been played back.
+        let played: FxHashSet<PlayerId> = self
             .connections
             .iter()
             .filter_map(|c| c.session.as_ref())
-            .filter_map(|s| Some((s.player, s.playback.played()?.tick)))
+            .filter(|s| s.playback.played().is_some())
+            .map(|s| s.player)
             .collect();
         for connection in &mut self.connections {
             if let Some(session) = &mut connection.session {
-                let update = session.update(engine, changes, &played_ticks, connection.link.backlog());
+                let update = session.update(engine, changes, &played, connection.link.backlog());
                 connection.link.send(&ServerMessage::Update(Box::new(update)));
             }
         }
@@ -205,16 +204,10 @@ fn leave(connection: &mut Connection, engine: &mut Engine) {
 }
 
 impl Session {
-    /// The update for the tick that made `changes`. `played_ticks` has each player's last tick
-    /// played back, on their client's clock; `backlog` is how much is still waiting to be sent
-    /// to the client (bytes).
-    fn update(
-        &mut self,
-        engine: &Engine,
-        changes: &Changes,
-        played_ticks: &FxHashMap<PlayerId, u64>,
-        backlog: usize,
-    ) -> Update {
+    /// The update for the tick that made `changes`. `played` has the players a tick of whose has
+    /// been played back; `backlog` is how much is still waiting to be sent to the client
+    /// (bytes).
+    fn update(&mut self, engine: &Engine, changes: &Changes, played: &FxHashSet<PlayerId>, backlog: usize) -> Update {
         let world = engine.world();
         let shape = world.shape();
         let player = engine.player(self.player).expect("a session's player is in the game");
@@ -289,7 +282,7 @@ impl Session {
             self.items.insert(id, (stack, body));
         }
 
-        update.players = self.players(engine, played_ticks);
+        update.players = self.players(engine, played);
         update
     }
 
@@ -306,13 +299,14 @@ impl Session {
     }
 
     /// What changed about the other players in view.
-    fn players(&mut self, engine: &Engine, played_ticks: &FxHashMap<PlayerId, u64>) -> Vec<PlayerChange> {
+    fn players(&mut self, engine: &Engine, played: &FxHashSet<PlayerId>) -> Vec<PlayerChange> {
         let shape = engine.world().shape();
-        let visible: FxHashMap<PlayerId, (&str, u64, Appearance)> = engine
+        let visible: FxHashMap<PlayerId, (&str, Appearance)> = engine
             .players()
             .filter(|p| p.id() != self.player)
             .filter(|p| self.sent.contains(&chunk_at(shape, p.body().pos.x, p.body().pos.y)))
-            .filter_map(|p| Some((p.id(), (p.name(), *played_ticks.get(&p.id())?, p.appearance()))))
+            .filter(|p| played.contains(&p.id()))
+            .map(|p| (p.id(), (p.name(), p.appearance())))
             .collect();
         let mut changes = Vec::new();
         self.others.retain(|id, _| {
@@ -322,13 +316,13 @@ impl Session {
             }
             keep
         });
-        for (&id, &(name, tick, appearance)) in &visible {
+        for (&id, &(name, appearance)) in &visible {
             match self.others.get(&id) {
                 None => changes.push(PlayerChange::Entered { id, name: name.to_owned() }),
                 Some(last) if *last == appearance => continue,
                 Some(_) => {}
             }
-            changes.push(PlayerChange::Seen { id, tick, appearance });
+            changes.push(PlayerChange::Seen { id, appearance });
             self.others.insert(id, appearance);
         }
         changes

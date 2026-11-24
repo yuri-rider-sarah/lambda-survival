@@ -61,6 +61,12 @@ impl Timing {
         self.lead
     }
 
+    /// Real time (ticks, on the client's clock's scale) at client time `clock`: the clock less
+    /// what pacing moved it by.
+    pub fn real(&self, clock: f64) -> f64 {
+        clock + self.drift
+    }
+
     /// How fast the client's clock should run (1 is real time).
     pub fn rate(&self) -> f64 {
         let Some(delay) = self.delays.iter().map(|&(_, delay)| delay).max_by(f64::total_cmp) else {
