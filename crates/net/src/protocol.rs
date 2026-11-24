@@ -11,7 +11,7 @@
 //! which names its blocks.
 
 use lambda_engine::inventory::Inventory;
-use lambda_engine::replica::{ItemChange, Played, PlayerChange};
+use lambda_engine::replica::{EntityChange, Played, PlayerChange};
 use lambda_engine::{Action, PlayerId, PlayerInput};
 use lambda_save::PlayerRecord;
 use lambda_world::{BlockPos, BlockState, ChunkPos, WorldShape};
@@ -24,7 +24,7 @@ const DEV_PROTOCOL: u32 = 1 << 31;
 /// number below [`DEV_PROTOCOL`]. Between releases, every commit that changes the messages
 /// sets it to a new value in the development range (any value not used lately; they needn't be
 /// unique, as no release uses them), and the release sets it to the next released number.
-pub const PROTOCOL_VERSION: u32 = DEV_PROTOCOL + 4;
+pub const PROTOCOL_VERSION: u32 = DEV_PROTOCOL + 5;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ClientMessage {
@@ -68,6 +68,8 @@ pub enum ServerMessage {
 /// What changed in the client's view during server tick `tick` (states are as of its end).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Update {
+    /// The server tick it is about. Everything in it happened in that tick (the client's ticks
+    /// played back, its actions processed), and states are as of the tick's end.
     pub tick: u64,
     /// Columns entering the view, encoded as in saves (`lambda_save::codec`).
     pub columns: Vec<Vec<u8>>,
@@ -77,7 +79,7 @@ pub struct Update {
     pub blocks: Vec<(BlockPos, BlockState)>,
     /// The player's inventory, if it changed.
     pub inventory: Option<Inventory>,
-    pub items: Vec<ItemChange>,
+    pub entities: Vec<EntityChange>,
     /// Actions refused this tick.
     pub rejected: Vec<u32>,
     /// The client's actions up to this one have been processed.

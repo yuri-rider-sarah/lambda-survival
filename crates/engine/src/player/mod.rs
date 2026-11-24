@@ -23,9 +23,9 @@ pub use hands::{Breaking, HandInput};
 pub use movement::{MoveInput, MoveMode};
 
 use crate::action::{self, Action, Refusal, Sim};
+use crate::entities::Entities;
 use crate::interaction;
 use crate::inventory::{Inventory, InventoryAction};
-use crate::items::LooseItems;
 use crate::physics::{Body, BodyState};
 use crate::raycast::RayHit;
 use crate::world::World;
@@ -301,9 +301,9 @@ impl Player {
     }
 
     /// Puts a stack into the inventory, dropping what doesn't fit at the player's feet.
-    pub(crate) fn give_or_drop(&mut self, stack: ItemStack, world: &World, items: &mut LooseItems, content: &Content) {
+    pub(crate) fn give_or_drop(&mut self, stack: ItemStack, world: &World, entities: &mut Entities, content: &Content) {
         if let Some(rest) = self.give(stack, &content.items) {
-            items.drop_at_feet(world, &content.blocks, rest, &self.pose());
+            entities.drop_item_at_feet(world, &content.blocks, rest, &self.pose());
         }
     }
 
@@ -313,9 +313,9 @@ impl Player {
         match self.inventory.apply(action, &sim.content.items) {
             // Closing the screen puts the carried stack back; what doesn't fit is dropped.
             Some(rest) if action == InventoryAction::Close => {
-                sim.items.drop_at_feet(sim.world, &sim.content.blocks, rest, &pose)
+                sim.entities.drop_item_at_feet(sim.world, &sim.content.blocks, rest, &pose)
             }
-            Some(thrown) => sim.items.throw(sim.world.shape(), thrown, &pose),
+            Some(thrown) => sim.entities.throw_item(sim.world.shape(), thrown, &pose),
             None => {}
         }
     }

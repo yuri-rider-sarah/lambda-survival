@@ -230,12 +230,12 @@ fn predicted_actions_are_confirmed_or_undone() {
     let r = client.replica_mut();
     r.inventory_action(InventoryAction::Click { slot: 0, button: Click::Primary }).unwrap();
     r.inventory_action(InventoryAction::DropCursor { whole_stack: true }).unwrap();
-    let seeds = |c: &Remote| c.replica().loose_items().iter().map(|(_, item)| item.seed()).collect::<Vec<_>>();
+    let seeds = |c: &Remote| c.replica().entities().iter().map(|(_, entity)| entity.seed()).collect::<Vec<_>>();
     let thrown = seeds(&client);
     assert_eq!(thrown.len(), 1);
     run_until(&mut client, &mut pacer, |c| c.replica().pending_count() == 0);
-    let ids: Vec<_> = client.replica().loose_items().iter().map(|(id, _)| id).collect();
-    let on_server: Vec<_> = server.run(|e| e.loose_items().iter().map(|(id, _)| id).collect());
+    let ids: Vec<_> = client.replica().entities().iter().map(|(id, _)| id).collect();
+    let on_server: Vec<_> = server.run(|e| e.entities().iter().map(|(id, _)| id).collect());
     assert_eq!(ids, on_server, "known by the server's id");
     assert_eq!(seeds(&client), thrown, "the same item, looking the same");
     // The server threw it from the same place (the player's state after the same tick), so its
@@ -245,7 +245,7 @@ fn predicted_actions_are_confirmed_or_undone() {
         client.tick().unwrap();
         pacer.wait();
     }
-    assert_eq!(client.replica().corrected_items(), 0);
+    assert_eq!(client.replica().corrected_entities(), 0);
 }
 
 #[test]

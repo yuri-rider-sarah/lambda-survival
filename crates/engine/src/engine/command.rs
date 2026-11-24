@@ -24,11 +24,11 @@ impl Engine {
     pub fn execute(&mut self, command: Command) -> anyhow::Result<()> {
         match command {
             Command::Status => log::info!(
-                "time {} | {} players | {} loose items | chunks: {} loaded, {} unlit, {} dirty, {} loading, \
+                "time {} | {} players | {} entities | chunks: {} loaded, {} unlit, {} dirty, {} loading, \
                  {} saving, {} failed",
                 self.meta.game_time,
                 self.players.len(),
-                self.items.len(),
+                self.entities.len(),
                 self.world.loaded_count(),
                 self.world.unlit_count(),
                 self.world.dirty_count(),
@@ -60,7 +60,7 @@ impl Engine {
                     while left > 0 {
                         let stack = ItemStack::new(id, left.min(max) as u16);
                         left -= stack.count as u32;
-                        player.give_or_drop(stack, &self.world, &mut self.items, &self.content);
+                        player.give_or_drop(stack, &self.world, &mut self.entities, &self.content);
                     }
                 }
                 log::info!("gave {count} {item}");

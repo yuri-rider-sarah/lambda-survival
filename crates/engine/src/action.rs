@@ -8,9 +8,9 @@
 //! repeat rates are checked, by the same simulation that produced them. The changes an accepted action makes are
 //! recorded like any others (see [`crate::world::Changes`]).
 
+use crate::entities::Entities;
 use crate::interaction;
 use crate::inventory::{Expected, Inventory, InventoryAction};
-use crate::items::LooseItems;
 use crate::player::{Player, PlayerId, Pose};
 use crate::world::World;
 use lambda_world::{BlockPos, BlockState, Content, Face};
@@ -46,7 +46,7 @@ pub enum Refusal {
 /// What actions act on, besides the player taking them.
 pub(crate) struct Sim<'a> {
     pub world: &'a mut World,
-    pub items: &'a mut LooseItems,
+    pub entities: &'a mut Entities,
     pub content: &'a Content,
     /// Every player's pose as of the start of the tick, for checking that a placed block doesn't
     /// land in someone.
@@ -84,7 +84,7 @@ fn break_block(player: &mut Player, pos: BlockPos, block: BlockState, sim: &mut 
     let after = flooding_liquid(sim.world, sim.content, pos).unwrap_or(BlockState::AIR);
     sim.world.set_block(pos, after).expect("block was readable");
     if let Some(drop) = interaction::drops(sim.content, block) {
-        player.give_or_drop(drop, sim.world, sim.items, sim.content);
+        player.give_or_drop(drop, sim.world, sim.entities, sim.content);
     }
     Ok(())
 }

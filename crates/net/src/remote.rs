@@ -148,7 +148,7 @@ impl Remote {
             unloaded: update.unloaded,
             blocks: update.blocks,
             inventory: update.inventory,
-            items: update.items,
+            entities: update.entities,
             played: update.played,
             players: update.players,
         });

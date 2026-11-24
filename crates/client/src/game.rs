@@ -185,15 +185,8 @@ impl Game {
         // Cracks on every block being broken, by anyone.
         let breaking = players.iter().map(|(_, a)| a.pose.breaking).chain([player.breaking()]).flatten();
         let cracks = breaking.filter_map(|b| Some((b.pos, b.progress(world)?))).collect();
-        let mut scene = Scene {
-            loose_items: self.session.loose_items(),
-            players,
-            selection: None,
-            cracks,
-            held: None,
-            hud: None,
-            clock,
-        };
+        let mut scene =
+            Scene { entities: self.session.entities(), players, selection: None, cracks, held: None, hud: None, clock };
         if interface == Interface::Hidden {
             return scene;
         }

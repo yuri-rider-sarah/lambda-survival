@@ -7,7 +7,7 @@
 //! - [`world`]: loaded columns with their light; block access; changes.
 //! - [`player`]: players' controls, movement and hands.
 //! - [`action`]: what players do, checked before it takes effect.
-//! - [`items`]: loose items in the world.
+//! - [`entities`]: things in the world that move or act by themselves (loose items).
 //! - [`replica`]: a client's predicting copy of the world (multiplayer).
 //! - [`physics`], [`raycast`], [`interaction`], [`inventory`]: the rules.
 //! - [`streaming`]: tickets and the decision of which chunks to load and unload.
@@ -16,10 +16,10 @@
 
 pub mod action;
 pub mod engine;
+pub mod entities;
 pub mod interaction;
 pub mod inventory;
 mod io;
-pub mod items;
 pub mod physics;
 pub mod player;
 pub mod raycast;

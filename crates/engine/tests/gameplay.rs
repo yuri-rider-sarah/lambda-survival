@@ -67,7 +67,7 @@ impl Test {
     }
 
     fn items(&self) -> Vec<DVec3> {
-        self.engine.loose_items().iter().map(|(_, item)| item.pos()).collect()
+        self.engine.entities().items().map(|(_, item)| item.pos()).collect()
     }
 }
 

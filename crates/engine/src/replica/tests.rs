@@ -2,8 +2,9 @@
 //! server would send them).
 
 use super::*;
+use crate::entities::{EntityState, ItemState};
 use crate::inventory::{Click, HOTBAR_START, SLOT_COUNT};
-use crate::physics::step_item;
+use crate::physics::{ItemBody, step_item};
 use crate::player::{MoveInput, PlayerState};
 use lambda_save::player::{InventoryRecord, StackRecord};
 use lambda_world::time::TICK_DURATION;
@@ -59,6 +60,16 @@ fn by_hands(r: &mut Replica, action: Action) -> Result<(), Refusal> {
     r.act(action)
 }
 
+/// A loose item's state.
+fn item(stack: ItemStack, body: ItemBody) -> EntityState {
+    EntityState::Item(ItemState { stack, body })
+}
+
+/// Where a loose item in the replica is and how it moves.
+fn body_of(r: &Replica, id: EntityId) -> ItemBody {
+    r.entities.get(id).and_then(|e| e.as_item()).unwrap().body()
+}
+
 /// What the server says it played back: client tick `tick`, with the player in `state`.
 fn played(tick: u64, state: Option<PlayerState>) -> ServerUpdate {
     ServerUpdate { played: Some(Played { tick, at: tick + 4, wait: 2, state }), ..ServerUpdate::default() }
@@ -94,7 +105,7 @@ fn rejected_actions_are_undone() {
     by_hands(&mut r, Action::Break { pos, block: granite }).unwrap();
     r.inventory_action(InventoryAction::DropHeld { whole_stack: false }).unwrap();
     assert_eq!(dirt_count(&r), 4);
-    assert_eq!(r.items.iter().count(), 1, "a provisional item");
+    assert_eq!(r.entities.iter().count(), 1, "a provisional item");
 
     // The server refused the break, and hasn't seen the throw yet.
     r.apply(ServerUpdate { rejected: vec![1], ..update(1) });
@@ -104,23 +115,23 @@ fn rejected_actions_are_undone() {
 
     // The server accepted the throw, and says which of its items that spawned: the client's
     // predicted item takes the server's id, and keeps its state and look.
-    let predicted = r.items.iter().map(|(id, _)| id).next().unwrap();
+    let predicted = r.entities.iter().map(|(id, _)| id).next().unwrap();
     let mut inventory = r.server_inventory.clone();
     inventory.take_held(1);
     let stack = ItemStack::new(r.content.items.by_name("dirt").unwrap(), 1);
-    let body = r.items.get(predicted).unwrap().body();
+    let body = body_of(&r, predicted);
     r.apply(ServerUpdate {
         inventory: Some(inventory),
-        items: vec![ItemChange::Added { id: EntityId(7), stack, body, cause: Some(2) }],
+        entities: vec![EntityChange::State { id: EntityId(7), state: item(stack, body), cause: Some(2) }],
         ..update(2)
     });
     assert_eq!(r.pending_count(), 0);
     assert_eq!(dirt_count(&r), 4, "the throw isn't counted twice");
-    assert_eq!(r.items.iter().map(|(id, _)| id).collect::<Vec<_>>(), vec![EntityId(7)]);
-    assert_eq!(r.items.get(EntityId(7)).unwrap().seed(), predicted.0, "looks the same");
-    assert_eq!(r.corrected_items(), 0, "as predicted");
-    r.apply(ServerUpdate { items: vec![ItemChange::Removed(EntityId(7))], ..update(2) });
-    assert_eq!(r.items.iter().count(), 0);
+    assert_eq!(r.entities.iter().map(|(id, _)| id).collect::<Vec<_>>(), vec![EntityId(7)]);
+    assert_eq!(r.entities.get(EntityId(7)).unwrap().seed(), predicted.0, "looks the same");
+    assert_eq!(r.corrected_entities(), 0, "as predicted");
+    r.apply(ServerUpdate { entities: vec![EntityChange::Removed(EntityId(7))], ..update(2) });
+    assert_eq!(r.entities.iter().count(), 0);
 }
 
 #[test]
@@ -195,16 +206,18 @@ fn items_are_corrected_only_when_mispredicted() {
         r.apply(played(100 + t, None));
         r.tick();
     }
-    // An item falling, as of server tick 104: brought forward to the client's present.
+    // An item falling, as of the end of server tick 104 (the client's tick 100): brought forward
+    // to the client's present (after its tick 109).
     let start = ItemBody::new(DVec3::new(20.5, 20.5, 30.0), DVec3::ZERO);
     let stack = ItemStack::new(r.content.items.by_name("dirt").unwrap(), 1);
     let id = EntityId(1);
     r.apply(ServerUpdate {
         tick: 104,
-        items: vec![ItemChange::Added { id, stack, body: start, cause: None }],
+        entities: vec![EntityChange::State { id, state: item(stack, start), cause: None }],
         ..update(0)
     });
-    let ahead = 110 - (104 - r.timing.lead());
+    let ahead = 109 - (104 - r.timing.lead());
+    assert_eq!(ahead, 9);
     let simulate = |r: &Replica, body: &mut ItemBody, ticks: i64| {
         for _ in 0..ticks {
             step_item(body, dt(), &r.world, &r.content.blocks);
@@ -212,8 +225,8 @@ fn items_are_corrected_only_when_mispredicted() {
     };
     let mut expected = start;
     simulate(&r, &mut expected, ahead);
-    assert_eq!(r.items.get(id).unwrap().body(), expected, "fell for {ahead} ticks");
-    assert_eq!(r.corrected_items(), 1, "a new item counts as a correction");
+    assert_eq!(body_of(&r, id), expected, "fell for {ahead} ticks");
+    assert_eq!(r.corrected_entities(), 1, "a new item counts as a correction");
 
     // The server's later states of it are ones the client already went through: no correction.
     for _ in 0..12 {
@@ -221,13 +234,14 @@ fn items_are_corrected_only_when_mispredicted() {
     }
     let mut server = start;
     simulate(&r, &mut server, 6);
-    r.apply(ServerUpdate { tick: 110, items: vec![ItemChange::Moved { id, body: server }], ..update(0) });
-    assert_eq!(r.corrected_items(), 1);
+    let moved = |body| vec![EntityChange::State { id, state: item(stack, body), cause: None }];
+    r.apply(ServerUpdate { tick: 110, entities: moved(server), ..update(0) });
+    assert_eq!(r.corrected_entities(), 1);
 
     // Something the client didn't know about stopped the item: corrected.
     let stopped = ItemBody::new(server.pos, DVec3::ZERO);
-    r.apply(ServerUpdate { tick: 116, items: vec![ItemChange::Moved { id, body: stopped }], ..update(0) });
-    assert_eq!(r.corrected_items(), 2);
+    r.apply(ServerUpdate { tick: 116, entities: moved(stopped), ..update(0) });
+    assert_eq!(r.corrected_entities(), 2);
 }
 
 #[test]

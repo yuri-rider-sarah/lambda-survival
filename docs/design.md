@@ -69,7 +69,7 @@ lambda_server ──┘                 └──> lambda_engine ──┬─> l
 | `lambda_world`    | The world's data model: coordinates and world shape, block and item registries (and item stacks), the content loader, chunk data structures, time units. No rules, no I/O apart from parsing embedded content. |
 | `lambda_save`     | World metadata, chunk serialisation (codec + migrations), the chunk store backend. |
 | `lambda_worldgen` | The `WorldGenerator` trait, generation passes, and the noise and climate/geology models. |
-| `lambda_engine`   | The world and everything that happens in it (§8): loaded columns and their light, chunk loading/generation/saving, the rules (physics, inventories, breaking and placing), players and their actions, loose items, ticking. Also the client's predicting `Replica` (§12). |
+| `lambda_engine`   | The world and everything that happens in it (§8): loaded columns and their light, chunk loading/generation/saving, the rules (physics, inventories, breaking and placing), players and their actions, entities (loose items), ticking. Also the client's predicting `Replica` (§12). |
 | `lambda_net`      | Multiplayer (§12): the protocol, links (QUIC, or in memory with simulated latency), the server's host and the client's remote session. |
 | `lambda_server`   | The dedicated server: an engine ticking on its own, with a console, hosting players over QUIC. |
 | `lambda_client`   | The interface (§9): window, input, rendering (wgpu + winit), sky, the inventory screen. Single-player runs an engine in the same process. |
@@ -249,7 +249,7 @@ Rules:
   a solid block must not land in any player's box. Refused actions change nothing.
 - Breaking a block next to a liquid (beside or above) fills it with the liquid. This is a stand-in
   until liquids flow; without it, digging by water would leave air pockets in it.
-- **Loose items** (`items` module) are entities: thrown with Q, or dropped when something
+- **Loose items** (`entities::item`) are entities: thrown with Q, or dropped when something
   doesn't fit in the inventory (a broken block's drop, the stack carried when the inventory
   screen closes, `give`). Those are dropped without velocity above the middle of the block the
   player stands on (under their box, nearest their feet), so they land on the player's level
@@ -570,16 +570,21 @@ end, and "As built" for where the implementation differs from the plan). Goals:
   loaded area (long-distance networks, §11).
 - **Entities:** creation by a predicted action gets a provisional id; the server's ack maps
   it to the real one. Destruction only hides the entity until the server confirms it. The
-  server sends entity state periodically (default 10 Hz, configurable) even when nothing
-  happened, as a correction; between updates the client simulates them itself.
+  server sends each entity's state at a fixed rate (10 Hz) while it changes, and the client
+  simulates it in between. An entity whose state hasn't changed since last sent is left out:
+  that is only compression, not a judgement of whether the client's prediction is right. The
+  alternative, sending state only when something disturbs the prediction, was rejected: too
+  many things can change an entity's course (a mob's behaviour above all), and every missed
+  case would let client and server drift apart silently.
 
 ### Time
 
 There is no shared clock. The client's timeline is **ahead** of the server's by the **lead**:
 roughly the upload latency plus a margin.
 
-- Each action's ack names the server tick it was applied at, which gives that action's exact
-  lead. Predicted consequences of an action (a mechanism started by a lever) are anchored to
+- Each action's ack names the server tick it was applied at (the tick of the update that
+  acknowledges it: everything in an update happened in its tick), which gives that action's
+  exact lead. Predicted consequences of an action (a mechanism started by a lever) are anchored to
   it: step k of the mechanism is predicted at client tick C + k and happens at server tick
   S + k, so they compare exactly whatever the latency.
 - State the server sends is stamped with its tick. The client maps it onto its own timeline
@@ -718,7 +723,7 @@ else can predict.
   welcome; an action's place in the list says which tick it followed. The server answers
   `Welcome` (world shape, server tick, the player as saved) or `Refused`, then sends one
   `Update` per tick: columns (in the save format, which names its blocks), unloaded columns,
-  block changes, the inventory if it changed, item changes, the rejected actions, the last
+  block changes, the inventory if it changed, entity changes, the rejected actions, the last
   action processed, and how far the client's ticks have been played back (`Played`: the
   client tick, the server tick it was played at, how long it waited there, and
   the player's `PlayerState` there, if it changed since last sent).
@@ -727,10 +732,12 @@ else can predict.
   from different commits refuse each other instead of misreading messages.
 - **Content check:** `Content::fingerprint` (FNV-1a of the content sources) must match.
 - **Server:** before each tick, `Host::receive` plays back each client's next tick and the
-  actions after it (so their changes go out in that tick's update together with the
-  acknowledgement). Columns: at most 16
-  per tick per client, none while more than 1 MB waits to be sent to it. Moving items' motion
-  goes out at 10 Hz; new items, and items whose stack changed, at once.
+  actions after it, and `Host::send` reports that tick after it: an update's tick is the one
+  everything in it happened in (playback, acknowledgements; states are as of its end), so an
+  action's server tick is its acknowledging update's. Columns: at most 16 per tick per
+  client, none while more than 1 MB waits to be sent to it. Entities' states go out at once
+  when new to the client, otherwise every 6 ticks (10 Hz, spread over the ticks by id) if
+  they changed since last sent.
 - **Client:** the replica records each accepted action's block changes and provisional items
   (ids from 2⁶³ up). Server state reaches it only as whole updates (`Replica::receive` with a
   `ServerUpdate`, which carries the acknowledgement; the playout lets it through when due and
@@ -781,19 +788,27 @@ else can predict.
   server's (`Player::place_eye` on its engine).
 - **Lead:** the latest `Played`'s server tick less its client tick. The client's game time
   is its tick plus the lead. When the lead rises (a pause, or the first `Played`), the
-  client's loose items are simulated forward by the rise (at most 60 ticks).
-- **Items** are deterministic, and the client simulates them with the same physics and world,
-  so the server's state of an item is normally one the client's simulation already went
-  through. The replica keeps each item's recent states (up to 120, recorded only while it
-  moves); a server state found among them confirms the prediction at the cost of a lookup.
-  Only a new item, or a state the client didn't predict (something it didn't know about
-  disturbed the item), replaces the item's state and is simulated forward by
-  `client tick − (server tick − lead)` ticks (at most 60).
-- **Predicted items are kept:** the server tells the client which of its actions spawned an
-  item (`cause` in `ItemChange::Added`); the item the client predicted for that action takes
-  the server's id and keeps its state and history, so the server's state of it is checked
-  like any other. How an item looks (its animation's phase) comes from a seed fixed when it
-  first appears in an engine (`LooseItem::seed`), not from its id, so it survives the rename.
+  client's entities are simulated forward by the rise (at most 60 ticks).
+- **Entities** (`lambda_engine::entities`): an `Entity` enum with a variant per kind (only
+  `Item` so far), each with an `EntityState`: what the server sends and the client's
+  prediction is checked against, holding all the client needs to predict and draw it (an
+  item's stack and body, not its age). Each kind says what clients predict
+  (`Entity::predict`: an item's motion; pickups and despawning are the server's) and what the
+  server simulates (`Entity::tick`). A new kind adds a variant; sending, prediction and
+  correction (`replica::entities`) work for it unchanged.
+- **Predicted entities:** prediction is deterministic, with the same code and world as the
+  server, so the server's state of an entity is normally one the client's simulation already
+  went through. The replica keeps each entity's recent states (up to 120, recorded only when
+  they change); a server state found among them confirms the prediction at the cost of a
+  lookup. Only a new entity, or a state the client didn't predict (something it didn't know
+  about disturbed it), replaces the entity's state and is simulated forward by
+  `client tick − 1 − (server tick − lead)` ticks (at most 60).
+- **Predicted entities are kept:** the server tells the client which of its actions spawned an
+  entity (`cause` in `EntityChange::State`); the entity the client predicted for that action
+  takes the server's id and keeps its state and history, so the server's state of it is
+  checked like any other. How an entity looks (an item's animation phase) comes from a seed
+  fixed when it first appears in an engine (`Entity::seed`), not from its id, so it survives
+  the rename.
 - **Clock:** the client's clock keeps pace with real time (at the pace above), as the
   server's does: if it falls more than 3 ticks behind (a stall, or ticks dropped to catch up)
   it skips ahead, telling the server (`Skip`), so the lead stays put. Animations run on this
@@ -834,14 +849,8 @@ else can predict.
   and swings with the pose's swing. The held item is in the right hand. Cracks are drawn on
   every block being broken, by anyone.
 - **Not yet:**
-  - **Server ticks in acknowledgements** (decided above, under Time): acknowledgements don't
-    name the server tick each action was applied at (only the played ticks do, which is
-    enough for the lead). Needed once predicted mechanisms are anchored to the action that started
-    them.
-  - The rate of item updates isn't configurable, and one tick's block changes aren't grouped
-    by column.
-  - Moving items' states are sent at 10 Hz even though clients predict them (they could be
-    sent only when something disturbs an item).
+  - The rate of entity updates isn't configurable (per kind), and one tick's block changes
+    aren't grouped by column.
   - Pickups and despawning aren't predicted (items vanish when the server says so).
   - The server sends at the full tick rate (no separate network rate), and encodes columns
     on its tick thread.

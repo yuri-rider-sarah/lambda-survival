@@ -12,9 +12,9 @@ mod command;
 pub use command::Command;
 
 use crate::action::{Action, Refusal, Sim};
+use crate::entities::Entities;
 use crate::inventory::InventoryAction;
 use crate::io::{LoadOutcome, WorldIo};
-use crate::items::LooseItems;
 use crate::player::{Control, Player, PlayerId, PlayerInput, Pose};
 use crate::streaming::{Streamer, Ticket, TicketId, chunk_at};
 use crate::world::{Changes, World};
@@ -66,7 +66,7 @@ pub struct Engine {
     world: World,
     streamer: Streamer,
     io: WorldIo,
-    items: LooseItems,
+    entities: Entities,
     players: Vec<Player>,
     /// Each player's ticket and load radius (chunks).
     tickets: FxHashMap<PlayerId, (TicketId, i32)>,
@@ -91,7 +91,7 @@ impl Engine {
         }
         Ok(Self {
             world: World::new(meta.shape, content.blocks.clone()),
-            items: LooseItems::default(),
+            entities: Entities::default(),
             players: Vec::new(),
             tickets: FxHashMap::default(),
             next_player_id: 0,
@@ -128,8 +128,8 @@ impl Engine {
         self.meta.game_time
     }
 
-    pub fn loose_items(&self) -> &LooseItems {
-        &self.items
+    pub fn entities(&self) -> &Entities {
+        &self.entities
     }
 
     pub fn add_ticket(&mut self, ticket: Ticket) -> TicketId {
@@ -238,7 +238,8 @@ impl Engine {
     pub fn act(&mut self, id: PlayerId, action: Action) -> Result<(), Refusal> {
         let poses = self.poses();
         let Some(player) = self.players.iter_mut().find(|p| p.id() == id) else { return Err(Refusal::Unexpected) };
-        let mut sim = Sim { world: &mut self.world, items: &mut self.items, content: &self.content, poses: &poses };
+        let mut sim =
+            Sim { world: &mut self.world, entities: &mut self.entities, content: &self.content, poses: &poses };
         player.act(action, &mut sim)
     }
 
@@ -263,7 +264,8 @@ impl Engine {
     /// (including changes made between ticks), or an error if the engine must stop.
     pub fn tick(&mut self) -> anyhow::Result<Changes> {
         let poses = self.poses();
-        let mut sim = Sim { world: &mut self.world, items: &mut self.items, content: &self.content, poses: &poses };
+        let mut sim =
+            Sim { world: &mut self.world, entities: &mut self.entities, content: &self.content, poses: &poses };
         // (Players controlled elsewhere are played back by `play`.)
         for player in self.players.iter_mut().filter(|p| p.control() == Control::Local) {
             let held = player.held_block(sim.content);
@@ -281,7 +283,7 @@ impl Engine {
             );
         }
         self.stream_chunks();
-        self.items.tick(&self.world, &self.content, &mut self.players);
+        self.entities.tick(&self.world, &self.content, &mut self.players);
         self.world.light_for_a_tick();
         self.meta.game_time += 1;
         if self.last_autosave.elapsed() >= self.config.autosave_interval {

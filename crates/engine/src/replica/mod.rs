@@ -4,7 +4,7 @@
 //! The local player is simulated here, as in single-player, and their actions take effect at
 //! once. The controls of every tick, and each action, are queued for the server in order (the
 //! server simulates the player again from them; see `own`). Each action is numbered and
-//! remembered with the block changes it made and the items it spawned until the server
+//! remembered with the block changes it made and the entities it spawned until the server
 //! acknowledges or rejects it.
 //!
 //! What the server says arrives only as whole updates ([`ServerUpdate`], taken in by
@@ -13,7 +13,8 @@
 //! state is only ever compared with the prediction *as of those actions*: the client runs
 //! ahead, so what it shows may include actions the server hasn't seen yet. See `server`.
 //!
-//! Loose items move here between server updates; picking them up and despawning are left to
+//! Entities are predicted here between server updates (see `entities`); for loose items,
+//! picking them up and despawning are left to
 //! the server. Other players are shown as the server simulated them (see `others`).
 //!
 //! - `server`: applying the server's updates: confirming or correcting predictions.
@@ -23,20 +24,21 @@
 //! - `playout`: when the server's updates take effect: a jitter buffer.
 //! - `others`: other players, between the last two updates.
 
+mod entities;
 mod others;
 mod own;
 mod playout;
 mod server;
 mod timing;
 
+pub use entities::EntityChange;
 pub use others::PlayerChange;
 pub use own::Played;
-pub use server::{ItemChange, ServerUpdate};
+pub use server::ServerUpdate;
 
 use crate::action::{Action, Refusal, Sim};
+use crate::entities::{Entities, EntityId};
 use crate::inventory::{Inventory, InventoryAction};
-use crate::items::{EntityId, LooseItems};
-use crate::physics::ItemBody;
 use crate::player::{Appearance, Control, Player, PlayerId, PlayerInput, Pose};
 use crate::world::{BlockChange, Changes, World};
 use glam::DVec3;
@@ -45,13 +47,12 @@ use lambda_world::{Content, WorldShape};
 use others::Others;
 use own::Own;
 use playout::Playout;
-use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
 use timing::Timing;
 
-/// Provisional items (spawned by the local player's unconfirmed actions) get ids from here up,
+/// Provisional entities (spawned by the local player's unconfirmed actions) get ids from here up,
 /// clear of the server's.
-const PROVISIONAL_ITEM_IDS: u64 = 1 << 63;
+const PROVISIONAL_ENTITY_IDS: u64 = 1 << 63;
 
 /// What the client tells the server, in order: the server plays it back in the same order.
 #[derive(Clone, Debug, PartialEq)]
@@ -70,15 +71,15 @@ struct Pending {
     action: Action,
     /// The block changes it made, in order.
     blocks: Vec<BlockChange>,
-    /// The provisional items it spawned.
-    items: Vec<EntityId>,
+    /// The provisional entities it spawned.
+    entities: Vec<EntityId>,
 }
 
 pub struct Replica {
     content: Content,
     world: World,
     player: Player,
-    items: LooseItems,
+    entities: Entities,
     /// The client's clock (ticks).
     tick: u64,
     /// The player's inventory as the server last sent it, and the last of the local player's
@@ -92,9 +93,9 @@ pub struct Replica {
     own: Own,
     /// Recent states of each loose item, oldest first, for recognising the server's states of
     /// it (see `server`).
-    item_history: FxHashMap<EntityId, VecDeque<ItemBody>>,
-    /// How many server states of items the client hadn't predicted (diagnostics).
-    corrected_items: u64,
+    entity_history: entities::History,
+    /// How many server states of entities the client hadn't predicted (diagnostics).
+    corrected_entities: u64,
     others: Others,
     playout: Playout,
 }
@@ -116,7 +117,7 @@ impl Replica {
             server_inventory: local.inventory.clone(),
             server_inventory_includes: 0,
             player: local,
-            items: LooseItems::with_ids_from(PROVISIONAL_ITEM_IDS),
+            entities: Entities::with_ids_from(PROVISIONAL_ENTITY_IDS),
             content,
             tick,
             pending: VecDeque::new(),
@@ -124,8 +125,8 @@ impl Replica {
             outgoing: Vec::new(),
             timing: Timing::default(),
             own: Own::default(),
-            item_history: FxHashMap::default(),
-            corrected_items: 0,
+            entity_history: entities::History::default(),
+            corrected_entities: 0,
             others: Others::default(),
             playout: Playout::default(),
         }
@@ -143,8 +144,8 @@ impl Replica {
         &self.player
     }
 
-    pub fn loose_items(&self) -> &LooseItems {
-        &self.items
+    pub fn entities(&self) -> &Entities {
+        &self.entities
     }
 
     /// The client's own clock (ticks): steady, unlike [`game_time`](Self::game_time), which
@@ -196,9 +197,9 @@ impl Replica {
         self.pending.len()
     }
 
-    /// How many server states of loose items the client hadn't predicted (and so corrected).
-    pub fn corrected_items(&self) -> u64 {
-        self.corrected_items
+    /// How many server states of entities the client hadn't predicted (and so corrected).
+    pub fn corrected_entities(&self) -> u64 {
+        self.corrected_entities
     }
 
     /// How many server states of the local player differed from the prediction (and so
@@ -211,7 +212,7 @@ impl Replica {
         self.player.set_input(input);
     }
 
-    /// Advances the local player and the loose items by one tick. Returns what changed in the
+    /// Advances the local player and the entities by one tick. Returns what changed in the
     /// world, including what the server changed since the last tick.
     pub fn tick(&mut self) -> Changes {
         self.playout.tick();
@@ -223,8 +224,8 @@ impl Replica {
         for action in self.simulate_own() {
             let _ = self.act(action);
         }
-        self.items.tick_motion(&self.world, &self.content);
-        self.record_item_motion();
+        self.entities.predict(&self.world, &self.content);
+        self.record_entity_states();
         self.world.light_for_a_tick();
         self.tick += 1;
         self.world.take_changes()
@@ -239,9 +240,10 @@ impl Replica {
     /// server.
     fn act(&mut self, action: Action) -> Result<(), Refusal> {
         let blocks_before = self.world.block_change_count();
-        let first_item = self.items.next_id();
+        let first_entity = self.entities.next_id();
         let poses = self.poses();
-        let mut sim = Sim { world: &mut self.world, items: &mut self.items, content: &self.content, poses: &poses };
+        let mut sim =
+            Sim { world: &mut self.world, entities: &mut self.entities, content: &self.content, poses: &poses };
         self.player.act(action, &mut sim)?;
         let seq = self.next_seq;
         self.next_seq += 1;
@@ -249,7 +251,7 @@ impl Replica {
             seq,
             action,
             blocks: self.world.block_changes_after(blocks_before).to_vec(),
-            items: (first_item..self.items.next_id()).map(EntityId).collect(),
+            entities: (first_entity..self.entities.next_id()).map(EntityId).collect(),
         });
         self.outgoing.push(Outgoing::Action { seq, action });
         Ok(())

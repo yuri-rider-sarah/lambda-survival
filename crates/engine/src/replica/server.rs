@@ -14,36 +14,24 @@
 //! To keep it that way, server state only comes in through [`Replica::apply`], as whole
 //! [`ServerUpdate`]s that carry their acknowledgement; every part is applied here, in order.
 //!
-//! **Loose items** are deterministic: the client simulates them with the same physics in the
-//! same world, so the server's state of an item is normally one the client's own simulation of
-//! it already went through (a little earlier, since the client runs ahead). Each item's recent
-//! states are kept; a server state found among them confirms the prediction and costs nothing.
-//! Only one that isn't (the client didn't know about something that disturbed it) replaces the
-//! item's state and is simulated forward to the client's present.
+//! Entities are checked by their own rule (see `entities`).
 
-use super::{Played, PlayerChange, Replica};
+use super::{EntityChange, Played, PlayerChange, Replica};
 use crate::action;
 use crate::inventory::Inventory;
-use crate::items::EntityId;
-use crate::physics::ItemBody;
-use lambda_world::{BlockPos, BlockState, ChunkColumn, ChunkPos, ItemStack};
-use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use lambda_world::{BlockPos, BlockState, ChunkColumn, ChunkPos};
 use std::sync::Arc;
 
-/// Most ticks an item from the server is simulated forward to reach the client's present.
-const MAX_CATCH_UP: i64 = 60;
-/// How many recent states of each item are kept (they change only while it moves), for
-/// recognising the server's states of it. Must cover how far the client runs ahead, the way
-/// back and the playout's delay, plus the interval between the server's motion updates.
-const ITEM_HISTORY: usize = 120;
-
 /// What changed in the client's view during one server tick, as of the end of that tick.
+/// Everything in it happened in that tick: the local player's ticks played back, the actions
+/// acknowledged or refused (so an action's server tick is the tick of the update that
+/// acknowledges it), and the states as of its end.
 #[derive(Debug, Default)]
 pub struct ServerUpdate {
     /// The server's tick.
     pub tick: u64,
-    /// The local player's actions up to this one are included (processed by the server).
+    /// The local player's actions up to this one are included (processed by the server, in
+    /// this tick if not in an earlier update).
     pub acknowledged: u32,
     /// Included actions the server refused.
     pub rejected: Vec<u32>,
@@ -55,7 +43,7 @@ pub struct ServerUpdate {
     pub blocks: Vec<(BlockPos, BlockState)>,
     /// The player's inventory, if it changed.
     pub inventory: Option<Inventory>,
-    pub items: Vec<ItemChange>,
+    pub entities: Vec<EntityChange>,
     /// How far the server has played back the local player, and their state there; `None` if
     /// unchanged since the last update.
     pub played: Option<Played>,
@@ -63,24 +51,12 @@ pub struct ServerUpdate {
     pub players: Vec<PlayerChange>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum ItemChange {
-    /// An item entered the view (or appeared, or its stack changed). `cause` is the local
-    /// player's action that spawned it, if one did (so the client can keep the item it
-    /// predicted, instead of replacing it).
-    Added { id: EntityId, stack: ItemStack, body: ItemBody, cause: Option<u32> },
-    /// A moving item's state, sent regularly.
-    Moved { id: EntityId, body: ItemBody },
-    /// An item left the view (or was picked up, or despawned).
-    Removed(EntityId),
-}
-
 impl Replica {
     /// Applies an update from the server (when the playout says it's due).
     pub(super) fn apply(&mut self, update: ServerUpdate) {
         if let Some(played) = update.played {
             let lead_change = self.timing.played(played.tick, played.at, played.wait, self.tick);
-            self.items_lead_changed(lead_change);
+            self.entities_lead_changed(lead_change);
         }
         let changes_before = self.world.block_change_count();
         let columns: Vec<_> = update.columns.iter().map(|c| c.pos()).collect();
@@ -97,17 +73,8 @@ impl Replica {
             self.server_inventory = inventory;
             self.server_inventory_includes = update.acknowledged;
         }
-        for change in update.items {
-            match change {
-                ItemChange::Added { id, stack, body, cause } => {
-                    if let Some(seq) = cause {
-                        self.adopt(id, seq);
-                    }
-                    self.server_item(id, Some(stack), body, update.tick)
-                }
-                ItemChange::Moved { id, body } => self.server_item(id, None, body, update.tick),
-                ItemChange::Removed(id) => self.items.remove(id),
-            }
+        for change in update.entities {
+            self.server_entity(change, update.tick);
         }
         self.others.next_update();
         for change in update.players {
@@ -169,20 +136,20 @@ impl Replica {
         for change in &pending.blocks {
             self.rebuild_block(change.pos, change.old);
         }
-        for id in pending.items {
-            self.items.remove(id);
+        for id in pending.entities {
+            self.entities.remove(id);
         }
     }
 
     /// The server has processed the local player's actions up to `seq` (accepting those it
-    /// didn't reject). Their provisional items go: the server's real ones came in the same
+    /// didn't reject). Their provisional entities go: the server's real ones came in the same
     /// update.
     fn acknowledge(&mut self, seq: u32) {
         while let Some(pending) = self.pending.front()
             && pending.seq <= seq
         {
-            for &id in &pending.items {
-                self.items.remove(id);
+            for &id in &pending.entities {
+                self.entities.remove(id);
             }
             self.pending.pop_front();
         }
@@ -197,84 +164,4 @@ impl Replica {
         }
         self.player.inventory = inventory;
     }
-
-    /// Takes the item the server spawned as `id` for the local player's action `seq` to be the
-    /// one the client predicted for that action (the first of its items not yet taken): that
-    /// item takes the server's id and keeps its state, history and look, so the server's state
-    /// of it is checked against the prediction like any other.
-    fn adopt(&mut self, id: EntityId, seq: u32) {
-        let Some(pending) = self.pending.iter_mut().find(|p| p.seq == seq) else { return };
-        if pending.items.is_empty() {
-            return;
-        }
-        let predicted = pending.items.remove(0);
-        self.items.rename(predicted, id);
-        if let Some(history) = self.item_history.remove(&predicted) {
-            self.item_history.insert(id, history);
-        }
-    }
-
-    /// The server's state of an item as of server tick `server_tick` (with its stack if it is
-    /// new to the client or changed). A state the client's own simulation already went
-    /// through confirms the prediction; anything else replaces it, simulated forward to the
-    /// client's present.
-    fn server_item(&mut self, id: EntityId, stack: Option<ItemStack>, body: ItemBody, server_tick: u64) {
-        // Its states so far: the recorded ones, and the current one (not yet recorded if the item
-        // appeared since the last tick).
-        let predicted = self
-            .items
-            .get(id)
-            .is_some_and(|item| item.body() == body || self.item_history.get(&id).is_some_and(|h| h.contains(&body)));
-        match (stack, self.items.get_mut(id)) {
-            (Some(stack), Some(item)) if predicted => {
-                item.stack = stack;
-                return;
-            }
-            (Some(stack), _) => self.items.insert(id, stack, body),
-            (None, _) if predicted => return,
-            (None, Some(item)) => item.body = body,
-            // Motion of an item the client doesn't have (it left the view meanwhile).
-            (None, None) => return,
-        }
-        self.corrected_items += 1;
-        // Simulated forward to the present, recording the states it goes through.
-        let ticks = (self.tick as i64 - (server_tick as i64 - self.timing.lead())).clamp(0, MAX_CATCH_UP);
-        let history = self.item_history.entry(id).or_default();
-        history.clear();
-        history.push_back(body);
-        let item = self.items.get_mut(id).expect("just set");
-        for _ in 0..ticks {
-            item.step(&self.world, &self.content);
-            push_capped(history, item.body());
-        }
-    }
-
-    /// The lead changed by `change` ticks: playback paused (or the lead was learned), so the
-    /// server's items are that many ticks further along for each of the client's ticks than
-    /// before. The client's predictions of them are brought forward as far.
-    fn items_lead_changed(&mut self, change: i64) {
-        for _ in 0..change.clamp(0, MAX_CATCH_UP) {
-            self.items.tick_motion(&self.world, &self.content);
-            self.record_item_motion();
-        }
-    }
-
-    /// Records each item's state after a tick (if it changed), and forgets items that are gone.
-    pub(super) fn record_item_motion(&mut self) {
-        let items = &self.items;
-        self.item_history.retain(|id, _| items.get(*id).is_some());
-        for (id, item) in items.iter() {
-            let history = self.item_history.entry(id).or_default();
-            if history.back() != Some(&item.body()) {
-                push_capped(history, item.body());
-            }
-        }
-    }
-}
-
-fn push_capped(history: &mut VecDeque<ItemBody>, body: ItemBody) {
-    if history.len() == ITEM_HISTORY {
-        history.pop_front();
-    }
-    history.push_back(body);
 }

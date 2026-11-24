@@ -14,15 +14,14 @@ use crate::link::{Link, LinkError};
 use crate::playback::{Playback, Step};
 use crate::protocol::{ClientMessage, PROTOCOL_VERSION, ServerMessage, Update};
 use crossbeam_channel::Receiver;
+use lambda_engine::entities::{EntityId, EntityState};
 use lambda_engine::inventory::Inventory;
-use lambda_engine::items::EntityId;
-use lambda_engine::physics::ItemBody;
 use lambda_engine::player::{Appearance, PlayerState};
-use lambda_engine::replica::{ItemChange, Played, PlayerChange};
+use lambda_engine::replica::{EntityChange, Played, PlayerChange};
 use lambda_engine::streaming::{UNLOAD_MARGIN, chunk_at, disc_offsets, in_disc};
 use lambda_engine::{Changes, Control, Engine, PlayerId};
 use lambda_save::codec;
-use lambda_world::{ChunkPos, ItemStack};
+use lambda_world::ChunkPos;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The server's end of a connection.
@@ -32,8 +31,9 @@ pub type ServerLink = Link<ServerMessage, ClientMessage>;
 const CHUNKS_PER_TICK: usize = 16;
 /// No more columns are sent to a client while this many bytes wait to go out to it.
 const MAX_BACKLOG: usize = 1 << 20;
-/// Ticks between updates of moving items' motion (10 Hz). Clients simulate them in between.
-const ITEM_MOTION_INTERVAL: u64 = 6;
+/// Ticks between updates of an entity's state while it changes (10 Hz); clients predict it in
+/// between. Entities are spread over these ticks by id, so they don't all go out together.
+const ENTITY_INTERVAL: u64 = 6;
 
 struct Connection {
     link: ServerLink,
@@ -50,10 +50,10 @@ struct Session {
     offsets: Vec<(i32, i32)>,
     /// Columns the client has.
     sent: FxHashSet<ChunkPos>,
-    /// Items the client knows about, with the stack and motion it was last sent.
-    items: FxHashMap<EntityId, (ItemStack, ItemBody)>,
-    /// Items the player's actions spawned that the client hasn't been told about yet, with the
-    /// action.
+    /// Entities the client knows about, with the state it was last sent.
+    entities: FxHashMap<EntityId, EntityState>,
+    /// Entities the player's actions spawned that the client hasn't been told about yet, with
+    /// the action.
     spawned: FxHashMap<EntityId, u32>,
     /// The inventory the client was last sent.
     inventory: Option<Inventory>,
@@ -70,17 +70,20 @@ struct Session {
 pub struct Host {
     incoming: Receiver<ServerLink>,
     connections: Vec<Connection>,
+    /// The server tick being run: `receive` played back for it, `send` reports it.
+    tick: u64,
 }
 
 impl Host {
     /// A host for the connections arriving on `incoming`.
     pub fn new(incoming: Receiver<ServerLink>) -> Self {
-        Self { incoming, connections: Vec::new() }
+        Self { incoming, connections: Vec::new(), tick: 0 }
     }
 
     /// Takes in new connections and everything clients sent (joins, inputs, leaving), and plays
     /// back each player's next tick and the actions after it. Call before each tick.
     pub fn receive(&mut self, engine: &mut Engine) {
+        self.tick = engine.game_time();
         self.connections.extend(self.incoming.try_iter().map(|link| Connection { link, session: None }));
         self.connections.retain_mut(|connection| {
             let result = loop {
@@ -110,7 +113,8 @@ impl Host {
         });
     }
 
-    /// Sends each client what changed in its view during the tick that made `changes`.
+    /// Sends each client what changed in its view during the tick that made `changes` (the one
+    /// after the last `receive`).
     pub fn send(&mut self, engine: &Engine, changes: &Changes) {
         // The players a tick of whose has been played back.
         let played: FxHashSet<PlayerId> = self
@@ -122,7 +126,7 @@ impl Host {
             .collect();
         for connection in &mut self.connections {
             if let Some(session) = &mut connection.session {
-                let update = session.update(engine, changes, &played, connection.link.backlog());
+                let update = session.update(engine, self.tick, changes, &played, connection.link.backlog());
                 connection.link.send(&ServerMessage::Update(Box::new(update)));
             }
         }
@@ -152,7 +156,7 @@ fn handle(connection: &mut Connection, message: ClientMessage, engine: &mut Engi
                 load_radius,
                 offsets: disc_offsets(load_radius),
                 sent: FxHashSet::default(),
-                items: FxHashMap::default(),
+                entities: FxHashMap::default(),
                 spawned: FxHashMap::default(),
                 inventory: None,
                 acknowledged: 0,
@@ -179,10 +183,10 @@ fn play(connection: &mut Connection, engine: &mut Engine) -> Result<(), String> 
                 if seq != session.acknowledged + 1 {
                     return Err(format!("action {seq} after {}", session.acknowledged));
                 }
-                let first_item = engine.loose_items().next_id();
+                let first_entity = engine.entities().next_id();
                 match engine.act(session.player, action) {
                     Ok(()) => {
-                        let spawned = first_item..engine.loose_items().next_id();
+                        let spawned = first_entity..engine.entities().next_id();
                         session.spawned.extend(spawned.map(|id| (EntityId(id), seq)));
                     }
                     Err(refusal) => {
@@ -204,16 +208,23 @@ fn leave(connection: &mut Connection, engine: &mut Engine) {
 }
 
 impl Session {
-    /// The update for the tick that made `changes`. `played` has the players a tick of whose has
+    /// The update for tick `tick`, which made `changes`. `played` has the players a tick of whose has
     /// been played back; `backlog` is how much is still waiting to be sent to the client
     /// (bytes).
-    fn update(&mut self, engine: &Engine, changes: &Changes, played: &FxHashSet<PlayerId>, backlog: usize) -> Update {
+    fn update(
+        &mut self,
+        engine: &Engine,
+        tick: u64,
+        changes: &Changes,
+        played: &FxHashSet<PlayerId>,
+        backlog: usize,
+    ) -> Update {
         let world = engine.world();
         let shape = world.shape();
         let player = engine.player(self.player).expect("a session's player is in the game");
         let feet = player.body().pos;
         let center = chunk_at(shape, feet.x, feet.y);
-        let mut update = Update { tick: engine.game_time(), ..Update::default() };
+        let mut update = Update { tick, ..Update::default() };
 
         // Columns.
         let keep_radius = self.load_radius + UNLOAD_MARGIN;
@@ -253,33 +264,31 @@ impl Session {
         update.acknowledged = self.acknowledged;
         update.played = self.played(player.state());
 
-        // Loose items in view.
-        let items = engine.loose_items();
-        let visible = |id| items.get(id).filter(|item| self.sent.contains(&item.chunk()));
-        self.items.retain(|&id, _| {
+        // Entities in view: new ones at once, the others at a fixed rate while they change.
+        // (Their state isn't sent only when the client's prediction would go wrong: there is
+        // too much that could make it, and a missed case would let the two drift apart.)
+        let entities = engine.entities();
+        let visible = |id| entities.get(id).filter(|entity| self.sent.contains(&entity.chunk()));
+        self.entities.retain(|&id, _| {
             let keep = visible(id).is_some();
             if !keep {
-                update.items.push(ItemChange::Removed(id));
+                update.entities.push(EntityChange::Removed(id));
             }
             keep
         });
-        // Spawned items gone before the client saw them.
-        self.spawned.retain(|&id, _| items.get(id).is_some());
-        let motion_due = update.tick.is_multiple_of(ITEM_MOTION_INTERVAL);
-        for (id, item) in items.iter().filter(|(_, item)| self.sent.contains(&item.chunk())) {
-            let (stack, body) = (item.stack, item.body());
-            match self.items.get(&id).copied() {
-                // New, or a different stack (part of it was picked up): sent whole.
-                None => {
-                    let cause = self.spawned.remove(&id);
-                    update.items.push(ItemChange::Added { id, stack, body, cause });
-                }
-                Some((old, _)) if old != stack => update.items.push(ItemChange::Added { id, stack, body, cause: None }),
-                Some((_, old)) if motion_due && old != body => update.items.push(ItemChange::Moved { id, body }),
-                // The client still has the motion it was last sent.
-                Some(_) => continue,
+        // Spawned entities gone before the client saw them.
+        self.spawned.retain(|&id, _| entities.get(id).is_some());
+        for (id, entity) in entities.iter().filter(|(_, entity)| self.sent.contains(&entity.chunk())) {
+            let state = entity.state();
+            match self.entities.get(&id) {
+                None => {}
+                Some(sent) if *sent == state => continue,
+                Some(_) if !(update.tick + id.0).is_multiple_of(ENTITY_INTERVAL) => continue,
+                Some(_) => {}
             }
-            self.items.insert(id, (stack, body));
+            let cause = self.spawned.remove(&id);
+            update.entities.push(EntityChange::State { id, state: state.clone(), cause });
+            self.entities.insert(id, state);
         }
 
         update.players = self.players(engine, played);

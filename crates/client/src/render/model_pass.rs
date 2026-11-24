@@ -157,7 +157,7 @@ impl ModelPass {
         let mut vertices = Vec::new();
         let shape = world.shape();
         let seconds = (scene.clock / TICKS_PER_SECOND as f64) as f32;
-        for (_, item) in scene.loose_items.iter() {
+        for (_, item) in scene.entities.items() {
             let pos = item.pos();
             let rel = DVec3::new(shape.delta_x_f64(camera.pos.x, pos.x), pos.y - camera.pos.y, pos.z - camera.pos.z);
             if rel.length_squared() > LOOSE_VIEW_DISTANCE * LOOSE_VIEW_DISTANCE {
