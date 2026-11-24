@@ -2,8 +2,11 @@
 //! server's (multiplayer).
 //!
 //! `lambda_client [--world <dir>] [--seed <u64>] [--view-radius <chunks>]` plays single-player.
-//! `lambda_client --connect <host[:port]> [--name <name>] [--simulate-latency <ms>]` joins a
-//! server (`--simulate-latency` delays everything sent and received, to try out prediction).
+//! `lambda_client --connect <host[:port]> [--name <name>] [--simulate-latency <profile>]` joins
+//! a server. `--simulate-latency` delays everything sent and received, to try out prediction;
+//! `--simulate-upload-latency` and `--simulate-download-latency` set one direction. A profile
+//! is a delay in milliseconds, or one that changes over time (see [`lambda_net::latency`]):
+//! `50,200@3` alternates between 50 and 200 ms every 3 s, `50~200~50@10` rises and falls.
 //!
 //! Controls: WASD walk, Space jump / swim up, Shift crawl / dive (Space drops off ledges while
 //! crawling), mouse look (click to capture, Esc to release), F toggles free flight (Space/Shift up and down, Ctrl faster).
@@ -32,7 +35,7 @@ use game::Game;
 use glam::DVec3;
 use lambda_engine::player::Control;
 use lambda_engine::{Command, Engine, EngineConfig};
-use lambda_net::Remote;
+use lambda_net::{Latency, Remote};
 use lambda_world::Content;
 use lambda_world::coords::CHUNK_SIZE;
 use session::Session;
@@ -40,7 +43,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 const USAGE: &str = "usage: lambda_client [--world <dir>] [--seed <u64>] [--view-radius <chunks>] \
-[--connect <host[:port]> [--name <name>] [--simulate-latency <ms>]] [--screenshot <png> [--pos x,y,z] [--look yaw,pitch] [--time-of-day t] [--day-of-year d] [--size WxH] \
+[--connect <host[:port]> [--name <name>] [--simulate-latency <profile>] [--simulate-upload-latency <profile>] \
+[--simulate-download-latency <profile>]] [--screenshot <png> [--pos x,y,z] [--look yaw,pitch] [--time-of-day t] [--day-of-year d] [--size WxH] \
 [--hud] [--inventory] [--give item[:count]]...]";
 
 /// The player's name in single-player, and in multiplayer unless `--name` says otherwise.
@@ -67,8 +71,9 @@ struct Args {
     /// The server to join, if not single-player.
     connect: Option<String>,
     name: String,
-    /// Simulated one-way network delay.
-    latency: Duration,
+    /// Simulated network delay from the client to the server, and back.
+    upload_latency: Latency,
+    download_latency: Latency,
 }
 
 fn parse_args() -> anyhow::Result<Args> {
@@ -87,7 +92,8 @@ fn parse_args() -> anyhow::Result<Args> {
         give: Vec::new(),
         connect: None,
         name: DEFAULT_NAME.to_owned(),
-        latency: Duration::ZERO,
+        upload_latency: Latency::constant(Duration::ZERO),
+        download_latency: Latency::constant(Duration::ZERO),
     };
     let floats = |s: String, n: usize| -> anyhow::Result<Vec<f64>> {
         let v: Vec<f64> = s.split(',').map(str::parse).collect::<Result<_, _>>()?;
@@ -96,6 +102,7 @@ fn parse_args() -> anyhow::Result<Args> {
         }
         Ok(v)
     };
+    let latency = |s: String| s.parse::<Latency>().map_err(|e| anyhow::anyhow!("latency `{s}`: {e}"));
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut value = || it.next().with_context(|| format!("{arg} needs a value"));
@@ -121,7 +128,12 @@ fn parse_args() -> anyhow::Result<Args> {
             }
             "--connect" => a.connect = Some(value()?),
             "--name" => a.name = value()?,
-            "--simulate-latency" => a.latency = Duration::from_millis(value()?.parse()?),
+            "--simulate-latency" => {
+                a.upload_latency = latency(value()?)?;
+                a.download_latency = a.upload_latency.clone();
+            }
+            "--simulate-upload-latency" => a.upload_latency = latency(value()?)?,
+            "--simulate-download-latency" => a.download_latency = latency(value()?)?,
             "--hud" => a.hud = true,
             "--inventory" => a.inventory = true,
             "--give" => {
@@ -150,7 +162,7 @@ fn main() -> anyhow::Result<()> {
     let load_radius = args.view_radius + render::terrain::LOAD_MARGIN;
     let session = match &args.connect {
         Some(address) => {
-            let link = lambda_net::quic::connect(address)?.with_delay(args.latency);
+            let link = lambda_net::quic::connect(address)?.with_latency(args.upload_latency, args.download_latency);
             Session::Remote(Remote::join(link, content, &args.name, load_radius)?)
         }
         None => {

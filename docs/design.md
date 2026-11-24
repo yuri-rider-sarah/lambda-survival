@@ -777,8 +777,11 @@ else can predict.
 - **Transport:** QUIC via `quinn` on a Tokio thread; one bidirectional stream (frames: `u32`
   length + message). No datagrams. The server makes a self-signed certificate at start and
   clients accept any: encrypted, but the server isn't authenticated. Port 24600 by default.
-- **Links** can delay everything both ways (`--simulate-latency`; the multiplayer tests run
-  over in-memory links with 50 ms each way).
+- **Links** can delay what they send and receive (`--simulate-latency`, or one direction with
+  `--simulate-upload-latency`/`--simulate-download-latency`; the multiplayer tests run over
+  in-memory links with 50 ms each way). The delay can change over time (`net::latency`):
+  steps (`50,200@3`) and ramps (`50~200~50@10`), cycling. Messages stay in order when the
+  delay falls, as on a stream.
 - **Poses** (`player::Pose`) are what others see of a player's body and hands: the body, eyes
   and look, the block being broken and for how many ticks the button has been held on it
   (`Breaking`), and how far through a swing the arm is. Since the server simulates every
