@@ -1,53 +1,172 @@
-//! Predicted entities (design doc §12, Prediction): the client simulates what it predicts of
-//! each entity (`Entity::predict`) with the same code in the same world as the server, so the
-//! server's state of an entity is normally one the client's own simulation already went
-//! through (a little earlier, since the client runs ahead). Each entity's recent states are
-//! kept; a server state found among them confirms the prediction and changes nothing. Any other
-//! (a new entity, or something the client didn't know about disturbed it) replaces the
-//! entity's state and is simulated forward to the client's present.
+//! Predicted entities (design doc §12, Prediction).
+//!
+//! The client simulates entities on the server's timeline: its entities are always as of the
+//! server tick its present corresponds to (its clock plus the lead), stepped with the same
+//! code in the same world as the server's, from the same states. It records each entity's
+//! predicted states by server tick. A state from the server, as of the end of tick T, is
+//! compared with the prediction for the end of T: agreement (the usual case) changes nothing;
+//! otherwise the entity takes the server's state and is simulated again from T to the present.
+//! (The same rule as for blocks and the own player: server state is compared with the
+//! prediction as of the same moment.)
+//!
+//! **Unchanged states are left out losslessly.** The server sends each entity's state when it
+//! is new to the client, and then on the entity's ticks ([`state_due`], every
+//! [`ENTITY_INTERVAL`]) if it changed since last sent. So on an entity's tick the client knows
+//! its state even when nothing came: the one last sent. It checks that like any other, so a
+//! prediction that goes wrong while the server's entity lies still (an item falling through a
+//! block the server didn't let the player break, an item the player didn't really pick up) is
+//! corrected within an interval.
+//!
+//! The predictions are what the server will have before it plays the local player's ticks:
+//! the player's pickups are left out (see `unconfirmed`).
 //!
 //! An entity the local player's action spawned is predicted at once with a provisional id. The
 //! server says which of the player's actions spawned an entity, so the predicted one takes the
 //! server's id and keeps its state, history and look (`adopt`).
 
 use super::Replica;
-use crate::entities::{EntityId, EntityState};
-use rustc_hash::FxHashMap;
+use crate::entities::{Entities, EntityId, EntityState};
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
-/// Most ticks an entity from the server is simulated forward to reach the client's present.
-const MAX_CATCH_UP: i64 = 60;
-/// How many recent states of each entity are kept (only those that differ from the one before),
-/// for recognising the server's states of it. Must cover how far the client runs ahead, the way
-/// back and the playout's delay, plus the interval between the server's updates of an entity.
-const ENTITY_HISTORY: usize = 120;
+/// Ticks between the server's reports of an entity's state while it changes (10 Hz). Clients
+/// predict it in between. Entities are spread over these ticks by id.
+const ENTITY_INTERVAL: u64 = 6;
+/// Most ticks entities are simulated in one of the client's ticks to keep up with the server's
+/// timeline after the lead rose (spreading a large rise over a few ticks).
+const MAX_CATCH_UP: u64 = 60;
+
+/// Whether the server's update for tick `tick` tells the state of entity `id` (if it changed
+/// since last sent; a new entity's always). The server and the client must agree on this.
+pub fn state_due(id: EntityId, tick: u64) -> bool {
+    (tick + id.0).is_multiple_of(ENTITY_INTERVAL)
+}
 
 /// A change to an entity, as the server reports it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum EntityChange {
-    /// An entity's state: when it enters the view (or appears), and regularly while it
-    /// changes. `cause` is the local player's action that spawned it, if it is new and one did.
+    /// An entity's state at the end of the update's tick: when it enters the view (or
+    /// appears), and on the entity's ticks ([`state_due`]) if it changed since last sent.
+    /// `cause` is the local player's action that spawned it, if it is new and one did.
     State { id: EntityId, state: EntityState, cause: Option<u32> },
     /// An entity left the view (or was picked up, or despawned, or died).
     Removed(EntityId),
 }
 
-/// Recent states of entities.
-pub(super) type History = FxHashMap<EntityId, VecDeque<EntityState>>;
+/// What the client predicted of each entity, and what the server last said.
+#[derive(Default)]
+pub(super) struct Predicted {
+    /// Each entity's predicted states: (server tick, its state from the end of that tick on;
+    /// `None` once gone), oldest first, each different from the one before. Kept back to the
+    /// last tick the server has reported on (whatever the latency): its updates come in order,
+    /// so it won't ask about earlier ones.
+    history: FxHashMap<EntityId, VecDeque<(u64, Option<EntityState>)>>,
+    /// The state the server last sent of each entity it has told the client about.
+    server: FxHashMap<EntityId, EntityState>,
+    /// How many of the server's states differed from the prediction (diagnostics).
+    corrections: u64,
+}
+
+impl Predicted {
+    pub fn corrections(&self) -> u64 {
+        self.corrections
+    }
+
+    /// The prediction for the end of tick `tick`: `None` if there is none that old, `Some(None)`
+    /// if the entity was gone.
+    pub fn at(&self, id: EntityId, tick: u64) -> Option<Option<&EntityState>> {
+        let (_, state) = self.history.get(&id)?.iter().rev().find(|(t, _)| *t <= tick)?;
+        Some(state.as_ref())
+    }
+
+    /// Every state predicted for an entity still kept (for any tick the server may yet report).
+    pub fn states(&self) -> impl Iterator<Item = (EntityId, &EntityState)> {
+        self.history.iter().flat_map(|(&id, h)| h.iter().filter_map(move |(_, s)| Some((id, s.as_ref()?))))
+    }
+
+    /// Records the entities' states at the end of tick `tick`.
+    fn record(&mut self, entities: &Entities, tick: u64) {
+        for (id, entity) in entities.iter() {
+            push_changed(self.history.entry(id).or_default(), tick, Some(entity.state()));
+        }
+        for (&id, history) in &mut self.history {
+            if entities.get(id).is_none() {
+                push_changed(history, tick, None);
+            }
+        }
+    }
+
+    /// Forgets the predictions the server can no longer ask about, having reported on tick
+    /// `tick`: all but the one in effect at its end, and entities gone by then.
+    fn reported(&mut self, tick: u64) {
+        self.history.retain(|_, history| {
+            while history.len() >= 2 && history[1].0 <= tick {
+                history.pop_front();
+            }
+            !(history.len() == 1 && history[0].1.is_none() && history[0].0 <= tick)
+        });
+    }
+
+    /// Records one entity's state at the end of tick `tick`.
+    fn record_one(&mut self, id: EntityId, entities: &Entities, tick: u64) {
+        let state = entities.get(id).map(|entity| entity.state());
+        push_changed(self.history.entry(id).or_default(), tick, state);
+    }
+}
+
+/// Adds a state to a history if it differs from the last.
+fn push_changed(history: &mut VecDeque<(u64, Option<EntityState>)>, tick: u64, state: Option<EntityState>) {
+    if history.back().is_none_or(|(_, last)| *last != state) {
+        history.push_back((tick, state));
+    }
+}
 
 impl Replica {
-    /// Applies a change from the server, as of server tick `server_tick`.
-    pub(super) fn server_entity(&mut self, change: EntityChange, server_tick: u64) {
-        match change {
-            EntityChange::State { id, state, cause } => {
-                if let Some(seq) = cause {
-                    self.adopt(id, seq);
-                }
-                self.server_state(id, state, server_tick);
+    /// Brings the entities up to the server tick the client's present corresponds to (its
+    /// tick plus the lead), recording their states. Call at the start of each tick.
+    pub(super) fn advance_entities(&mut self) {
+        let target = (self.tick as i64 + self.timing.lead()).max(0) as u64;
+        for _ in 0..MAX_CATCH_UP {
+            if self.entities.now() >= target {
+                break;
             }
-            EntityChange::Removed(id) => self.entities.remove(id),
+            let tick = self.entities.now();
+            self.entities.step(&self.world, &self.content);
+            self.predicted.record(&self.entities, tick);
         }
+    }
+
+    /// Applies what the server said of entities in its update for tick `tick`: the changes,
+    /// and the states it left out because they didn't change.
+    pub(super) fn server_entities(&mut self, changes: Vec<EntityChange>, tick: u64) {
+        let mut mentioned = FxHashSet::default();
+        for change in changes {
+            match change {
+                EntityChange::State { id, state, cause } => {
+                    mentioned.insert(id);
+                    if let Some(seq) = cause {
+                        self.adopt(id, seq);
+                    }
+                    self.predicted.server.insert(id, state.clone());
+                    self.check_entity(id, state, tick);
+                }
+                EntityChange::Removed(id) => {
+                    mentioned.insert(id);
+                    self.entities.remove(id);
+                    self.predicted.history.remove(&id);
+                    self.predicted.server.remove(&id);
+                }
+            }
+        }
+        let unchanged: Vec<_> = (self.predicted.server.iter())
+            .filter(|&(&id, _)| state_due(id, tick) && !mentioned.contains(&id))
+            .map(|(&id, state)| (id, state.clone()))
+            .collect();
+        for (id, state) in unchanged {
+            self.check_entity(id, state, tick);
+        }
+        self.predicted.reported(tick);
     }
 
     /// Takes the entity the server spawned as `id` for the local player's action `seq` to be the
@@ -59,65 +178,30 @@ impl Replica {
         }
         let predicted = pending.entities.remove(0);
         self.entities.rename(predicted, id);
-        if let Some(history) = self.entity_history.remove(&predicted) {
-            self.entity_history.insert(id, history);
+        if let Some(history) = self.predicted.history.remove(&predicted) {
+            self.predicted.history.insert(id, history);
         }
     }
 
-    /// The server's state of an entity after server tick `server_tick`: confirms the
-    /// prediction, or replaces it.
-    fn server_state(&mut self, id: EntityId, state: EntityState, server_tick: u64) {
-        // Its states so far: the recorded ones, and the current one (not yet recorded if the
-        // entity appeared since the last tick).
-        let predicted = self.entities.get(id).is_some_and(|entity| {
-            entity.state() == state || self.entity_history.get(&id).is_some_and(|h| h.contains(&state))
-        });
-        if predicted {
+    /// Checks the server's state of an entity at the end of tick `tick` against the
+    /// prediction: if it differs, the entity takes it and is simulated again to the present.
+    fn check_entity(&mut self, id: EntityId, state: EntityState, tick: u64) {
+        if self.predicted.at(id, tick) == Some(Some(&state)) {
             return;
         }
-        self.corrected_entities += 1;
+        self.predicted.corrections += 1;
         self.entities.set_state(id, state.clone());
-        // Simulated forward to the present, recording the states it goes through. The server's
-        // tick T corresponds to the client's tick T − lead; the client's present is after its
-        // last tick.
-        let ticks = (self.tick as i64 - 1 - (server_tick as i64 - self.timing.lead())).clamp(0, MAX_CATCH_UP);
-        let history = self.entity_history.entry(id).or_default();
+        // (Before the lead is known, the server can be ahead of the client's entities: the
+        // state is then taken as of the present, and checked again once they catch up.)
+        let tick = tick.min(self.entities.now().saturating_sub(1));
+        let history = self.predicted.history.entry(id).or_default();
         history.clear();
-        history.push_back(state);
-        for _ in 0..ticks {
-            self.entities.predict_one(id, &self.world, &self.content);
-            let state = self.entities.get(id).expect("just set").state();
-            push_capped(history, state);
+        history.push_back((tick, Some(state)));
+        // (All the way: however far behind the server's report is, the entity must be at the
+        // present like the others, or every later report would find it out of step.)
+        for t in tick + 1..self.entities.now() {
+            self.entities.step_one(id, &self.world, &self.content, t);
+            self.predicted.record_one(id, &self.entities, t);
         }
     }
-
-    /// The lead changed by `change` ticks: playback paused (or the lead was learned), so the
-    /// server's entities are that many ticks further along for each of the client's ticks than
-    /// before. The client's predictions of them are brought forward as far.
-    pub(super) fn entities_lead_changed(&mut self, change: i64) {
-        for _ in 0..change.clamp(0, MAX_CATCH_UP) {
-            self.entities.predict(&self.world, &self.content);
-            self.record_entity_states();
-        }
-    }
-
-    /// Records each entity's state after a tick (if it changed), and forgets those gone.
-    pub(super) fn record_entity_states(&mut self) {
-        let entities = &self.entities;
-        self.entity_history.retain(|id, _| entities.get(*id).is_some());
-        for (id, entity) in entities.iter() {
-            let state = entity.state();
-            let history = self.entity_history.entry(id).or_default();
-            if history.back() != Some(&state) {
-                push_capped(history, state);
-            }
-        }
-    }
-}
-
-fn push_capped(history: &mut VecDeque<EntityState>, state: EntityState) {
-    if history.len() == ENTITY_HISTORY {
-        history.pop_front();
-    }
-    history.push_back(state);
 }

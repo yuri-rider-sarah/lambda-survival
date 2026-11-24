@@ -6,7 +6,11 @@
 //! actions the client took after it. When the next tick hasn't arrived, playback **pauses**
 //! until it has: nothing is extrapolated, so nothing that happened is ever rewritten. It then
 //! resumes once that tick has waited [`PLAYBACK_MARGIN`], so that a little jitter in the
-//! arrivals doesn't pause it again at once.
+//! arrivals doesn't pause it again at once. And no tick is played before the lead (server tick
+//! less client tick) so far makes it due. So the lead only ever rises, by the time a late tick
+//! was late: a client whose clock skipped ticks after a stall doesn't move it (its later ticks
+//! are played when they would have been). The client learns of a change in the lead only a round trip
+//! later, and predicts with the old one until then, so it matters that it changes rarely.
 //!
 //! How long each tick waited is reported to the client, which runs its clock a little faster or
 //! slower to keep that wait short but enough for jitter (see `lambda_engine::replica`'s
@@ -94,7 +98,7 @@ impl Playback {
         while let Some(&(arrived, ref event)) = self.queue.front() {
             match *event {
                 InputEvent::Tick(_) | InputEvent::Same if ticked => break,
-                InputEvent::Tick(_) | InputEvent::Same if !self.running && now < arrived + PLAYBACK_MARGIN => break,
+                InputEvent::Tick(_) | InputEvent::Same if now < self.due(arrived) => break,
                 InputEvent::Tick(controls) => self.controls = controls,
                 InputEvent::Same => {}
                 InputEvent::Skip(ticks) => self.next_tick = self.next_tick.saturating_add(ticks),
@@ -118,6 +122,15 @@ impl Playback {
     /// The last of the client's ticks played back.
     pub fn played(&self) -> Option<PlayedTick> {
         self.played
+    }
+
+    /// The first server tick the next tick, which arrived at `arrived`, can be played at: not
+    /// before the lead so far makes it due (which, while playback runs, is the next server
+    /// tick, unless the client skipped ticks), and after a pause, not before it has waited the
+    /// margin.
+    fn due(&self, arrived: u64) -> u64 {
+        let by_lead = self.played.map_or(0, |p| (self.next_tick as i64 + p.at as i64 - p.tick as i64).max(0) as u64);
+        if self.running { by_lead } else { by_lead.max(arrived + PLAYBACK_MARGIN) }
     }
 }
 
@@ -175,6 +188,24 @@ mod tests {
         }
         assert!(p.steps(16).is_empty());
         assert_eq!(p.played(), Some(PlayedTick { tick: 11, at: 15, wait: 2 }));
+    }
+
+    #[test]
+    fn skipping_ticks_doesnt_lower_the_lead() {
+        let mut p = Playback::new(0);
+        // Six ticks arrive at once: they queue up, played from tick 2 on (a lead of 2).
+        p.receive(vec![InputEvent::Tick(controls(1.0)); 6], 0).unwrap();
+        for now in 2..8 {
+            assert_eq!(p.steps(now).len(), 1);
+        }
+        assert_eq!(p.played(), Some(PlayedTick { tick: 5, at: 7, wait: 7 }));
+        // The client stalled for 10 ticks and skipped them; its next tick arrived early.
+        p.receive(vec![InputEvent::Skip(10), InputEvent::Tick(controls(0.0))], 8).unwrap();
+        for now in 8..18 {
+            assert!(p.steps(now).is_empty(), "not due until {}", 16 + 2);
+        }
+        assert_eq!(p.steps(18).len(), 1);
+        assert_eq!(p.played().map(|t| (t.tick, t.at)), Some((16, 18)), "the same lead");
     }
 
     #[test]

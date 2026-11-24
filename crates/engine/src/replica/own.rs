@@ -76,11 +76,17 @@ impl Own {
     pub fn corrections(&self) -> u64 {
         self.corrections
     }
+
+    /// The player's predicted state after each tick the server hasn't played yet, oldest first.
+    pub fn unplayed(&self) -> impl Iterator<Item = (u64, PlayerState)> {
+        self.history.iter().map(|s| (s.tick, s.state))
+    }
 }
 
 impl Replica {
     /// Simulates the local player for the current tick, recording it. Returns the breaking and
-    /// placing their hands did.
+    /// placing their hands did. (What they pick up at its end is derived from the record: see
+    /// `unconfirmed`.)
     pub(super) fn simulate_own(&mut self) -> Vec<crate::Action> {
         let input = self.player.input();
         let held = self.player.held_block(&self.content);

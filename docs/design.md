@@ -179,8 +179,9 @@ Rules:
   and saved timestamps are in ticks. If 60 Hz proves too expensive, a reduced-rate option
   would step the engine less often and advance several ticks per step, with per-step effects
   scaled, so saved times and rules keep their meaning.
-- **A tick:** players move and use their hands (their actions are applied at once), tickets
-  follow the players, chunk I/O results are taken in, loose items move and are picked up, new
+- **A tick:** players move, pick up the items they touch and use their hands (their actions
+  are applied at once), tickets follow the players, chunk I/O results are taken in, entities
+  move (loose items despawn), new
   columns are lit, game time advances, and autosaving runs when due. The tick returns the
   world's **changes** (`world::Changes`): block changes (each with the old and new state, so
   it can be undone), sections whose blocks or light changed, columns lit and unloaded. The
@@ -256,7 +257,9 @@ Rules:
   instead of flying off a ledge. They follow `physics::step_item` (gravity, kinetic
   friction on the ground, drag, slow sinking in liquids, lifted out of blocks placed on them),
   only in loaded columns. A player picks one up when within 1 block horizontally and 0.5
-  vertically of their box, 2 s after it was thrown. They despawn after 5 minutes.
+  vertically of their box, 2 s after it was thrown, at the end of the player's own tick (so a
+  client predicts it in step with the player's movement); several in reach go in order of id.
+  They despawn after 5 minutes. Both times are server ticks in the item's state.
 - **Saving players:** every save writes every player in the game, in the same transaction as
   the chunks (autosave, unloading, a player leaving, shutdown). Saved chunks and inventories
   therefore always agree: an item is never both in the world and in an inventory, or in
@@ -569,13 +572,18 @@ end, and "As built" for where the implementation differs from the plan). Goals:
   configurable, with sensible defaults. Clients can't predict what crosses the edge of their
   loaded area (long-distance networks, §11).
 - **Entities:** creation by a predicted action gets a provisional id; the server's ack maps
-  it to the real one. Destruction only hides the entity until the server confirms it. The
-  server sends each entity's state at a fixed rate (10 Hz) while it changes, and the client
-  simulates it in between. An entity whose state hasn't changed since last sent is left out:
-  that is only compression, not a judgement of whether the client's prediction is right. The
-  alternative, sending state only when something disturbs the prediction, was rejected: too
-  many things can change an entity's course (a mob's behaviour above all), and every missed
-  case would let client and server drift apart silently.
+  it to the real one. The client predicts entities whole (an item's motion, its pickup by the
+  local player, its despawning) on the server's timeline, recording its predictions by server
+  tick, and compares each server state with the prediction for the same tick; a predicted
+  pickup or despawn the server didn't make comes back that way. The server sends each
+  entity's state on the entity's ticks (10 Hz, spread by id) while it changes, and the client
+  simulates it in between. An entity whose state hasn't changed since last sent is left out,
+  as compression only: the client knows the schedule, so on an entity's tick it takes the
+  missing state to be the last one sent and checks it like any other. (Without that, a
+  prediction going wrong while the server's entity lies still would never be corrected.)
+  The alternative, sending state only when something disturbs the prediction, was rejected:
+  too many things can change an entity's course (a mob's behaviour above all), and every
+  missed case would let client and server drift apart silently.
 
 ### Time
 
@@ -596,9 +604,11 @@ roughly the upload latency plus a margin.
   the lead (counted in tick numbers) only rises, when playback pauses because a tick hadn't
   arrived, and doesn't fall back by itself after a latency spike.
 - **Lead:** exact, not estimated: each played tick reports the server tick it was played at,
-  and the lead is the latest such difference. It changes only at a pause (or when the client's
-  clock skips ahead after a stall), and then the client brings the predicted objects forward
-  by the change.
+  and the lead is the latest such difference. It only rises, at a pause because a tick arrived
+  late: the server never plays a tick before the lead so far makes it due, so a client
+  skipping ticks after a stall (as at startup) doesn't lower it. The client learns of a change
+  a round trip later and predicts with the old lead until then, so changes should be rare; it
+  then brings the predicted objects forward by the change.
 - **Pace** (as in Overwatch's input-buffer control): the client keeps the time its ticks
   wait at the server short but enough for jitter, by running its clock slightly faster or
   slower than real time. Faster while the delay to the server rises, so its ticks set out
@@ -757,7 +767,9 @@ else can predict.
 - **Playback** (`lambda_net::playback`): each server tick plays back the client's next tick if
   it has arrived (`Engine::play`: the player simulated with its controls), then the actions
   after it, up to the next tick. When the next tick hasn't arrived, playback pauses, and
-  resumes once that tick has waited 2 ticks (`PLAYBACK_MARGIN`). Each played tick's
+  resumes once that tick has waited 2 ticks (`PLAYBACK_MARGIN`). No tick is played before the
+  lead so far makes it due (the client's tick number plus the last played tick's server tick
+  less its client tick), so the lead never falls. Each played tick's
   `wait` is how long it waited between arriving and being played. A client more than 600 ticks ahead of
   playback is disconnected.
 - **Hands checked by simulation:** `Player::simulate` (movement, then hands) is the one way a
@@ -780,29 +792,51 @@ else can predict.
   1 − 2% of the difference from a 2-tick target per tick, within ±5%, and at real time within
   half a tick of it (`Replica::pace`, which `Remote` and the interface's tick accumulator
   follow).
-- **Controls** are sanitised when set (`PlayerInput::sanitized`: axes within ±1, the look
+- **Controls** take effect from the next tick on every engine (on the replica too, though it
+  could apply them at once: the server gets them with that tick, so an action before it, such
+  as throwing an item, must see the last tick's look). They are sanitised when set (`PlayerInput::sanitized`: axes within ±1, the look
   finite, the pitch within ±90°), on every engine, so a client's prediction sees what the
   server sees. Flight is a control (`MoveInput::fly`, level-triggered: the mode switches at
   the start of the next tick), so it is predicted and played back like movement. Placing the
   player (`--pos`) only works on an engine of our own; on a server, teleports are the
   server's (`Player::place_eye` on its engine).
 - **Lead:** the latest `Played`'s server tick less its client tick. The client's game time
-  is its tick plus the lead. When the lead rises (a pause, or the first `Played`), the
-  client's entities are simulated forward by the rise (at most 60 ticks).
+  is its tick plus the lead, and its entities follow it (when the lead rises, they are
+  simulated forward by the rise, at most 60 ticks per tick).
 - **Entities** (`lambda_engine::entities`): an `Entity` enum with a variant per kind (only
   `Item` so far), each with an `EntityState`: what the server sends and the client's
-  prediction is checked against, holding all the client needs to predict and draw it (an
-  item's stack and body, not its age). Each kind says what clients predict
-  (`Entity::predict`: an item's motion; pickups and despawning are the server's) and what the
-  server simulates (`Entity::tick`). A new kind adds a variant; sending, prediction and
+  prediction is checked against. It holds all the entity's simulation depends on (an item's
+  stack, body, and the server ticks from which it can be picked up and at which it despawns:
+  times, not countdowns, so the state of an entity at rest doesn't change). `Entity::step`
+  simulates it, the same on every engine. `Entities::now` is the server tick under way;
+  actions spawn entities in it and `Entities::step` ends it. Players pick up items at the end
+  of their tick (`Entities::pick_up`). A new kind adds a variant; sending, prediction and
   correction (`replica::entities`) work for it unchanged.
-- **Predicted entities:** prediction is deterministic, with the same code and world as the
-  server, so the server's state of an entity is normally one the client's simulation already
-  went through. The replica keeps each entity's recent states (up to 120, recorded only when
-  they change); a server state found among them confirms the prediction at the cost of a
-  lookup. Only a new entity, or a state the client didn't predict (something it didn't know
-  about disturbed it), replaces the entity's state and is simulated forward by
-  `client tick − 1 − (server tick − lead)` ticks (at most 60).
+- **Predicted entities** (`replica::entities`): the replica's entities run on the server's
+  timeline: at the start of each client tick C they are brought to the end of server tick
+  C + lead − 1, as on the server, which plays C after its entities' tick C + lead − 1; then
+  the local player moves and picks up items as they are. Each entity's predicted states are
+  recorded by server tick (when they change, gone ones as `None`), and kept until the server
+  has reported a later tick, whatever the latency (its updates come in order, so it won't ask
+  about earlier ones; a fixed window made dropped items picked up quickly at 2 s latency
+  reappear, their predictions forgotten before the server's report came). A server state at
+  the end of tick T is compared with the prediction for T: equal changes nothing; otherwise
+  the entity takes it and is simulated from T all the way to the present.
+  On an entity's ticks (`replica::state_due`, shared with the server), an entity the update
+  doesn't mention is checked against the state last sent. `Removed` simply removes.
+- **Unconfirmed actions and pickups** (`replica::unconfirmed`): the server's state is as of
+  the actions it acknowledged and the ticks it played; the local player's pending actions and
+  their pickups in unplayed ticks are redone on top, in the server's order (tick C, its
+  pickups, then the actions after it). Pickups are never stored: every tick and after every
+  update they are derived from the player's recorded state in each unplayed tick C, the
+  predicted items at the end of server tick C + lead − 1, and the inventory so far, with the
+  same rule as the server (`entities::picks_up`, in order of id). So they follow whatever
+  changes (the player or an item corrected, the lead, a refused action, an item someone else
+  took) without bookkeeping that could go stale, and the predicted items stay as the server
+  will have them before it plays the pickups, so its states of them compare equal. Items taken
+  whole are hidden (`Replica::items`); what was taken goes into the inventory. (Two earlier
+  designs stored pickups when predicted: corrections of the player or the items, or a lead
+  change, left them stale, and items reappeared for a round trip at high latency.)
 - **Predicted entities are kept:** the server tells the client which of its actions spawned an
   entity (`cause` in `EntityChange::State`); the entity the client predicted for that action
   takes the server's id and keeps its state and history, so the server's state of it is
@@ -851,14 +885,13 @@ else can predict.
 - **Not yet:**
   - The rate of entity updates isn't configurable (per kind), and one tick's block changes
     aren't grouped by column.
-  - Pickups and despawning aren't predicted (items vanish when the server says so).
   - The server sends at the full tick rate (no separate network rate), and encodes columns
     on its tick thread.
   - A correction of the own player moves the camera at once; it should glide.
   - Re-simulating the own player runs in the world as it is now, so blocks the client's later
     pending actions changed are already there for earlier ticks (rarely matters; the next
     comparison corrects it).
-  - Flight is accepted from anyone (no permissions yet).
+  - Flight is accepted from anyone (permissions come with milestone 8).
   - The player's state goes out every tick it changes (about 150 bytes); it could go less
     often while the client's prediction keeps being confirmed.
   - Figures jump between poses (standing, lying, the arm raised to hold); they should
@@ -897,6 +930,8 @@ else can predict.
 6. World generation: regions/climate/geology, terrain, caves, ores, vegetation, plus a debug
    map viewer. ← *next*
 7. Basic crafting (moved after world generation, which decides what materials exist).
+8. Usability: menus, settings, permissions (e.g. who may fly), and whatever else the game
+   needs to be comfortable to play.
 
 Survival mechanics (health, hunger, mobs) are out of scope for v0.1.
 

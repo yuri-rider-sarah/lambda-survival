@@ -91,7 +91,7 @@ impl Engine {
         }
         Ok(Self {
             world: World::new(meta.shape, content.blocks.clone()),
-            entities: Entities::default(),
+            entities: Entities::new(0, meta.game_time),
             players: Vec::new(),
             tickets: FxHashMap::default(),
             next_player_id: 0,
@@ -231,6 +231,7 @@ impl Engine {
         player.set_input(input);
         let held = player.held_block(&self.content);
         player.simulate(&self.world, held);
+        self.entities.pick_up(player, &self.content, self.world.shape());
     }
 
     /// Checks an action by a player and carries it out at once. Breaking and placing must be
@@ -269,7 +270,9 @@ impl Engine {
         // (Players controlled elsewhere are played back by `play`.)
         for player in self.players.iter_mut().filter(|p| p.control() == Control::Local) {
             let held = player.held_block(sim.content);
-            for action in player.simulate(sim.world, held) {
+            let actions = player.simulate(sim.world, held);
+            sim.entities.pick_up(player, sim.content, sim.world.shape());
+            for action in actions {
                 // Refusals are logged; the hands simply try again if the button is still held.
                 let _ = player.act(action, &mut sim);
             }
@@ -283,7 +286,7 @@ impl Engine {
             );
         }
         self.stream_chunks();
-        self.entities.tick(&self.world, &self.content, &mut self.players);
+        self.entities.step(&self.world, &self.content);
         self.world.light_for_a_tick();
         self.meta.game_time += 1;
         if self.last_autosave.elapsed() >= self.config.autosave_interval {

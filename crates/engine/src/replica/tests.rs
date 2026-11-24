@@ -60,9 +60,21 @@ fn by_hands(r: &mut Replica, action: Action) -> Result<(), Refusal> {
     r.act(action)
 }
 
-/// A loose item's state.
+/// The state of a loose item that can be picked up and doesn't despawn.
 fn item(stack: ItemStack, body: ItemBody) -> EntityState {
-    EntityState::Item(ItemState { stack, body })
+    EntityState::Item(ItemState { stack, body, pickup_at: 0, despawn_at: u64::MAX })
+}
+
+/// The server telling the state of entity `id` at the end of its tick `tick`.
+fn entity_update(tick: u64, id: EntityId, state: EntityState) -> ServerUpdate {
+    ServerUpdate { tick, entities: vec![EntityChange::State { id, state, cause: None }], ..update(0) }
+}
+
+/// How many of the named item the local player has.
+fn count_of(r: &Replica, name: &str) -> u16 {
+    let item = r.content.items.by_name(name).unwrap();
+    let inventory = r.player.inventory();
+    (0..SLOT_COUNT).filter_map(|i| inventory.slot(i)).filter(|s| s.item == item).map(|s| s.count).sum()
 }
 
 /// Where a loose item in the replica is and how it moves.
@@ -88,10 +100,13 @@ fn actions_are_predicted_and_queued() {
     assert!(by_hands(&mut r, Action::Break { pos, block: granite }).is_err());
     assert!(r.act(Action::Break { pos: BlockPos::new(17, 16, 10), block: granite }).is_err(), "not by the hands");
     assert!(r.take_outgoing().is_empty());
-    // Every tick is sent with its controls.
+    // Every tick is sent with its controls. They take effect with the tick, as on the server
+    // (an action before it still sees the last tick's).
     let input = PlayerInput { pitch: 0.5, ..PlayerInput::default() };
     r.set_input(input);
+    assert_ne!(r.player.input(), input);
     r.tick();
+    assert_eq!(r.player.input(), input);
     assert_eq!(r.take_outgoing(), vec![Outgoing::Tick(input)]);
     r.skip_ticks(5);
     assert_eq!((r.clock(), r.take_outgoing()), (106, vec![Outgoing::Skip(5)]));
@@ -113,16 +128,20 @@ fn rejected_actions_are_undone() {
     assert_eq!(r.player.inventory().slot(0), None, "no drop");
     assert_eq!(dirt_count(&r), 4, "the throw is still pending");
 
-    // The server accepted the throw, and says which of its items that spawned: the client's
-    // predicted item takes the server's id, and keeps its state and look.
+    // The server accepted the throw (in its tick 100, the one under way: the client's entities
+    // are on its timeline), and says which of its items that spawned: the client's predicted
+    // item takes the server's id, and keeps its state and look.
     let predicted = r.entities.iter().map(|(id, _)| id).next().unwrap();
+    r.tick();
+    r.tick();
+    assert_eq!(r.entities.now(), 101, "simulated through tick 100");
+    let state = r.entities.get(predicted).unwrap().state();
     let mut inventory = r.server_inventory.clone();
     inventory.take_held(1);
-    let stack = ItemStack::new(r.content.items.by_name("dirt").unwrap(), 1);
-    let body = body_of(&r, predicted);
     r.apply(ServerUpdate {
+        tick: 100,
         inventory: Some(inventory),
-        entities: vec![EntityChange::State { id: EntityId(7), state: item(stack, body), cause: Some(2) }],
+        entities: vec![EntityChange::State { id: EntityId(7), state, cause: Some(2) }],
         ..update(2)
     });
     assert_eq!(r.pending_count(), 0);
@@ -199,49 +218,229 @@ fn inventory_is_the_servers_with_pending_actions_on_top() {
 }
 
 #[test]
-fn items_are_corrected_only_when_mispredicted() {
+fn entities_are_corrected_only_when_mispredicted() {
     let mut r = replica();
-    // The server applies our input 4 ticks after we stamp it.
+    // The server plays our ticks 4 ticks after we stamp them, so the client's entities run 4
+    // ticks ahead of its clock.
     for t in 0..10 {
         r.apply(played(100 + t, None));
         r.tick();
     }
-    // An item falling, as of the end of server tick 104 (the client's tick 100): brought forward
-    // to the client's present (after its tick 109).
+    assert_eq!(r.entities.now(), 113);
+    // An item falling, as of the end of server tick 104: brought forward to the present.
     let start = ItemBody::new(DVec3::new(20.5, 20.5, 30.0), DVec3::ZERO);
     let stack = ItemStack::new(r.content.items.by_name("dirt").unwrap(), 1);
     let id = EntityId(1);
-    r.apply(ServerUpdate {
-        tick: 104,
-        entities: vec![EntityChange::State { id, state: item(stack, start), cause: None }],
-        ..update(0)
-    });
-    let ahead = 109 - (104 - r.timing.lead());
-    assert_eq!(ahead, 9);
-    let simulate = |r: &Replica, body: &mut ItemBody, ticks: i64| {
+    r.apply(entity_update(104, id, item(stack, start)));
+    let simulate = |r: &Replica, body: &mut ItemBody, ticks: u64| {
         for _ in 0..ticks {
             step_item(body, dt(), &r.world, &r.content.blocks);
         }
     };
     let mut expected = start;
-    simulate(&r, &mut expected, ahead);
-    assert_eq!(body_of(&r, id), expected, "fell for {ahead} ticks");
+    simulate(&r, &mut expected, 112 - 104);
+    assert_eq!(body_of(&r, id), expected, "fell through ticks 105 to 112");
     assert_eq!(r.corrected_entities(), 1, "a new item counts as a correction");
 
-    // The server's later states of it are ones the client already went through: no correction.
+    // The server's later states of it are the ones the client predicted for the same ticks: no
+    // correction.
     for _ in 0..12 {
         r.tick();
     }
     let mut server = start;
     simulate(&r, &mut server, 6);
-    let moved = |body| vec![EntityChange::State { id, state: item(stack, body), cause: None }];
-    r.apply(ServerUpdate { tick: 110, entities: moved(server), ..update(0) });
+    r.apply(entity_update(110, id, item(stack, server)));
     assert_eq!(r.corrected_entities(), 1);
+    // The same state as of another tick is a misprediction.
+    r.apply(entity_update(111, id, item(stack, server)));
+    assert_eq!(r.corrected_entities(), 2);
 
     // Something the client didn't know about stopped the item: corrected.
     let stopped = ItemBody::new(server.pos, DVec3::ZERO);
-    r.apply(ServerUpdate { tick: 116, entities: moved(stopped), ..update(0) });
+    r.apply(entity_update(116, id, item(stack, stopped)));
+    assert_eq!(r.corrected_entities(), 3);
+}
+
+#[test]
+fn entity_states_are_checked_however_late_they_come() {
+    // At high latency the server reports on its tick T long after the client's entities have
+    // passed it (here 400 ticks, more than 6 s): its report is still compared with the
+    // prediction for T, and a correction still reaches the present.
+    let mut r = replica();
+    let stack = ItemStack::new(r.content.items.by_name("dirt").unwrap(), 1);
+    let id = EntityId(1);
+    let start = ItemBody::new(DVec3::new(20.5, 20.5, 30.0), DVec3::ZERO);
+    r.apply(entity_update(99, id, item(stack, start)));
+    for _ in 0..400 {
+        r.tick();
+    }
+    assert_eq!(r.entities.now(), 499);
+    let simulated = |r: &Replica, mut body: ItemBody, ticks: u64| {
+        for _ in 0..ticks {
+            step_item(&mut body, dt(), &r.world, &r.content.blocks);
+        }
+        body
+    };
+    let corrections = r.corrected_entities();
+    r.apply(entity_update(105, id, item(stack, simulated(&r, start, 6))));
+    assert_eq!(r.corrected_entities(), corrections, "as predicted for tick 105");
+
+    // Something stopped it in tick 110, a little higher up: it falls from there, to the
+    // present.
+    let stopped = ItemBody::new(simulated(&r, start, 11).pos + DVec3::Z, DVec3::ZERO);
+    r.apply(entity_update(110, id, item(stack, stopped)));
+    assert_eq!(r.corrected_entities(), corrections + 1);
+    assert_eq!(body_of(&r, id), simulated(&r, stopped, 498 - 110));
+}
+
+#[test]
+fn a_state_left_out_as_unchanged_is_checked_too() {
+    let mut r = replica();
+    // An item lying on the floor (entity 2's states are due on ticks where tick + 2 is a
+    // multiple of the interval: 100, 106, ...).
+    let id = EntityId(2);
+    let stack = ItemStack::new(r.content.items.by_name("sand").unwrap(), 1);
+    let lying = item(stack, ItemBody::new(DVec3::new(18.5, 16.5, 11.0), DVec3::ZERO));
+    r.apply(entity_update(99, id, lying.clone()));
+    for _ in 0..3 {
+        r.tick();
+    }
+    let server = r.entities.get(id).unwrap().state();
+    // The client breaks the block under it, so it falls; but the server refuses the break.
+    let pos = BlockPos::new(18, 16, 10);
+    let granite = state(&r, "granite");
+    by_hands(&mut r, Action::Break { pos, block: granite }).unwrap();
+    for _ in 0..30 {
+        r.tick();
+    }
+    assert!(body_of(&r, id).pos.z < 10.0, "fell through the floor");
+    r.apply(ServerUpdate { tick: 103, rejected: vec![1], ..update(1) });
+    assert_eq!(r.world.block(pos), Ok(state(&r, "granite")));
+    let corrections = r.corrected_entities();
+    // The server says nothing of the item in its update for tick 106, one of its ticks: so it
+    // hasn't changed since last sent.
+    r.apply(ServerUpdate { tick: 106, ..update(1) });
+    assert_eq!(r.corrected_entities(), corrections + 1);
+    assert_eq!(r.entities.get(id).unwrap().state(), server, "back on the floor");
+}
+
+/// Whether the replica shows the entity (an item the player picked up is still predicted, as
+/// the server will have it until it plays the pickup, but not shown).
+fn shown(r: &Replica, id: EntityId) -> bool {
+    r.items().any(|(i, _)| i == id)
+}
+
+/// Sand lying at the player's feet, as the server told at the end of tick 99.
+fn sand_at_feet(r: &mut Replica) -> (EntityId, ItemStack, ItemBody) {
+    let sand = ItemStack::new(r.content.items.by_name("sand").unwrap(), 2);
+    let at_feet = ItemBody::new(DVec3::new(16.5, 16.5, 11.0), DVec3::ZERO);
+    let id = EntityId(2);
+    r.apply(entity_update(99, id, item(sand, at_feet)));
+    (id, sand, at_feet)
+}
+
+#[test]
+fn pickups_are_predicted_and_confirmed() {
+    let mut r = replica();
+    let (id, sand, _) = sand_at_feet(&mut r);
+    r.tick();
+    assert!(!shown(&r, id), "picked up in tick 100");
+    assert!(r.entities.get(id).is_some(), "but the server will still have it until then");
+    assert_eq!(count_of(&r, "sand"), 2);
+    r.tick();
+
+    // The server played tick 100 in its tick 100, and picked the item up there too.
+    let mut inventory = r.server_inventory.clone();
+    inventory.add(sand, &r.content.items);
+    let played = Played { tick: 100, at: 100, wait: 2, state: None };
+    let removed = vec![EntityChange::Removed(id)];
+    r.apply(ServerUpdate {
+        tick: 100,
+        inventory: Some(inventory),
+        played: Some(played),
+        entities: removed,
+        ..update(0)
+    });
+    assert!(r.entities.get(id).is_none());
+    assert_eq!(count_of(&r, "sand"), 2, "not counted twice");
+    assert_eq!(r.corrected_entities(), 1, "only the item's appearing");
+}
+
+#[test]
+fn a_pickup_isnt_undone_by_the_servers_state_from_before_it() {
+    let mut r = replica();
+    let (id, sand, at_feet) = sand_at_feet(&mut r);
+    r.tick();
+    r.tick();
+    assert!(!shown(&r, id), "picked up in tick 100");
+
+    // A state of the item from before the server played tick 100, and not the one predicted
+    // (the client's timeline was out of step, say): the item is still picked up.
+    let nudged = ItemBody::new(at_feet.pos + DVec3::X * 0.1, DVec3::ZERO);
+    r.apply(entity_update(100, id, item(sand, nudged)));
     assert_eq!(r.corrected_entities(), 2);
+    assert!(!shown(&r, id), "still picked up");
+    assert_eq!(count_of(&r, "sand"), 2);
+}
+
+#[test]
+fn a_pickup_someone_else_made_first_is_undone() {
+    let mut r = replica();
+    let (id, _, _) = sand_at_feet(&mut r);
+    r.tick();
+    r.tick();
+    assert_eq!(count_of(&r, "sand"), 2);
+    // Another player took it in server tick 100, before ours was played.
+    r.apply(ServerUpdate { tick: 100, entities: vec![EntityChange::Removed(id)], ..update(0) });
+    assert_eq!(count_of(&r, "sand"), 0);
+    assert!(!shown(&r, id));
+}
+
+#[test]
+fn pickups_follow_what_they_depend_on() {
+    let mut r = replica();
+    let (id, sand, at_feet) = sand_at_feet(&mut r);
+    r.tick();
+    r.tick();
+    assert_eq!(count_of(&r, "sand"), 2);
+
+    // The item can't be picked up yet on the server: it shows again.
+    let later = EntityState::Item(ItemState { stack: sand, body: at_feet, pickup_at: 1000, despawn_at: u64::MAX });
+    r.apply(entity_update(100, id, later));
+    assert!(shown(&r, id));
+    assert_eq!(count_of(&r, "sand"), 0);
+    r.apply(entity_update(101, id, item(sand, at_feet)));
+    assert!(!shown(&r, id), "it can after all");
+    assert_eq!(count_of(&r, "sand"), 2);
+
+    // The server finds the player elsewhere after tick 100 (a teleport): they never reached
+    // the item.
+    let here = r.player.state();
+    r.player.place_eye(DVec3::new(26.5, 26.5, 12.62));
+    let elsewhere = r.player.state();
+    r.player.set_state(here);
+    r.apply(ServerUpdate {
+        tick: 102,
+        played: Some(Played { tick: 100, at: 102, wait: 2, state: Some(elsewhere) }),
+        ..update(0)
+    });
+    assert!(shown(&r, id));
+    assert_eq!(count_of(&r, "sand"), 0);
+}
+
+#[test]
+fn items_despawn_on_time() {
+    let mut r = replica();
+    let stack = ItemStack::new(r.content.items.by_name("sand").unwrap(), 1);
+    let id = EntityId(1);
+    let body = ItemBody::new(DVec3::new(20.5, 20.5, 11.0), DVec3::ZERO);
+    let state = EntityState::Item(ItemState { stack, body, pickup_at: 0, despawn_at: 101 });
+    r.apply(entity_update(99, id, state));
+    r.tick();
+    r.tick();
+    assert!(r.entities.get(id).is_some(), "through tick 100");
+    r.tick();
+    assert!(r.entities.get(id).is_none(), "gone at the end of tick 101");
 }
 
 #[test]

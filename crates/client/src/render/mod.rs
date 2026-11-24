@@ -38,7 +38,7 @@ use crate::camera::Camera;
 use crate::sky::Sky;
 use figures::Figures;
 use item_models::ItemModels;
-use lambda_engine::entities::Entities;
+use lambda_engine::entities::{EntityId, LooseItem};
 use lambda_engine::player::Appearance;
 use lambda_engine::{Changes, PlayerId, World};
 use lambda_world::block::LIGHT_STEPS;
@@ -81,7 +81,7 @@ struct Globals {
 
 /// What to draw besides the terrain and sky.
 pub struct Scene<'a> {
-    pub entities: &'a Entities,
+    pub items: Vec<(EntityId, &'a LooseItem)>,
     /// Other players.
     pub players: Vec<(PlayerId, Appearance)>,
     /// The block aimed at.

@@ -2,7 +2,7 @@
 //! kept in step with a server (multiplayer). Both look the same from the interface.
 
 use glam::DVec3;
-use lambda_engine::entities::Entities;
+use lambda_engine::entities::{EntityId, LooseItem};
 use lambda_engine::inventory::InventoryAction;
 use lambda_engine::player::{Appearance, Player};
 use lambda_engine::{Changes, Command, Engine, PlayerId, PlayerInput, World};
@@ -49,10 +49,11 @@ impl Session {
         }
     }
 
-    pub fn entities(&self) -> &Entities {
+    /// The loose items to show.
+    pub fn items(&self) -> Vec<(EntityId, &LooseItem)> {
         match self {
-            Session::Local { engine, .. } => engine.entities(),
-            Session::Remote(remote) => remote.replica().entities(),
+            Session::Local { engine, .. } => engine.entities().items().collect(),
+            Session::Remote(remote) => remote.replica().items().collect(),
         }
     }
 

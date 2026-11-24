@@ -5,9 +5,10 @@
 //! own tick S, at most one per server tick, and reports both, with how long C's controls waited
 //! there for their turn.
 //!
-//! **The lead** is `S − C` of the last tick played. It is exact, not an estimate, and changes
-//! only when playback pauses (the next tick hadn't arrived; it rises by the pause), or when the
-//! client's clock skipped ahead after a stall while ticks were queued at the server (it falls).
+//! **The lead** is `S − C` of the last tick played. It is exact, not an estimate, and only
+//! rises, when playback pauses because the next tick arrived late (by how late it was; the
+//! server never plays a tick earlier than the lead so far makes it due, so skipped ticks don't
+//! lower it).
 //!
 //! **The pace** keeps the wait at the server short, but long enough for ticks to arrive in
 //! time despite jitter: the latest arrival of the last [`DELAY_WINDOW`] should wait
@@ -100,11 +101,9 @@ impl Timing {
     }
 
     /// The server played the client's tick `tick` at its tick `at`, after it waited `wait`
-    /// ticks there; learned at client tick `now`. Returns how much the lead changed.
-    pub fn played(&mut self, tick: u64, at: u64, wait: u64, now: u64) -> i64 {
-        let lead = at as i64 - tick as i64;
-        let change = lead - self.lead;
-        self.lead = lead;
+    /// ticks there; learned at client tick `now`.
+    pub fn played(&mut self, tick: u64, at: u64, wait: u64, now: u64) {
+        self.lead = at as i64 - tick as i64;
         while self.unplayed.front().is_some_and(|&(t, _)| t < tick) {
             self.unplayed.pop_front();
         }
@@ -115,7 +114,6 @@ impl Timing {
         while self.delays.front().is_some_and(|&(learned, _)| learned + DELAY_WINDOW < now) {
             self.delays.pop_front();
         }
-        change
     }
 }
 

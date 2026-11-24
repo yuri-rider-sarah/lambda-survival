@@ -17,7 +17,6 @@
 //! Entities are checked by their own rule (see `entities`).
 
 use super::{EntityChange, Played, PlayerChange, Replica};
-use crate::action;
 use crate::inventory::Inventory;
 use lambda_world::{BlockPos, BlockState, ChunkColumn, ChunkPos};
 use std::sync::Arc;
@@ -55,8 +54,7 @@ impl Replica {
     /// Applies an update from the server (when the playout says it's due).
     pub(super) fn apply(&mut self, update: ServerUpdate) {
         if let Some(played) = update.played {
-            let lead_change = self.timing.played(played.tick, played.at, played.wait, self.tick);
-            self.entities_lead_changed(lead_change);
+            self.timing.played(played.tick, played.at, played.wait, self.tick);
         }
         let changes_before = self.world.block_change_count();
         let columns: Vec<_> = update.columns.iter().map(|c| c.pos()).collect();
@@ -71,11 +69,8 @@ impl Replica {
         }
         if let Some(inventory) = update.inventory {
             self.server_inventory = inventory;
-            self.server_inventory_includes = update.acknowledged;
         }
-        for change in update.entities {
-            self.server_entity(change, update.tick);
-        }
+        self.server_entities(update.entities, update.tick);
         self.others.next_update();
         for change in update.players {
             self.others.apply(change);
@@ -87,6 +82,7 @@ impl Replica {
         // Last, in the world as the update left it: the server simulates the player in it.
         let blocks: Vec<_> = self.world.block_changes_after(changes_before).iter().map(|c| c.pos).collect();
         self.server_own(update.played, &blocks, &columns);
+        self.redo_unconfirmed();
     }
 
     /// The server's state of a block, as of the local player's actions up to `included`.
@@ -153,15 +149,5 @@ impl Replica {
             }
             self.pending.pop_front();
         }
-        self.redo_inventory();
-    }
-
-    /// The inventory: the server's, with the pending actions it doesn't include redone on top.
-    fn redo_inventory(&mut self) {
-        let mut inventory = self.server_inventory.clone();
-        for pending in self.pending.iter().filter(|p| p.seq > self.server_inventory_includes) {
-            action::redo_on_inventory(&mut inventory, &pending.action, &self.content);
-        }
-        self.player.inventory = inventory;
     }
 }

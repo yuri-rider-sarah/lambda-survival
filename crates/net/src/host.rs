@@ -17,7 +17,7 @@ use crossbeam_channel::Receiver;
 use lambda_engine::entities::{EntityId, EntityState};
 use lambda_engine::inventory::Inventory;
 use lambda_engine::player::{Appearance, PlayerState};
-use lambda_engine::replica::{EntityChange, Played, PlayerChange};
+use lambda_engine::replica::{EntityChange, Played, PlayerChange, state_due};
 use lambda_engine::streaming::{UNLOAD_MARGIN, chunk_at, disc_offsets, in_disc};
 use lambda_engine::{Changes, Control, Engine, PlayerId};
 use lambda_save::codec;
@@ -31,9 +31,6 @@ pub type ServerLink = Link<ServerMessage, ClientMessage>;
 const CHUNKS_PER_TICK: usize = 16;
 /// No more columns are sent to a client while this many bytes wait to go out to it.
 const MAX_BACKLOG: usize = 1 << 20;
-/// Ticks between updates of an entity's state while it changes (10 Hz); clients predict it in
-/// between. Entities are spread over these ticks by id, so they don't all go out together.
-const ENTITY_INTERVAL: u64 = 6;
 
 struct Connection {
     link: ServerLink,
@@ -264,9 +261,10 @@ impl Session {
         update.acknowledged = self.acknowledged;
         update.played = self.played(player.state());
 
-        // Entities in view: new ones at once, the others at a fixed rate while they change.
-        // (Their state isn't sent only when the client's prediction would go wrong: there is
-        // too much that could make it, and a missed case would let the two drift apart.)
+        // Entities in view: new ones at once, the others on their ticks (`state_due`) if they
+        // changed since last sent. (Not when the client's prediction would go wrong: too much
+        // could make it, and a missed case would let the two drift apart. The client knows the
+        // state left out on an entity's tick is the last one sent, and checks it.)
         let entities = engine.entities();
         let visible = |id| entities.get(id).filter(|entity| self.sent.contains(&entity.chunk()));
         self.entities.retain(|&id, _| {
@@ -283,7 +281,7 @@ impl Session {
             match self.entities.get(&id) {
                 None => {}
                 Some(sent) if *sent == state => continue,
-                Some(_) if !(update.tick + id.0).is_multiple_of(ENTITY_INTERVAL) => continue,
+                Some(_) if !state_due(id, update.tick) => continue,
                 Some(_) => {}
             }
             let cause = self.spawned.remove(&id);

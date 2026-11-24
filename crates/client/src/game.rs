@@ -186,7 +186,7 @@ impl Game {
         let breaking = players.iter().map(|(_, a)| a.pose.breaking).chain([player.breaking()]).flatten();
         let cracks = breaking.filter_map(|b| Some((b.pos, b.progress(world)?))).collect();
         let mut scene =
-            Scene { entities: self.session.entities(), players, selection: None, cracks, held: None, hud: None, clock };
+            Scene { items: self.session.items(), players, selection: None, cracks, held: None, hud: None, clock };
         if interface == Interface::Hidden {
             return scene;
         }

@@ -157,13 +157,13 @@ impl ModelPass {
         let mut vertices = Vec::new();
         let shape = world.shape();
         let seconds = (scene.clock / TICKS_PER_SECOND as f64) as f32;
-        for (_, item) in scene.entities.items() {
+        for (_, item) in &scene.items {
             let pos = item.pos();
             let rel = DVec3::new(shape.delta_x_f64(camera.pos.x, pos.x), pos.y - camera.pos.y, pos.z - camera.pos.z);
             if rel.length_squared() > LOOSE_VIEW_DISTANCE * LOOSE_VIEW_DISTANCE {
                 continue;
             }
-            let size = match self.models.get(item.stack.item) {
+            let size = match self.models.get(item.stack().item) {
                 ItemModel::Cube { .. } => LOOSE_BLOCK_SIZE,
                 ItemModel::Sprite { .. } => LOOSE_SPRITE_SIZE,
             };
@@ -173,7 +173,7 @@ impl ModelPass {
             let bob = LOOSE_BOB_HEIGHT * (0.5 + 0.5 * (seconds * LOOSE_BOB_RATE * TAU + phase).sin());
             let center = rel.as_vec3() + Vec3::Z * (size / 2.0 + bob);
             let light = Lighting::at(world, pos + DVec3::Z * ITEM_HALF_SIZE);
-            self.push_model(&mut vertices, item.stack.item, Mat3::from_quat(spin) * size, center, light);
+            self.push_model(&mut vertices, item.stack().item, Mat3::from_quat(spin) * size, center, light);
         }
         self.push_figures(&mut vertices, world, camera, scene);
         let world_end = vertices.len() as u32;

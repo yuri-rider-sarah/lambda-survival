@@ -21,6 +21,9 @@
 //! - `own`: the local player's simulation, recorded and checked against the server's.
 //! - `timing`: how far the client's timeline runs ahead of the server's, and how fast its
 //!   clock runs.
+//! - `entities`: entities predicted on the server's timeline, checked against its states.
+//! - `unconfirmed`: the local player's pending actions and pickups, on top of the server's
+//!   state.
 //! - `playout`: when the server's updates take effect: a jitter buffer.
 //! - `others`: other players, between the last two updates.
 
@@ -30,23 +33,26 @@ mod own;
 mod playout;
 mod server;
 mod timing;
+mod unconfirmed;
 
-pub use entities::EntityChange;
+pub use entities::{EntityChange, state_due};
 pub use others::PlayerChange;
 pub use own::Played;
 pub use server::ServerUpdate;
 
 use crate::action::{Action, Refusal, Sim};
-use crate::entities::{Entities, EntityId};
+use crate::entities::{Entities, EntityId, LooseItem};
 use crate::inventory::{Inventory, InventoryAction};
 use crate::player::{Appearance, Control, Player, PlayerId, PlayerInput, Pose};
 use crate::world::{BlockChange, Changes, World};
+use entities::Predicted;
 use glam::DVec3;
 use lambda_save::PlayerRecord;
 use lambda_world::{Content, WorldShape};
 use others::Others;
 use own::Own;
 use playout::Playout;
+use rustc_hash::FxHashSet;
 use std::collections::VecDeque;
 use timing::Timing;
 
@@ -68,6 +74,8 @@ pub enum Outgoing {
 /// An action not yet acknowledged or rejected.
 struct Pending {
     seq: u32,
+    /// The client tick it came before (it followed the one before that).
+    before: u64,
     action: Action,
     /// The block changes it made, in order.
     blocks: Vec<BlockChange>,
@@ -79,23 +87,24 @@ pub struct Replica {
     content: Content,
     world: World,
     player: Player,
+    /// The controls for the next tick.
+    input: PlayerInput,
     entities: Entities,
     /// The client's clock (ticks).
     tick: u64,
-    /// The player's inventory as the server last sent it, and the last of the local player's
-    /// actions it includes.
+    /// The next tick of the client's to be sent (`tick`, or one more during a tick).
+    unsent: u64,
+    /// The player's inventory as the server last sent it (as of the last update: its
+    /// acknowledged actions and its last played tick).
     server_inventory: Inventory,
-    server_inventory_includes: u32,
     pending: VecDeque<Pending>,
+    /// Items the local player took whole in ticks the server hasn't played (see `unconfirmed`).
+    picked_up: FxHashSet<EntityId>,
     next_seq: u32,
     outgoing: Vec<Outgoing>,
     timing: Timing,
     own: Own,
-    /// Recent states of each loose item, oldest first, for recognising the server's states of
-    /// it (see `server`).
-    entity_history: entities::History,
-    /// How many server states of entities the client hadn't predicted (diagnostics).
-    corrected_entities: u64,
+    predicted: Predicted,
     others: Others,
     playout: Playout,
 }
@@ -115,18 +124,19 @@ impl Replica {
         Self {
             world: World::new(shape, content.blocks.clone()),
             server_inventory: local.inventory.clone(),
-            server_inventory_includes: 0,
+            input: local.input(),
             player: local,
-            entities: Entities::with_ids_from(PROVISIONAL_ENTITY_IDS),
+            entities: Entities::new(PROVISIONAL_ENTITY_IDS, tick),
             content,
             tick,
+            unsent: tick,
             pending: VecDeque::new(),
+            picked_up: FxHashSet::default(),
             next_seq: 1,
             outgoing: Vec::new(),
             timing: Timing::default(),
             own: Own::default(),
-            entity_history: entities::History::default(),
-            corrected_entities: 0,
+            predicted: Predicted::default(),
             others: Others::default(),
             playout: Playout::default(),
         }
@@ -144,8 +154,15 @@ impl Replica {
         &self.player
     }
 
+    /// The predicted entities, as the server will have them before it plays the local player's
+    /// unplayed ticks: including items they have picked up since (see [`items`](Self::items)).
     pub fn entities(&self) -> &Entities {
         &self.entities
+    }
+
+    /// The loose items as shown: without those the local player has picked up.
+    pub fn items(&self) -> impl Iterator<Item = (EntityId, &LooseItem)> {
+        self.entities.items().filter(|(id, _)| !self.picked_up.contains(id))
     }
 
     /// The client's own clock (ticks): steady, unlike [`game_time`](Self::game_time), which
@@ -158,6 +175,7 @@ impl Replica {
     /// keeps pace with the server's (which kept ticking).
     pub fn skip_ticks(&mut self, ticks: u64) {
         self.tick += ticks;
+        self.unsent = self.tick;
         self.timing.skipped(ticks);
         self.outgoing.push(Outgoing::Skip(ticks));
     }
@@ -199,7 +217,7 @@ impl Replica {
 
     /// How many server states of entities the client hadn't predicted (and so corrected).
     pub fn corrected_entities(&self) -> u64 {
-        self.corrected_entities
+        self.predicted.corrections()
     }
 
     /// How many server states of the local player differed from the prediction (and so
@@ -208,24 +226,34 @@ impl Replica {
         self.own.corrections()
     }
 
+    /// Sets the state of the local player's controls, used from the next tick on (as the
+    /// server will: it gets them with that tick, so an action taken before it, such as throwing
+    /// an item, must still see the controls of the last tick).
     pub fn set_input(&mut self, input: PlayerInput) {
-        self.player.set_input(input);
+        self.input = input;
     }
 
-    /// Advances the local player and the entities by one tick. Returns what changed in the
+    /// Advances the entities and the local player by one tick. Returns what changed in the
     /// world, including what the server changed since the last tick.
+    ///
+    /// The order is the server's: it plays back the client's tick C in its tick S, after its
+    /// entities' tick S − 1 and before their tick S; so the entities are brought to the end of
+    /// S − 1 first, and the player picks up items as they are then.
     pub fn tick(&mut self) -> Changes {
+        self.player.set_input(self.input);
         self.playout.tick();
         while let Some(update) = self.playout.due(self.timing.real(self.tick as f64)) {
             self.apply(update);
         }
+        self.advance_entities();
         self.outgoing.push(Outgoing::Tick(self.player.input()));
+        self.unsent = self.tick + 1;
         self.timing.ticked(self.tick);
-        for action in self.simulate_own() {
+        let actions = self.simulate_own();
+        self.redo_unconfirmed();
+        for action in actions {
             let _ = self.act(action);
         }
-        self.entities.predict(&self.world, &self.content);
-        self.record_entity_states();
         self.world.light_for_a_tick();
         self.tick += 1;
         self.world.take_changes()
@@ -249,6 +277,7 @@ impl Replica {
         self.next_seq += 1;
         self.pending.push_back(Pending {
             seq,
+            before: self.unsent,
             action,
             blocks: self.world.block_changes_after(blocks_before).to_vec(),
             entities: (first_entity..self.entities.next_id()).map(EntityId).collect(),

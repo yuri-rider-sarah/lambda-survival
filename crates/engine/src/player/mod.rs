@@ -131,6 +131,11 @@ impl PlayerState {
     pub fn feet(&self) -> DVec3 {
         self.movement.body.pos
     }
+
+    /// Height of the body's box (blocks).
+    pub fn height(&self) -> f64 {
+        self.movement.body.height()
+    }
 }
 
 pub struct Player {

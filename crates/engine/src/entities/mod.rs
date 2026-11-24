@@ -2,11 +2,16 @@
 //! long as it exists. For now loose items (`item`); mobs later.
 //!
 //! Every kind of entity has a **state** ([`EntityState`]): what the server sends clients, and
-//! what a client's prediction is checked against. It holds all a client needs to predict the
-//! entity and draw it, and nothing it doesn't (an item's age, which only the server uses to
-//! despawn it, stays out). Each kind says what a client predicts of it
-//! ([`Entity::predict`], deterministic, so the client and server agree exactly) and what the
-//! server simulates ([`Entity::tick`]).
+//! what a client's prediction is checked against. It holds all of the entity that its
+//! simulation depends on, so a client can predict it exactly from the state, with the same code
+//! (`Entity::step`, deterministic). Times in it are server ticks rather than countdowns, so an
+//! entity at rest keeps the same state. (A kind whose simulation needs what clients can't have
+//! will split its simulation into what clients predict and what only the server does.)
+//!
+//! Entities run on the server's ticks: [`Entities::now`] is the tick under way (on a client,
+//! the server tick its present corresponds to). What happens now (actions spawning entities,
+//! players picking items up at the end of their tick) happens in it, and [`Entities::step`]
+//! ends it.
 //!
 //! A new kind adds a variant to [`Entity`] and [`EntityState`] and its module; the server's
 //! sending, the client's prediction and correction, and spawning by predicted actions work for
@@ -15,8 +20,8 @@
 mod item;
 
 pub use item::{ItemState, LooseItem};
+pub(crate) use item::{picks_up, pickup_reach};
 
-use crate::player::Player;
 use crate::world::World;
 use lambda_world::{ChunkPos, Content};
 use rustc_hash::FxHashMap;
@@ -76,33 +81,32 @@ impl Entity {
         *self = Self::new(state, self.seed());
     }
 
-    /// One tick of what a client predicts of it.
-    fn predict(&mut self, world: &World, content: &Content) {
+    /// Simulates it through tick `tick`. Returns whether it is still there.
+    fn step(&mut self, world: &World, content: &Content, tick: u64) -> bool {
         match self {
-            Self::Item(item) => item.step(world, content),
-        }
-    }
-
-    /// One tick on the server. Returns whether it is still there.
-    fn tick(&mut self, world: &World, content: &Content, players: &mut [Player]) -> bool {
-        match self {
-            Self::Item(item) => item.tick(world, content, players),
+            Self::Item(item) => item.step(world, content, tick),
         }
     }
 }
 
 /// The entities in an engine.
-#[derive(Default)]
 pub struct Entities {
     entities: FxHashMap<EntityId, Entity>,
     next_id: u64,
+    /// The server tick under way.
+    now: u64,
 }
 
 impl Entities {
-    /// Entities spawned here get ids from `first` up (so a predicting engine's provisional ones
-    /// don't clash with the server's).
-    pub(crate) fn with_ids_from(first: u64) -> Self {
-        Self { entities: FxHashMap::default(), next_id: first }
+    /// No entities yet, with tick `now` under way. Entities spawned here get ids from `first`
+    /// up (so a predicting engine's provisional ones don't clash with the server's).
+    pub(crate) fn new(first: u64, now: u64) -> Self {
+        Self { entities: FxHashMap::default(), next_id: first, now }
+    }
+
+    /// The server tick under way: what happens now happens in it.
+    pub fn now(&self) -> u64 {
+        self.now
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (EntityId, &Entity)> {
@@ -116,6 +120,10 @@ impl Entities {
 
     pub fn get(&self, id: EntityId) -> Option<&Entity> {
         self.entities.get(&id)
+    }
+
+    fn get_mut(&mut self, id: EntityId) -> Option<&mut Entity> {
+        self.entities.get_mut(&id)
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -158,22 +166,20 @@ impl Entities {
         self.entities.remove(&id);
     }
 
-    /// One tick on the server: entities act, move, and go (an item picked up or despawned).
-    pub(crate) fn tick(&mut self, world: &World, content: &Content, players: &mut [Player]) {
-        self.entities.retain(|_, entity| entity.tick(world, content, players));
+    /// Ends the tick under way: every entity is simulated through it.
+    pub(crate) fn step(&mut self, world: &World, content: &Content) {
+        let tick = self.now;
+        self.entities.retain(|_, entity| entity.step(world, content, tick));
+        self.now += 1;
     }
 
-    /// One tick of what a client predicts of all of them.
-    pub(crate) fn predict(&mut self, world: &World, content: &Content) {
-        for entity in self.entities.values_mut() {
-            entity.predict(world, content);
-        }
-    }
-
-    /// One tick of what a client predicts of one of them.
-    pub(crate) fn predict_one(&mut self, id: EntityId, world: &World, content: &Content) {
-        if let Some(entity) = self.entities.get_mut(&id) {
-            entity.predict(world, content);
+    /// Simulates one entity through tick `tick` (a client bringing the server's state of it
+    /// up to the present).
+    pub(crate) fn step_one(&mut self, id: EntityId, world: &World, content: &Content, tick: u64) {
+        if let Some(entity) = self.entities.get_mut(&id)
+            && !entity.step(world, content, tick)
+        {
+            self.entities.remove(&id);
         }
     }
 }

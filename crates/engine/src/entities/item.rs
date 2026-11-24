@@ -1,11 +1,11 @@
 //! Loose items in the world: thrown by players, or dropped at their feet when something doesn't
 //! fit in their inventory. They fall and slide ([`step_item`]), are picked up by players who
-//! walk over them, and despawn after a while. Clients predict their motion; picking up and
-//! despawning are the server's.
+//! walk over them (at the end of the player's tick: see [`Entities::pick_up`]), and despawn
+//! after a while. Clients predict all of it.
 //!
 //! Loose items aren't saved yet: they are lost when the engine stops.
 
-use super::{Entities, Entity};
+use super::{Entities, Entity, EntityId};
 use crate::physics::{BlockSource, ItemBody, PLAYER_HALF_WIDTH, step_item};
 use crate::player::{Player, Pose};
 use crate::world::World;
@@ -34,42 +34,41 @@ const SUPPORT_SEARCH_DEPTH: f64 = 0.01;
 const THROW_HEIGHT_BELOW_EYES: f64 = 0.3;
 
 pub struct LooseItem {
-    pub stack: ItemStack,
     /// X is kept canonical.
-    body: ItemBody,
-    /// Ticks since it appeared (on the server).
-    age: u64,
-    /// Ticks left before it can be picked up (on the server).
-    pickup_delay: u64,
+    state: ItemState,
     /// See [`Entity::seed`](super::Entity::seed).
     seed: u64,
 }
 
-/// What clients are told about a loose item.
+/// What clients are told about a loose item: all of it, so clients predict it whole. When it
+/// can be picked up and when it despawns are server ticks, not countdowns, so the state of an
+/// item lying still doesn't change.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ItemState {
     pub stack: ItemStack,
     pub body: ItemBody,
+    /// The first tick it can be picked up in.
+    pub pickup_at: u64,
+    /// The tick at the end of which it despawns.
+    pub despawn_at: u64,
 }
 
 impl LooseItem {
-    /// An item that can be picked up `pickup_delay` ticks from now.
-    fn spawned(state: ItemState, pickup_delay: u64, seed: u64) -> Self {
-        Self { stack: state.stack, body: state.body, age: 0, pickup_delay, seed }
-    }
-
-    /// An item in the state the server sent.
     pub(super) fn new(state: ItemState, seed: u64) -> Self {
-        Self::spawned(state, 0, seed)
+        Self { state, seed }
     }
 
     pub(super) fn state(&self) -> ItemState {
-        ItemState { stack: self.stack, body: self.body }
+        self.state
+    }
+
+    pub fn stack(&self) -> ItemStack {
+        self.state.stack
     }
 
     /// Bottom centre of the item's box. X is canonical.
     pub fn pos(&self) -> DVec3 {
-        self.body.pos
+        self.state.body.pos
     }
 
     pub fn seed(&self) -> u64 {
@@ -78,13 +77,24 @@ impl LooseItem {
 
     /// Where it is and how it moves.
     pub fn body(&self) -> ItemBody {
-        self.body
+        self.state.body
     }
 
     /// The column the item is in.
     pub fn chunk(&self) -> ChunkPos {
-        let p = self.body.pos;
+        let p = self.state.body.pos;
         ChunkPos::new((p.x.floor() as i32) >> CHUNK_SHIFT, (p.y.floor() as i32) >> CHUNK_SHIFT)
+    }
+
+    /// Moves the item through tick `tick`, if its column is loaded. Returns whether it is still
+    /// there (it despawns at the end of its last tick).
+    pub(super) fn step(&mut self, world: &World, content: &Content, tick: u64) -> bool {
+        if world.is_loaded(self.chunk()) {
+            let body = &mut self.state.body;
+            step_item(body, TICK_DURATION.as_secs_f64(), world, &content.blocks);
+            body.pos.x = world.shape().wrap_x_f64(body.pos.x);
+        }
+        tick < self.state.despawn_at
     }
 }
 
@@ -123,45 +133,51 @@ impl Entities {
 
     fn spawn_item(&mut self, shape: WorldShape, stack: ItemStack, pos: DVec3, vel: DVec3) {
         let pos = DVec3::new(shape.wrap_x_f64(pos.x), pos.y, pos.z);
-        let state = ItemState { stack, body: ItemBody::new(pos, vel) };
-        self.spawn(|seed| Entity::Item(LooseItem::spawned(state, PICKUP_DELAY, seed)));
+        let state = ItemState {
+            stack,
+            body: ItemBody::new(pos, vel),
+            pickup_at: self.now() + PICKUP_DELAY,
+            despawn_at: self.now() + ITEM_LIFETIME,
+        };
+        self.spawn(|seed| Entity::Item(LooseItem::new(state, seed)));
     }
-}
 
-impl LooseItem {
-    /// One tick on the server: moves, lets players pick it up, and ages. Returns whether it is
-    /// still there.
-    pub(super) fn tick(&mut self, world: &World, content: &Content, players: &mut [Player]) -> bool {
-        let shape = world.shape();
-        self.age += 1;
-        self.pickup_delay = self.pickup_delay.saturating_sub(1);
-        self.step(world, content);
-        if self.pickup_delay == 0 {
-            for player in players.iter_mut().filter(|p| can_pick_up(shape, &p.pose(), self.body.pos)) {
-                match player.give(self.stack, &content.items) {
-                    Some(rest) => self.stack = rest,
-                    None => return false,
-                }
+    /// The items `player` picks up at the end of their tick (in the tick under way): those
+    /// that [`picks_up`] says, in order of id (so every engine agrees which go first when the
+    /// inventory fills), as much of each as fits.
+    pub(crate) fn pick_up(&mut self, player: &mut Player, content: &Content, shape: WorldShape) {
+        let (now, pose) = (self.now(), player.pose());
+        let (feet, height) = (pose.feet, pose.body.height());
+        let mut reachable: Vec<EntityId> = self
+            .items()
+            .filter(|(_, item)| picks_up(shape, feet, height, &item.state, now))
+            .map(|(id, _)| id)
+            .collect();
+        reachable.sort_unstable_by_key(|id| id.0);
+        for id in reachable {
+            let Some(Entity::Item(item)) = self.get_mut(id) else { continue };
+            match player.give(item.state.stack, &content.items) {
+                Some(rest) => item.state.stack = rest,
+                None => self.remove(id),
             }
         }
-        self.age < ITEM_LIFETIME
-    }
-
-    /// Moves the item one tick, if its column is loaded (what clients predict).
-    pub(super) fn step(&mut self, world: &World, content: &Content) {
-        if world.is_loaded(self.chunk()) {
-            step_item(&mut self.body, TICK_DURATION.as_secs_f64(), world, &content.blocks);
-            self.body.pos.x = world.shape().wrap_x_f64(self.body.pos.x);
-        }
     }
 }
 
-/// Whether a player is close enough to an item at `pos` to pick it up.
-fn can_pick_up(shape: WorldShape, pose: &Pose, pos: DVec3) -> bool {
-    let reach = PLAYER_HALF_WIDTH + PICKUP_REACH_HORIZONTAL;
-    let dx = shape.delta_x_f64(pose.feet.x, pos.x);
-    let dy = pos.y - pose.feet.y;
-    let bottom = pose.feet.z - PICKUP_REACH_VERTICAL;
-    let top = pose.feet.z + pose.body.height() + PICKUP_REACH_VERTICAL;
-    dx.abs() <= reach && dy.abs() <= reach && (bottom..=top).contains(&pos.z)
+/// Whether a player whose feet are at `feet`, with a body `height` tall, picks up `item` (if
+/// there is room for it) at the end of a tick of theirs played in server tick `now`: whether it
+/// can be picked up yet, and is within reach of their box.
+pub(crate) fn picks_up(shape: WorldShape, feet: DVec3, height: f64, item: &ItemState, now: u64) -> bool {
+    let (min, max) = pickup_reach(height);
+    let pos = item.body.pos;
+    let d = DVec3::new(shape.delta_x_f64(feet.x, pos.x), pos.y - feet.y, pos.z - feet.z);
+    item.pickup_at <= now && d.cmpge(min).all() && d.cmple(max).all()
+}
+
+/// Where (relative to their feet) a player with a body `height` tall reaches items to pick
+/// up: the corners of a box.
+pub(crate) fn pickup_reach(height: f64) -> (DVec3, DVec3) {
+    let horizontal = PLAYER_HALF_WIDTH + PICKUP_REACH_HORIZONTAL;
+    let min = DVec3::new(-horizontal, -horizontal, -PICKUP_REACH_VERTICAL);
+    (min, DVec3::new(horizontal, horizontal, height + PICKUP_REACH_VERTICAL))
 }
