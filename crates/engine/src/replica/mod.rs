@@ -18,15 +18,14 @@
 //!
 //! - `server`: applying the server's updates: confirming or correcting predictions.
 //! - `own`: the local player's simulation, recorded and checked against the server's.
-//! - `lead`: how far the client's timeline runs ahead of the server's.
-//! - `pace`: how fast the client's clock runs.
+//! - `timing`: how far the client's timeline runs ahead of the server's, and how fast its
+//!   clock runs.
 //! - `others`: other players, played back through a jitter buffer.
 
-mod lead;
 mod others;
 mod own;
-mod pace;
 mod server;
+mod timing;
 
 pub use others::PlayerChange;
 pub use own::Played;
@@ -41,12 +40,11 @@ use crate::world::{BlockChange, Changes, World};
 use glam::DVec3;
 use lambda_save::PlayerRecord;
 use lambda_world::{Content, WorldShape};
-use lead::Lead;
 use others::Others;
 use own::Own;
-use pace::Pace;
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
+use timing::Timing;
 
 /// Provisional items (spawned by the local player's unconfirmed actions) get ids from here up,
 /// clear of the server's.
@@ -87,8 +85,7 @@ pub struct Replica {
     pending: VecDeque<Pending>,
     next_seq: u32,
     outgoing: Vec<Outgoing>,
-    lead: Lead,
-    pace: Pace,
+    timing: Timing,
     own: Own,
     /// Recent states of each loose item, oldest first, for recognising the server's states of
     /// it (see `server`).
@@ -121,8 +118,7 @@ impl Replica {
             pending: VecDeque::new(),
             next_seq: 1,
             outgoing: Vec::new(),
-            lead: Lead::default(),
-            pace: Pace::default(),
+            timing: Timing::default(),
             own: Own::default(),
             item_history: FxHashMap::default(),
             corrected_items: 0,
@@ -156,18 +152,20 @@ impl Replica {
     /// keeps pace with the server's (which kept ticking).
     pub fn skip_ticks(&mut self, ticks: u64) {
         self.tick += ticks;
+        self.timing.skipped(ticks);
         self.outgoing.push(Outgoing::Skip(ticks));
     }
 
-    /// How fast the client's clock should run (1 is real time): a little slower while the
-    /// server holds its ticks longer than it needs to (see `pace`).
+    /// How fast the client's clock should run (1 is real time): a little faster or slower to
+    /// keep the time its ticks wait at the server short but enough for jitter (see `timing`).
     pub fn pace(&self) -> f64 {
-        self.pace.rate()
+        self.timing.rate()
     }
 
-    /// The server's game time (ticks) that the client's present corresponds to.
+    /// The server's game time (ticks) that the client's present corresponds to: when the
+    /// server will play back the tick the client simulates now.
     pub fn game_time(&self) -> u64 {
-        (self.tick as i64 + self.lead.get()).max(0) as u64
+        (self.tick as i64 + self.timing.lead()).max(0) as u64
     }
 
     /// The other players in view as shown at client time `clock` (ticks, fractional between
@@ -205,6 +203,7 @@ impl Replica {
     /// world, including what the server changed since the last tick.
     pub fn tick(&mut self) -> Changes {
         self.outgoing.push(Outgoing::Tick(self.player.input()));
+        self.timing.ticked(self.tick);
         for action in self.simulate_own() {
             let _ = self.act(action);
         }

@@ -588,15 +588,22 @@ roughly the upload latency plus a margin.
   server's state and re-simulates forward to the present.
 - The lead the client sees is the upload latency plus how long the server holds its ticks
   before playing them back (Players). The server never plays back faster than real time, so
-  that hold only grows by itself (a pause when a tick is late). It shrinks through the
-  client: while the server reports that every recent tick waited longer than needed, the
-  client runs its clock slightly slow (as in Overwatch's input-buffer control), so its ticks
-  arrive later.
-- **Lead management:** the estimate follows the recent *minimum* (over a short window, about
-  a second) plus a jitter margin, so a latency spike stops affecting it as soon as the spike
-  ends. Small changes are slewed; large ones jump (re-simulating the predicted objects
-  affected). Look at established schemes before implementing (Overwatch's input-buffer
-  control, NTP-style minimum filtering).
+  the lead (counted in tick numbers) only rises, when playback pauses because a tick hadn't
+  arrived, and doesn't fall back by itself after a latency spike.
+- **Lead:** exact, not estimated: each played tick reports the server tick it was played at,
+  and the lead is the latest such difference. It changes only at a pause (or when the client's
+  clock skips ahead after a stall), and then the client brings the predicted objects forward
+  by the change.
+- **Pace** (as in Overwatch's input-buffer control): the client keeps the time its ticks
+  wait at the server short but enough for jitter, by running its clock slightly faster or
+  slower than real time. Faster while the delay to the server rises, so its ticks set out
+  sooner and playback doesn't pause; slower after the delay fell, so they don't wait longer
+  than needed. A sudden rise larger than the margin still pauses playback once: the server
+  can't play a tick it hasn't received, and it doesn't extrapolate. The server's reports are a
+  round trip old, so the client corrects them by how much its pace has moved its clock since
+  it sent that tick (otherwise the control overshoots and oscillates).
+- The delay from the server to the client doesn't affect the lead or the pace (both are
+  measured at the server); it only delays what the client sees of the server's state.
 - Game time (day/night) uses the server's clock through the same mapping.
 
 ### Players
@@ -700,7 +707,7 @@ else can predict.
   `Update` per tick: columns (in the save format, which names its blocks), unloaded columns,
   block changes, the inventory if it changed, item changes, the rejected actions, the last
   action processed, and how far the client's ticks have been played back (`Played`: the
-  client tick, the server tick it was played at, how long it waited beyond the margin, and
+  client tick, the server tick it was played at, how long it waited there, and
   the player's `PlayerState` there, if it changed since last sent).
 - **Protocol version:** released versions count up from 1; between releases, every commit
   that changes the messages picks a new number from 2³¹ up (development builds), so builds
@@ -731,7 +738,7 @@ else can predict.
   it has arrived (`Engine::play`: the player simulated with its controls), then the actions
   after it, up to the next tick. When the next tick hasn't arrived, playback pauses, and
   resumes once that tick has waited 2 ticks (`PLAYBACK_MARGIN`). Each played tick's
-  `surplus` is how long it waited beyond that margin. A client more than 600 ticks ahead of
+  `wait` is how long it waited between arriving and being played. A client more than 600 ticks ahead of
   playback is disconnected.
 - **Hands checked by simulation:** `Player::simulate` (movement, then hands) is the one way a
   player's tick is simulated, on every engine. The breaking and placing the hands did are kept
@@ -746,18 +753,22 @@ else can predict.
   The recorded ticks are also simulated again (without counting a correction) when an update
   changes blocks, or brings columns, within reach plus the player's height (along each axis)
   of where the player was in any of them.
-- **Pace** (`replica::pace`): while the least `surplus` over the last 2 s is above 0, the
-  client's clock runs at 95% (`Replica::pace`, which `Remote` and the interface's tick
-  accumulator follow).
+- **Pace** (`replica::timing`): the replica remembers, for each tick it sends, how far pacing
+  has moved its clock from real time (`drift`). Each `Played` then gives a sample of the delay
+  to the server without the drift (arrival tick − client tick − drift then). The next tick's
+  wait is predicted as lead − drift now − the largest delay of the last 2 s; the clock runs at
+  1 − 2% of the difference from a 2-tick target per tick, within ±5%, and at real time within
+  half a tick of it (`Replica::pace`, which `Remote` and the interface's tick accumulator
+  follow).
 - **Controls** are sanitised when set (`PlayerInput::sanitized`: axes within ±1, the look
   finite, the pitch within ±90°), on every engine, so a client's prediction sees what the
   server sees. Flight is a control (`MoveInput::fly`, level-triggered: the mode switches at
   the start of the next tick), so it is predicted and played back like movement. Placing the
   player (`--pos`) only works on an engine of our own; on a server, teleports are the
   server's (`Player::place_eye` on its engine).
-- **Lead:** sampled from every `Played` (the client tick against the server tick it was
-  played at); the estimate is the minimum over the last second plus 2 ticks. The client's
-  game time is its tick plus the lead.
+- **Lead:** the latest `Played`'s server tick less its client tick. The client's game time
+  is its tick plus the lead. When the lead rises (a pause, or the first `Played`), the
+  client's loose items are simulated forward by the rise (at most 60 ticks).
 - **Items** are deterministic, and the client simulates them with the same physics and world,
   so the server's state of an item is normally one the client's simulation already went
   through. The replica keeps each item's recent states (up to 120, recorded only while it
@@ -815,8 +826,6 @@ else can predict.
     them.
   - The rate of item updates isn't configurable, and one tick's block changes aren't grouped
     by column.
-  - The lead is used as estimated, without smoothing (it jumps when it changes, e.g. with the
-    network's latency).
   - Moving items' states are sent at 10 Hz even though clients predict them (they could be
     sent only when something disturbs an item).
   - Pickups and despawning aren't predicted (items vanish when the server says so).

@@ -302,7 +302,7 @@ impl Session {
             return None;
         }
         let state = (last.map(|(_, s)| s) != Some(state)).then_some(state);
-        Some(Played { tick: played.tick, at: played.at, surplus: played.surplus, state })
+        Some(Played { tick: played.tick, at: played.at, wait: played.wait, state })
     }
 
     /// What changed about the other players in view.

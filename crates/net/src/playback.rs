@@ -8,8 +8,9 @@
 //! resumes once that tick has waited [`PLAYBACK_MARGIN`], so that a little jitter in the
 //! arrivals doesn't pause it again at once.
 //!
-//! How long each tick waited beyond the margin is reported to the client, which slows its clock
-//! while the queue is longer than it needs to be (see `lambda_engine::replica`'s `pace`).
+//! How long each tick waited is reported to the client, which runs its clock a little faster or
+//! slower to keep that wait short but enough for jitter (see `lambda_engine::replica`'s
+//! `timing`).
 
 use crate::protocol::InputEvent;
 use lambda_engine::{Action, PlayerInput};
@@ -39,8 +40,8 @@ pub(crate) struct PlayedTick {
     pub tick: u64,
     /// The server tick it was played at.
     pub at: u64,
-    /// How many ticks longer than [`PLAYBACK_MARGIN`] it waited.
-    pub surplus: i64,
+    /// How many ticks it waited between arriving and being played.
+    pub wait: u64,
 }
 
 pub(crate) struct Playback {
@@ -100,8 +101,7 @@ impl Playback {
                 InputEvent::Action { seq, action } => steps.push(Step::Action { seq, action }),
             }
             if matches!(event, InputEvent::Tick(_) | InputEvent::Same) {
-                let surplus = (now - arrived) as i64 - PLAYBACK_MARGIN as i64;
-                self.played = Some(PlayedTick { tick: self.next_tick, at: now, surplus });
+                self.played = Some(PlayedTick { tick: self.next_tick, at: now, wait: now - arrived });
                 self.next_tick += 1;
                 self.queued_ticks -= 1;
                 self.running = true;
@@ -147,10 +147,10 @@ mod tests {
         assert!(p.steps(11).is_empty());
         let steps = p.steps(12);
         assert!(matches!(steps[..], [Step::Tick(c), Step::Action { seq: 2, .. }] if c == controls(1.0)), "{steps:?}");
-        assert_eq!(p.played(), Some(PlayedTick { tick: 100, at: 12, surplus: 0 }));
+        assert_eq!(p.played(), Some(PlayedTick { tick: 100, at: 12, wait: 2 }));
         let steps = p.steps(13);
         assert!(matches!(steps[..], [Step::Tick(c), Step::Action { seq: 3, .. }] if c == controls(1.0)), "{steps:?}");
-        assert_eq!(p.played(), Some(PlayedTick { tick: 101, at: 13, surplus: 1 }));
+        assert_eq!(p.played(), Some(PlayedTick { tick: 101, at: 13, wait: 3 }));
     }
 
     #[test]
@@ -174,7 +174,7 @@ mod tests {
             assert_eq!(p.steps(now).len(), 1);
         }
         assert!(p.steps(16).is_empty());
-        assert_eq!(p.played(), Some(PlayedTick { tick: 11, at: 15, surplus: 0 }));
+        assert_eq!(p.played(), Some(PlayedTick { tick: 11, at: 15, wait: 2 }));
     }
 
     #[test]

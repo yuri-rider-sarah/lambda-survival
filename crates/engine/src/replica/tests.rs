@@ -61,7 +61,7 @@ fn by_hands(r: &mut Replica, action: Action) -> Result<(), Refusal> {
 
 /// What the server says it played back: client tick `tick`, with the player in `state`.
 fn played(tick: u64, state: Option<PlayerState>) -> ServerUpdate {
-    ServerUpdate { played: Some(Played { tick, at: tick + 4, surplus: 0, state }), ..ServerUpdate::default() }
+    ServerUpdate { played: Some(Played { tick, at: tick + 4, wait: 2, state }), ..ServerUpdate::default() }
 }
 
 #[test]
@@ -204,7 +204,7 @@ fn items_are_corrected_only_when_mispredicted() {
         items: vec![ItemChange::Added { id, stack, body: start, cause: None }],
         ..update(0)
     });
-    let ahead = 110 - (104 - r.lead.get());
+    let ahead = 110 - (104 - r.timing.lead());
     let simulate = |r: &Replica, body: &mut ItemBody, ticks: i64| {
         for _ in 0..ticks {
             step_item(body, dt(), &r.world, &r.content.blocks);

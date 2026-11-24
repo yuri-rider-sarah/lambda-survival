@@ -2,8 +2,8 @@
 //! it. Each tick applies what the server sent, advances the replica, and sends what the player
 //! did: the tick's controls and actions.
 //!
-//! The client's clock keeps pace with real time, as the server's does, except while the
-//! server holds the client's ticks longer than it needs to: then it runs a little slow
+//! The client's clock keeps pace with real time, as the server's does, running a little faster
+//! or slower to keep its ticks' wait at the server short but enough for jitter
 //! ([`Replica::pace`]). If it falls behind (a stall, or ticks dropped to catch up), it skips
 //! ahead, telling the server.
 

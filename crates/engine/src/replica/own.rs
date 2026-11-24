@@ -45,9 +45,9 @@ pub struct Played {
     pub tick: u64,
     /// The server tick it was played at.
     pub at: u64,
-    /// How many ticks longer than the server's margin its controls waited there before being
-    /// played: if this stays above 0, the client sends its ticks earlier than it needs to.
-    pub surplus: i64,
+    /// How many ticks its controls waited at the server before being played (from the server
+    /// tick they arrived at).
+    pub wait: u64,
     /// The player's state after that tick (including any change the server made since, such as
     /// a teleport), or `None` if it is the same as last sent.
     pub state: Option<PlayerState>,

@@ -79,8 +79,8 @@ impl Replica {
     /// Applies an update from the server.
     pub fn apply(&mut self, update: ServerUpdate) {
         if let Some(played) = update.played {
-            self.lead.sample(played.tick, played.at, self.tick);
-            self.pace.sample(played.surplus, self.tick);
+            let lead_change = self.timing.played(played.tick, played.at, played.wait, self.tick);
+            self.items_lead_changed(lead_change);
         }
         let changes_before = self.world.block_change_count();
         let columns: Vec<_> = update.columns.iter().map(|c| c.pos()).collect();
@@ -237,7 +237,7 @@ impl Replica {
         }
         self.corrected_items += 1;
         // Simulated forward to the present, recording the states it goes through.
-        let ticks = (self.tick as i64 - (server_tick as i64 - self.lead.get())).clamp(0, MAX_CATCH_UP);
+        let ticks = (self.tick as i64 - (server_tick as i64 - self.timing.lead())).clamp(0, MAX_CATCH_UP);
         let history = self.item_history.entry(id).or_default();
         history.clear();
         history.push_back(body);
@@ -245,6 +245,16 @@ impl Replica {
         for _ in 0..ticks {
             item.step(&self.world, &self.content);
             push_capped(history, item.body());
+        }
+    }
+
+    /// The lead changed by `change` ticks: playback paused (or the lead was learned), so the
+    /// server's items are that many ticks further along for each of the client's ticks than
+    /// before. The client's predictions of them are brought forward as far.
+    fn items_lead_changed(&mut self, change: i64) {
+        for _ in 0..change.clamp(0, MAX_CATCH_UP) {
+            self.items.tick_motion(&self.world, &self.content);
+            self.record_item_motion();
         }
     }
 
