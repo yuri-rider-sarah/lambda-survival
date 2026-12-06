@@ -2,16 +2,19 @@
 //! planet's layers, or (with `--out` or `--probe`) PNGs and cell values from the command line.
 //!
 //! - `layer`: the layers and their colours.
+//! - `picture`: pictures of the map, for the window and for PNGs.
 //! - `rivers`: rivers as line segments.
 //! - `gui`: the interactive viewer.
 
 mod gui;
 mod layer;
+mod picture;
 mod rivers;
 
 use anyhow::{Context, bail};
 use lambda_save::WorldSave;
-use lambda_world::{Content, WorldShape};
+use lambda_world::block::BlockTextures;
+use lambda_world::{BlockRegistry, BlockState, Content, WorldShape};
 use lambda_worldgen::planet::{CELL_SIZE, Planet};
 use lambda_worldgen::{GenParams, Generator};
 use layer::{Layer, layer_names};
@@ -37,10 +40,56 @@ pub enum Source {
     Seed(u64, WorldShape),
 }
 
-/// A planet and the generator over it (for the surface's exact heights).
+/// A planet and the generator over it (for the surface's exact heights and blocks).
 pub struct Loaded {
     pub planet: Arc<Planet>,
     pub generator: Generator,
+    pub blocks: Arc<BlockRegistry>,
+    /// Each block state's colour seen from above (its top face's texture, averaged).
+    pub block_colors: Vec<[u8; 3]>,
+}
+
+/// Where block textures are (this is a development tool, run from the workspace).
+const BLOCK_TEXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/textures/block");
+/// Colour of blocks whose texture can't be read.
+const MISSING_COLOR: [u8; 3] = [255, 0, 255];
+
+/// Each block state's colour seen from above.
+fn block_colors(blocks: &BlockRegistry) -> Vec<[u8; 3]> {
+    let mut by_texture = std::collections::HashMap::new();
+    (0..blocks.state_count())
+        .map(|i| {
+            let top = match &blocks.def_of(BlockState::from_raw(i as u16)).textures {
+                BlockTextures::All(t)
+                | BlockTextures::Column { end: t, .. }
+                | BlockTextures::TopBottomSide { top: t, .. } => t,
+                BlockTextures::None => return MISSING_COLOR,
+            };
+            *by_texture
+                .entry(top.clone())
+                .or_insert_with(|| average_color(&format!("{BLOCK_TEXTURES}/{top}.png")).unwrap_or(MISSING_COLOR))
+        })
+        .collect()
+}
+
+/// The average colour of a PNG's opaque pixels.
+fn average_color(path: &str) -> Option<[u8; 3]> {
+    let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).ok()?));
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let channels = info.color_type.samples();
+    let (mut sum, mut n) = ([0u64; 3], 0u64);
+    for px in buf[..info.buffer_size()].chunks(channels) {
+        if channels == 4 && px[3] == 0 || channels < 3 {
+            continue;
+        }
+        for k in 0..3 {
+            sum[k] += px[k] as u64;
+        }
+        n += 1;
+    }
+    (n > 0).then(|| sum.map(|v| (v / n) as u8))
 }
 
 impl Source {
@@ -59,7 +108,7 @@ impl Source {
         };
         let planet = Arc::new(planet);
         let generator = Generator::new(params, planet.clone(), &content.blocks)?;
-        Ok(Loaded { planet, generator })
+        Ok(Loaded { planet, generator, block_colors: block_colors(&content.blocks), blocks: content.blocks })
     }
 }
 
@@ -145,17 +194,10 @@ fn main() -> anyhow::Result<()> {
         bail!("the image would be {width} × {height} pixels");
     }
     let rivers = rivers::segments(planet);
-    for layer in &args.layers {
-        let mut pixels = Vec::with_capacity((width * height * 3) as usize);
-        // North at the top.
-        for row in 0..height {
-            let y = y1 - (row as f64 + 0.5) * args.scale;
-            for col in 0..width {
-                let x = x0 + (col as f64 + 0.5) * args.scale;
-                pixels.extend_from_slice(&layer.color(planet, x, y));
-            }
-        }
-        if layer.shows_rivers() {
+    for &layer in &args.layers {
+        let first = [x0 + 0.5 * args.scale, y1 - 0.5 * args.scale];
+        let mut pixels = picture::area(&loaded, layer, [width as usize, height as usize], first, args.scale);
+        if picture::draws_rivers(layer, args.scale) {
             let circumference = shape.circumference_blocks() as f64;
             rivers::draw(&mut pixels, (width, height), [x0, y0, x1, y1], args.scale, &rivers, circumference);
         }

@@ -1,8 +1,8 @@
 //! The interactive viewer: the map with a side panel to pick the layer, a legend, and what is
 //! under the pointer or at a pinned place, with its position for the game's `--pos`.
 //!
-//! Drag to pan, scroll to zoom, click to pin a place; keys 1–9 and 0 pick layers, R toggles
-//! rivers.
+//! Drag to pan, scroll to zoom, click to pin a place; keys 1–9 and 0 pick the first ten
+//! layers, R toggles rivers.
 //!
 //! - `render`: the map's pictures.
 //! - `info`: what the viewer says about a place.
@@ -12,13 +12,12 @@ mod render;
 
 use crate::layer::{Layer, Legend};
 use crate::rivers::{self, Segment};
-use crate::{Loaded, Source};
+use crate::{Loaded, Source, picture};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use info::Place;
 use lambda_worldgen::WorldGenerator;
 use lambda_worldgen::planet::CELL_SIZE;
-use render::{Detail, Request};
-use std::collections::HashMap;
+use render::{Detail, Request, WorldTextures};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
@@ -83,7 +82,7 @@ struct App {
 struct Map {
     loaded: Arc<Loaded>,
     rivers: Vec<Segment>,
-    textures: HashMap<Layer, egui::TextureHandle>,
+    textures: WorldTextures,
     detail: Detail,
 }
 
@@ -130,7 +129,7 @@ impl App {
                 let loaded = Arc::new(loaded);
                 self.map = Some(Map {
                     rivers: rivers::segments(&loaded.planet),
-                    textures: HashMap::new(),
+                    textures: WorldTextures::new(loaded.clone(), ctx.clone()),
                     detail: Detail::new(loaded.clone(), ctx.clone()),
                     loaded,
                 });
@@ -188,7 +187,8 @@ impl App {
         ui.separator();
         ui.label("Layer");
         for (k, layer) in Layer::ALL.into_iter().enumerate() {
-            ui.radio_value(&mut self.layer, layer, format!("{}  {}", (k + 1) % 10, layer.name()));
+            let key = if k < 10 { format!("{}", (k + 1) % 10) } else { " ".to_owned() };
+            ui.radio_value(&mut self.layer, layer, format!("{key}  {}", layer.name()));
         }
         ui.checkbox(&mut self.rivers, "Rivers (R)");
         ui.separator();
@@ -282,21 +282,30 @@ impl App {
         }
 
         // The whole world, once per copy around the cylinder in view.
-        let texture = map.textures.entry(self.layer).or_insert_with(|| {
-            let image = render::world_image(&map.loaded, self.layer);
-            ctx.load_texture(self.layer.name(), image, egui::TextureOptions::LINEAR)
-        });
         let (south, north) = (shape.min_block_y() as f64, shape.max_block_y() as f64);
         let left = to_world(rect, self.centre, self.scale, rect.left_top())[0];
         let right = to_world(rect, self.centre, self.scale, rect.right_top())[0];
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-        for k in (left / circumference).floor() as i64..=(right / circumference).floor() as i64 {
-            let x0 = k as f64 * circumference;
-            let r = Rect::from_min_max(
-                to_screen(rect, self.centre, self.scale, [x0, north]),
-                to_screen(rect, self.centre, self.scale, [x0 + circumference, south]),
-            );
-            painter.image(texture.id(), r, uv, Color32::WHITE);
+        match map.textures.get(self.layer) {
+            Some(texture) => {
+                for k in (left / circumference).floor() as i64..=(right / circumference).floor() as i64 {
+                    let x0 = k as f64 * circumference;
+                    let r = Rect::from_min_max(
+                        to_screen(rect, self.centre, self.scale, [x0, north]),
+                        to_screen(rect, self.centre, self.scale, [x0 + circumference, south]),
+                    );
+                    painter.image(texture.id(), r, uv, Color32::WHITE);
+                }
+            }
+            None => {
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "Drawing the map…",
+                    egui::FontId::proportional(18.0),
+                    Color32::WHITE,
+                );
+            }
         }
 
         // Zoomed in: a detailed picture of the view.
@@ -311,7 +320,7 @@ impl App {
             }
         });
         map.detail.update(&ctx, wanted);
-        let surface_shown = if let Some((r, texture)) = &map.detail.shown
+        if let Some((r, texture)) = &map.detail.shown
             && wanted.is_some_and(|w| w.layer == r.layer)
         {
             let top_left = [r.corner[0], r.corner[1]];
@@ -324,12 +333,9 @@ impl App {
                 to_screen(rect, self.centre, self.scale, [bottom_right[0] + shift, bottom_right[1]]),
             );
             painter.image(texture.id(), area, uv, Color32::WHITE);
-            r.surface()
-        } else {
-            false
-        };
+        }
 
-        if self.rivers && self.layer.shows_rivers() && !surface_shown {
+        if self.rivers && picture::draws_rivers(self.layer, self.scale / ctx.pixels_per_point() as f64) {
             draw_rivers(&painter, rect, self.centre, self.scale, &map.rivers, circumference);
         }
         if let Some(p) = self.pin {
@@ -397,6 +403,9 @@ fn legend(ui: &mut egui::Ui, legend: Legend) {
             for &(v, c) in stops.iter().rev() {
                 swatch(ui, c, format!("{v} {unit}"));
             }
+        }
+        Legend::Note(note) => {
+            ui.weak(note);
         }
         Legend::Classes(classes) if classes.is_empty() => {
             ui.weak("Each plate in its own colour");

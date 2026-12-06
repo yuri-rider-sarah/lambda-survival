@@ -36,8 +36,10 @@ impl Place {
             Water::None => "none".to_owned(),
         };
         let ores: Vec<&str> = Ores::ALL.iter().filter(|(o, _)| c.ores.contains(*o)).map(|&(_, n)| n).collect();
+        let block = loaded.blocks.state_name(surface.block);
         let lines = vec![
             ("Ground", format!("z = {} (top block {})", surface.ground, surface.ground - 1)),
+            ("Surface block", block),
             ("Water", water),
             ("Latitude", format!("{latitude:.1}°")),
             ("Cell", format!("{cx}, {cy}")),

@@ -87,6 +87,8 @@ const SEA_SHADE: f64 = 0.6;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Layer {
+    /// The generated surface's top blocks, with water over them.
+    Blocks,
     /// Ground height (sea floor under the sea), as hill-shaded hypsometric tints.
     Elevation,
     /// Lakes over the elevation (and rivers, drawn separately).
@@ -115,10 +117,13 @@ pub enum Legend {
     Ramp(&'static [(f64, [u8; 3])], &'static str),
     /// Named classes.
     Classes(Vec<(&'static str, [u8; 3])>),
+    /// Just a description.
+    Note(&'static str),
 }
 
 impl Layer {
-    pub const ALL: [Layer; 10] = [
+    pub const ALL: [Layer; 11] = [
+        Layer::Blocks,
         Layer::Elevation,
         Layer::Water,
         Layer::Rock,
@@ -134,6 +139,7 @@ impl Layer {
     /// The name used on the command line and in the viewer.
     pub fn name(self) -> &'static str {
         match self {
+            Layer::Blocks => "blocks",
             Layer::Elevation => "elevation",
             Layer::Water => "water",
             Layer::Rock => "rock",
@@ -149,11 +155,12 @@ impl Layer {
 
     /// Whether rivers are drawn over the layer.
     pub fn shows_rivers(self) -> bool {
-        matches!(self, Layer::Elevation | Layer::Water | Layer::Ores | Layer::Soil)
+        matches!(self, Layer::Blocks | Layer::Elevation | Layer::Water | Layer::Ores | Layer::Soil)
     }
 
     pub fn legend(self) -> Legend {
         match self {
+            Layer::Blocks => Legend::Note("Each block's top, as its texture looks"),
             Layer::Elevation => Legend::Ramp(&ELEVATION_TINTS, "m"),
             Layer::Water => {
                 Legend::Classes(vec![("lake", LAKE), ("salt lake", SALT_LAKE), ("river", crate::rivers::COLOR)])
@@ -190,7 +197,8 @@ impl Layer {
         let sea = planet.elevation(x, y) < 0.0;
         let shade = |c: [u8; 3]| if sea { c.map(|v| (v as f64 * SEA_SHADE) as u8) } else { c };
         match self {
-            Layer::Elevation => hillshaded(planet, x, y),
+            // Needs the generator: the viewer draws it from the surface.
+            Layer::Blocks | Layer::Elevation => hillshaded(planet, x, y),
             Layer::Water if cell.has_lake() => {
                 if cell.salt {
                     SALT_LAKE

@@ -1,37 +1,46 @@
-//! Pictures of the map: a whole-world texture per layer, one pixel per planet cell, and a
-//! detailed picture of the view when zoomed in, drawn on a worker thread.
-//!
-//! Zoomed in far enough, the elevation and water layers show the surface exactly as the game
-//! generates it (river channels, lakes, the terrain's detail), from the generator.
+//! The map's textures, drawn on worker threads: a whole-world one per layer, one pixel per
+//! planet cell, and a detailed one of the view when zoomed in.
 
-use crate::Loaded;
-use crate::layer::{self, Layer};
+use crate::layer::Layer;
+use crate::{Loaded, picture};
 use eframe::egui;
-use lambda_worldgen::Water;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-/// Zoomed in to this many blocks per pixel or fewer, the elevation and water layers show the
-/// generated surface rather than the planet's cells.
-pub const SURFACE_SCALE: f64 = 8.0;
-/// Colour of the generated surface's sea, and how much darker it gets with depth at most.
-const SEA: [u8; 3] = [40, 90, 170];
-const SEA_DARKENING: i32 = 30;
-/// Colour of the polar walls.
-const POLAR: [u8; 3] = [235, 240, 250];
+/// Draws the whole-world pictures of layers, each once.
+pub struct WorldTextures {
+    loaded: Arc<Loaded>,
+    ctx: egui::Context,
+    done: HashMap<Layer, egui::TextureHandle>,
+    pending: HashMap<Layer, Receiver<egui::ColorImage>>,
+}
 
-/// The whole-world picture of a layer, one pixel per cell, north up.
-pub fn world_image(loaded: &Loaded, layer: Layer) -> egui::ColorImage {
-    let planet = &loaded.planet;
-    let (w, h) = planet.size();
-    let pixels = parallel_rows(h, w, |row, out| {
-        let cy = h - 1 - row;
-        for cx in 0..w {
-            let (x, y) = planet.cell_center(cx, cy);
-            out.extend_from_slice(&layer.color(planet, x, y));
+impl WorldTextures {
+    pub fn new(loaded: Arc<Loaded>, ctx: egui::Context) -> Self {
+        WorldTextures { loaded, ctx, done: HashMap::new(), pending: HashMap::new() }
+    }
+
+    /// The layer's texture, if drawn yet (it starts drawing if it hasn't).
+    pub fn get(&mut self, layer: Layer) -> Option<&egui::TextureHandle> {
+        if !self.done.contains_key(&layer) {
+            let rx = self.pending.entry(layer).or_insert_with(|| {
+                let (tx, rx) = channel();
+                let (loaded, ctx) = (self.loaded.clone(), self.ctx.clone());
+                std::thread::spawn(move || {
+                    let (size, pixels) = picture::world(&loaded, layer);
+                    let _ = tx.send(egui::ColorImage::from_rgb(size, &pixels));
+                    ctx.request_repaint();
+                });
+                rx
+            });
+            let image = rx.try_recv().ok()?;
+            self.pending.remove(&layer);
+            let texture = self.ctx.load_texture(layer.name(), image, egui::TextureOptions::LINEAR);
+            self.done.insert(layer, texture);
         }
-    });
-    egui::ColorImage::from_rgb([w, h], &pixels)
+        self.done.get(&layer)
+    }
 }
 
 /// A detailed picture of part of the map.
@@ -43,13 +52,6 @@ pub struct Request {
     /// Blocks per pixel.
     pub scale: f64,
     pub size: [usize; 2],
-}
-
-impl Request {
-    /// Whether it shows the generated surface (exact, rivers included).
-    pub fn surface(&self) -> bool {
-        matches!(self.layer, Layer::Elevation | Layer::Water) && self.scale <= SURFACE_SCALE
-    }
 }
 
 /// Draws detailed pictures on a worker thread, always the latest one asked for.
@@ -97,73 +99,7 @@ impl Detail {
 }
 
 fn detail_image(loaded: &Loaded, r: Request) -> egui::ColorImage {
-    let [w, h] = r.size;
-    let at = |col: usize, row: usize| {
-        (r.corner[0] + (col as f64 + 0.5) * r.scale, r.corner[1] - (row as f64 + 0.5) * r.scale)
-    };
-    let pixels = if r.surface() {
-        // Heights of the generated surface, with a margin of one pixel for the shading.
-        let surfaces = parallel_rows(h + 2, w + 2, |row, out: &mut Vec<_>| {
-            for col in 0..w + 2 {
-                let (x, y) = (r.corner[0] + (col as f64 - 0.5) * r.scale, r.corner[1] - (row as f64 - 0.5) * r.scale);
-                out.push(loaded.generator.surface(x.floor() as i32, y.floor() as i32));
-            }
-        });
-        let stride = w + 2;
-        parallel_rows(h, w, |row, out| {
-            for col in 0..w {
-                let s = surfaces[(row + 1) * stride + col + 1];
-                let c = if s.polar {
-                    POLAR
-                } else if s.water > s.ground {
-                    match s.body {
-                        // Darker with depth.
-                        Water::Sea => {
-                            SEA.map(|v| v.saturating_sub(((s.water - s.ground) / 4).min(SEA_DARKENING) as u8))
-                        }
-                        Water::Lake => layer::LAKE,
-                        _ => crate::rivers::COLOR,
-                    }
-                } else {
-                    let g = |dc: usize, dr: usize| surfaces[(row + dr) * stride + col + dc].ground as f64;
-                    let gx = (g(2, 1) - g(0, 1)) / (2.0 * r.scale);
-                    let gy = (g(1, 0) - g(1, 2)) / (2.0 * r.scale);
-                    layer::shaded(layer::elevation_color(s.ground as f64), gx, gy)
-                };
-                out.extend_from_slice(&c);
-            }
-        })
-    } else {
-        parallel_rows(h, w, |row, out| {
-            for col in 0..w {
-                let (x, y) = at(col, row);
-                out.extend_from_slice(&r.layer.color(&loaded.planet, x, y));
-            }
-        })
-    };
-    egui::ColorImage::from_rgb([w, h], &pixels)
-}
-
-/// Fills rows in parallel: `fill(row, out)` appends one row's values (`width` of them, or
-/// their bytes) to `out`.
-fn parallel_rows<T: Send>(rows: usize, width: usize, fill: impl Fn(usize, &mut Vec<T>) + Sync) -> Vec<T> {
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let per = rows.div_ceil(threads).max(1);
-    let parts: Vec<Vec<T>> = std::thread::scope(|s| {
-        let handles: Vec<_> = (0..rows)
-            .step_by(per)
-            .map(|start| {
-                let fill = &fill;
-                s.spawn(move || {
-                    let mut out = Vec::with_capacity(per * width * 3);
-                    for row in start..(start + per).min(rows) {
-                        fill(row, &mut out);
-                    }
-                    out
-                })
-            })
-            .collect();
-        handles.into_iter().map(|h| h.join().expect("render thread")).collect()
-    });
-    parts.into_iter().flatten().collect()
+    // The first pixel's centre.
+    let first = [r.corner[0] + 0.5 * r.scale, r.corner[1] - 0.5 * r.scale];
+    egui::ColorImage::from_rgb(r.size, &picture::area(loaded, r.layer, r.size, first, r.scale))
 }

@@ -71,6 +71,14 @@ pub(crate) fn generate(col: &mut ChunkColumn, model: &Model, strata: &Strata, b:
     }
 }
 
+/// The ground's top block of a column (as [`generate`] makes it).
+pub(crate) fn top_block(c: &Column, x: i32, y: i32, strata: &Strata, b: &Palette) -> BlockState {
+    if c.polar {
+        return b.polar_ice;
+    }
+    Profile::new(c, strata, x, y, b).ground_at(c.ground - 1, strata, b)
+}
+
 /// A column's layers, top down: soil (its top block and those under it), loose sediment, and
 /// the rock.
 struct Profile {

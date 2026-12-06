@@ -313,13 +313,15 @@ Rules:
 ### Debug map viewer
 
 `lambda_mapview` shows a world's planet (read straight from `planet.bin`, or simulated from a
-seed) in a window: pick a layer (hill-shaded elevation, water, rock, plates, sediment, soil,
+seed) in a window: pick a layer (the surface's blocks, hill-shaded elevation, water, rock,
+plates, sediment, soil,
 ore provinces, temperature, seasonal swing, precipitation; later the vegetation rules'
 result), drag and scroll to pan and zoom, see everything about the place under the pointer,
 and pin a place to copy its `--pos` for the game. Rivers are drawn as lines at every zoom.
-Zoomed in to a few blocks per pixel, the elevation and water layers show the surface exactly
-as chunk generation makes it (from the generator, not the cells), so it is also the way to
-check the terrain pass. With `--out` it writes PNGs instead, and `--probe` prints a cell; both
+The blocks layer shows each column's top block (coloured as its texture, under any water) as
+chunk generation makes it, from the generator rather than the cells, at every zoom; zoomed in
+to a few blocks per pixel, so do the elevation and water layers. It is the way to check the
+terrain pass. (Features such as trees aren't shown.) With `--out` it writes PNGs instead, and `--probe` prints a cell; both
 double as a visual regression check.
 
 ### Rivers and hydrology

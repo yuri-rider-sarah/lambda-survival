@@ -31,6 +31,8 @@ pub struct Surface {
     pub body: Water,
     /// In a polar ice wall.
     pub polar: bool,
+    /// The ground's top block (under any water).
+    pub block: BlockState,
 }
 
 /// The blocks generation uses, resolved by name once, up front: adding content never
@@ -137,8 +139,10 @@ impl Generator {
     /// The surface of a block column as the terrain pass makes it (for tools such as the map
     /// viewer; features such as trees aren't included).
     pub fn surface(&self, x: i32, y: i32) -> Surface {
-        let c = self.model.column(self.model.params().shape.wrap_block_x(x), y);
-        Surface { ground: c.ground, water: c.water, body: c.body, polar: c.polar }
+        let x = self.model.params().shape.wrap_block_x(x);
+        let c = self.model.column(x, y);
+        let block = terrain::top_block(&c, x, y, &self.strata, &self.palette);
+        Surface { ground: c.ground, water: c.water, body: c.body, polar: c.polar, block }
     }
 
     /// The column with the terrain pass only (golden tests check it separately: it is frozen).
