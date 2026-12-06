@@ -7,4 +7,8 @@
     // The planet simulation and the terrain from it. From here on the golden world is
     // 256 × 128 chunks (a smaller one is all sea).
     (version: 2, terrain: 0x9473fc6d24450cd8, full: 0x9f54f0996212fc5e),
+    // Erosion spreads drainage over every way downhill, routes by Rho8, and has landslides;
+    // rivers follow smooth curves. From here on the golden world is 512 × 256 chunks (seed 1),
+    // whose chunks include rivers.
+    (version: 3, terrain: 0x765a7eeac7c949ac, full: 0xad0f9e8e9600a488),
 ]

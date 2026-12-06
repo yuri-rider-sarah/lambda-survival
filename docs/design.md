@@ -208,11 +208,15 @@ world** (`planet.bin`, §6). Code: `lambda_worldgen::planet`.
      shadows; seasonal swing growing with latitude and away from the sea.
   4. **Erosion**: the land rises as a block (0.5 mm/yr) up to its crust's level (which is
      given some roughness, as real crust has), while rivers cut it down (stream-power law,
-     rainfall-weighted drainage area, implicit O(n) solver over a drainage tree from priority
-     flood) and slopes creep (diffusion), for 5 Myr. Rivers cut their networks back from the
-     coasts as the land rises, so they branch. Sediment builds deltas at the mouths; it passes
-     through lakes (filling them flat would leave the drainage nothing but the grid to
-     follow).
+     implicit O(n) solver over a drainage tree from priority flood), slopes creep (diffusion)
+     and fail in landslides beyond a critical slope, for 5 Myr. Rivers cut their networks
+     back from the coasts as the land rises, so they branch. The drainage area spreads over
+     every way downhill in proportion to the slope (multiple flow directions), and each cell's
+     receiver is chosen among the ways downhill at random, weighted by slope (Rho8): always
+     following the steepest neighbour concentrates water into lines one cell wide and runs it
+     straight along the grid, which carved parallel diagonal gullies. Sediment builds deltas
+     at the mouths; it passes through lakes (filling them flat would leave the drainage
+     nothing but the grid to follow).
   5. **Climate, final pass** on the eroded terrain.
   6. **Drainage**: runoff from Budyko's curve; depressions at least 3 m deep hold lakes,
      shallower ones are silted up into flats; a lake that evaporates more than flows in
@@ -235,7 +239,8 @@ Generation is a sequence of passes over a column:
 
 1. `terrain`: the ground's height interpolated smoothly between cell centres (Catmull–Rom),
    with detail that grows with the slope and sharpens into ridges and gullies on steep
-   ground; river channels cut along the courses, with hydraulic geometry from the discharge
+   ground; river channels cut along the courses (Catmull–Rom curves through the course
+   points, so rivers bend smoothly), with hydraulic geometry from the discharge
    (width ≈ 4·Q^0.5, depth ≈ 0.4·Q^0.4, at least 2 × 1.5 blocks), their surface falling
    linearly from cell to cell, banks cut down or raised to the water near them; lakes and the
    sea filling the ground below their level near their cells (around lakes, the ground is

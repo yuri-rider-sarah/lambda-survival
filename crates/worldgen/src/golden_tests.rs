@@ -9,7 +9,8 @@
 use crate::planet::Planet;
 use crate::rng::fnv1a;
 use crate::{GENERATOR_VERSION, GenParams, Generator, OLDEST_COMPATIBLE, WorldGenerator};
-use lambda_world::coords::SECTION_VOLUME;
+use lambda_world::LocalPos;
+use lambda_world::coords::{CHUNK_SIZE, SECTION_VOLUME};
 use lambda_world::{ChunkColumn, ChunkPos, Content, WorldShape};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -22,23 +23,27 @@ struct Entry {
     full: u64,
 }
 
-const SEED: u64 = 0x5EED;
+const SEED: u64 = 1;
 
-/// Chunks of the golden world: the origin, both sides of the X seam, the south wall, the
-/// world's island, and some sea.
-const CHUNKS: [(i32, i32); 12] = [
+/// Chunks of the golden world: the origin, both sides of the X seam, the south wall, open
+/// sea, and land with rivers on both continents.
+const CHUNKS: [(i32, i32); 16] = [
     (0, 0),
-    (255, 0),
+    (511, 0),
     (1, 1),
-    (10, -64),
-    (120, 49),
-    (118, 44),
-    (115, 40),
-    (112, 34),
-    (108, 28),
-    (104, 22),
-    (125, 55),
-    (64, 50),
+    (10, -128),
+    (200, 0),
+    (420, 0),
+    (440, -60),
+    (460, 40),
+    (462, 60),
+    (458, 50),
+    (485, -20),
+    (490, -40),
+    (15, -25),
+    (20, -23),
+    (400, -103),
+    (402, -100),
 ];
 
 /// Hashes columns by block names (runtime ids change when content is added).
@@ -60,10 +65,18 @@ fn hash_columns(columns: &[ChunkColumn], content: &Content) -> u64 {
 #[test]
 fn output_matches_the_versions() {
     let content = Content::load_default().unwrap();
-    let params = GenParams { seed: SEED, shape: WorldShape::new(256, 128).unwrap() };
+    let params = GenParams { seed: SEED, shape: WorldShape::new(512, 256).unwrap() };
     let generator = Generator::new(params, Arc::new(Planet::simulate(params).unwrap()), &content.blocks).unwrap();
     let chunks = CHUNKS.map(|(x, y)| ChunkPos::new(x, y));
-    let terrain = hash_columns(&chunks.map(|p| generator.terrain(p)), &content);
+    let terrain_columns = chunks.map(|p| generator.terrain(p));
+    // The chunks must cover rivers (water above the sea's level).
+    let water = content.blocks.type_by_name("water").map(|t| content.blocks.block_type(t).default_state());
+    let river = terrain_columns.iter().any(|c| {
+        (0..CHUNK_SIZE as u8)
+            .any(|x| (0..CHUNK_SIZE as u8).any(|y| (1..400).any(|z| Some(c.get(LocalPos::new(x, y, z))) == water)))
+    });
+    assert!(river, "no golden chunk has a river: pick others");
+    let terrain = hash_columns(&terrain_columns, &content);
     let full = hash_columns(&chunks.map(|p| generator.generate(p)), &content);
     let current = format!("(version: {GENERATOR_VERSION}, terrain: {terrain:#018x}, full: {full:#018x}),");
 

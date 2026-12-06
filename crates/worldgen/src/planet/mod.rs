@@ -9,12 +9,14 @@
 //!   and `ores`.
 //! - `flow`: where water goes (erosion and drainage share it).
 //! - `cell`: what the planet knows about a cell; `layers`: how it is stored.
+//! - `course`: rivers' courses as smooth curves.
 //! - `grid`: the cell grid and the algorithms the stages share.
 //! - `codec`: the stored format.
 
 mod cell;
 mod climate;
 mod codec;
+mod course;
 mod drainage;
 mod erosion;
 mod flow;
@@ -27,6 +29,8 @@ mod tectonics;
 
 pub use cell::{Cell, Ores, Rock, Soil};
 pub use codec::PlanetError;
+pub(crate) use course::course;
+pub use course::{COURSE_PIECES, Course};
 
 use crate::GenParams;
 use lambda_world::WorldShape;

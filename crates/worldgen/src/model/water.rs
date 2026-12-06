@@ -1,7 +1,7 @@
 //! Water at block resolution: rivers, lakes and the sea.
 //!
-//! A river runs along the planet's smoothed courses: through each river cell's course point to
-//! the course point of the cell it drains to. Its surface falls linearly between the cells'
+//! A river runs along the planet's courses: smooth curves from each river cell's course point
+//! to the course point of the cell it drains to. Its surface falls linearly between the cells'
 //! water levels, so it meets the next segment, a lake or the sea exactly, across chunk
 //! borders too. Its channel's width and depth follow the discharge as natural rivers' do
 //! (hydraulic geometry: width ∝ Q^0.5, depth ∝ Q^0.4), and its banks are cut down to (or
@@ -9,7 +9,10 @@
 //! ground below their level near their cells, or it is raised to their level as a shore; the
 //! sea fills the ground below 0 near sea cells.
 
-use crate::planet::{CELL_SIZE, Cell};
+use crate::planet::{CELL_SIZE, COURSE_PIECES, Cell, Course};
+
+/// The river course through a cell (cell coordinates, unwrapped), if any.
+pub(super) type Courses<'a> = dyn Fn(i64, i64) -> Option<Course> + 'a;
 
 /// Height of the sea's surface: water fills the blocks below it, down to the ground.
 const SEA_LEVEL: i32 = 0;
@@ -29,7 +32,7 @@ const BANK_REACH: f64 = 8.0;
 /// Rise of the banks per block from the channel, in metres.
 const BANK_SLOPE: f64 = 0.5;
 /// Cells around a column whose river courses can reach it (each way).
-const RIVER_SEARCH: i64 = 2;
+pub(super) const RIVER_SEARCH: i64 = 2;
 
 /// The kind of water over a column.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -55,7 +58,14 @@ pub(super) struct WaterAt {
 ///
 /// `threshold` (0–1, varying smoothly) decides between the cells where standing water meets
 /// land.
-pub(super) fn at(fx: f64, fy: f64, mut ground: f64, threshold: f64, cells: &dyn Fn(i64, i64) -> Cell) -> WaterAt {
+pub(super) fn at(
+    fx: f64,
+    fy: f64,
+    mut ground: f64,
+    threshold: f64,
+    cells: &dyn Fn(i64, i64) -> Cell,
+    courses: &Courses,
+) -> WaterAt {
     let size = CELL_SIZE as f64;
     let (cx, cy) = ((fx / size).floor() as i64, (fy / size).floor() as i64);
     let (x0, y0) = ((fx / size - 0.5).floor() as i64, (fy / size - 0.5).floor() as i64);
@@ -87,7 +97,7 @@ pub(super) fn at(fx: f64, fy: f64, mut ground: f64, threshold: f64, cells: &dyn 
 
     let mut level = i32::MIN;
     let mut body = Water::None;
-    if let Some(r) = nearest_river(fx, fy, cx, cy, cells) {
+    if let Some(r) = nearest_river(fx, fy, cx, cy, courses) {
         let excess = r.distance - r.half_width;
         if excess < 0.0 {
             let t = r.distance / r.half_width;
@@ -121,35 +131,33 @@ struct River {
     surface: f64,
 }
 
-/// The river whose channel edge is nearest `(fx, fy)`, among the courses of the cells around
-/// cell `(cx, cy)`.
-fn nearest_river(fx: f64, fy: f64, cx: i64, cy: i64, cells: &dyn Fn(i64, i64) -> Cell) -> Option<River> {
-    let size = CELL_SIZE as f64;
-    let point = |x: i64, y: i64, c: &Cell| {
-        ((x as f64 + 0.5) * size + c.course[0] as f64, (y as f64 + 0.5) * size + c.course[1] as f64)
-    };
+/// The river whose channel edge is nearest `(fx, fy)`, among the courses through the cells
+/// around cell `(cx, cy)`.
+fn nearest_river(fx: f64, fy: f64, cx: i64, cy: i64, courses: &Courses) -> Option<River> {
     let mut best: Option<River> = None;
     for y in cy - RIVER_SEARCH..=cy + RIVER_SEARCH {
         for x in cx - RIVER_SEARCH..=cx + RIVER_SEARCH {
-            let c = cells(x, y);
             // Within lakes the water covers the river.
-            if !c.has_river() || c.has_lake() {
-                continue;
+            let Some(c) = courses(x, y).filter(|c| !c.in_lake) else { continue };
+            // The nearest point of the curve, and how far along it lies.
+            let (mut distance, mut along) = (f64::INFINITY, 0.0);
+            for (k, piece) in c.points.windows(2).enumerate() {
+                let (a, b) = (piece[0], piece[1]);
+                let (vx, vy) = (b[0] - a[0], b[1] - a[1]);
+                let len2 = vx * vx + vy * vy;
+                let t = if len2 > 0.0 { (((fx - a[0]) * vx + (fy - a[1]) * vy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                let (px, py) = (a[0] + t * vx - fx, a[1] + t * vy - fy);
+                let d = libm::sqrt(px * px + py * py);
+                if d < distance {
+                    (distance, along) = (d, (k as f64 + t) / COURSE_PIECES as f64);
+                }
             }
-            let Some((dx, dy)) = c.flow else { continue };
-            let (rx, ry) = (x + dx as i64, y + dy as i64);
-            let down = cells(rx, ry);
-            let (a, b) = (point(x, y, &c), point(rx, ry, &down));
-            let (vx, vy) = (b.0 - a.0, b.1 - a.1);
-            let len2 = vx * vx + vy * vy;
-            let t = if len2 > 0.0 { (((fx - a.0) * vx + (fy - a.1) * vy) / len2).clamp(0.0, 1.0) } else { 0.0 };
-            let (px, py) = (a.0 + t * vx - fx, a.1 + t * vy - fy);
-            let q = c.discharge as f64;
+            let q = c.discharge;
             let river = River {
-                distance: libm::sqrt(px * px + py * py),
+                distance,
                 half_width: (WIDTH_PER_ROOT_DISCHARGE * libm::sqrt(q)).clamp(MIN_WIDTH, MAX_WIDTH) / 2.0,
                 depth: (DEPTH_PER_DISCHARGE * libm::pow(q, 0.4)).max(MIN_DEPTH),
-                surface: c.water as f64 + (down.water as f64 - c.water as f64) * t,
+                surface: c.surface[0] + (c.surface[1] - c.surface[0]) * along,
             };
             if best.as_ref().is_none_or(|b| river.distance - river.half_width < b.distance - b.half_width) {
                 best = Some(river);

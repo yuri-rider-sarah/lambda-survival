@@ -371,18 +371,17 @@ fn draw_rivers(
     let colour = Color32::from_rgb(rivers::COLOR[0], rivers::COLOR[1], rivers::COLOR[2]);
     let mut drawn = 0;
     for s in rivers {
-        let shift = ((centre[0] - s.a[0]) / circumference).round() * circumference;
-        let (ax, bx) = (s.a[0] + shift, s.b[0] + shift);
+        let shift = ((centre[0] - s.points[0][0]) / circumference).round() * circumference;
         let margin = CELL_SIZE as f64;
-        if ax.max(bx) < min[0] - margin || ax.min(bx) > max[0] + margin {
-            continue;
-        }
-        if s.a[1].max(s.b[1]) < max[1] - margin || s.a[1].min(s.b[1]) > min[1] + margin {
+        let (lo, hi) = s.points.iter().fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| {
+            ([lo[0].min(p[0] + shift), lo[1].min(p[1])], [hi[0].max(p[0] + shift), hi[1].max(p[1])])
+        });
+        if hi[0] < min[0] - margin || lo[0] > max[0] + margin || hi[1] < max[1] - margin || lo[1] > min[1] + margin {
             continue;
         }
         let width = ((s.width() / scale) as f32).max(MIN_RIVER_WIDTH);
-        let (a, b) = (to_screen(rect, centre, scale, [ax, s.a[1]]), to_screen(rect, centre, scale, [bx, s.b[1]]));
-        painter.line_segment([a, b], Stroke::new(width, colour));
+        let points = s.points.iter().map(|p| to_screen(rect, centre, scale, [p[0] + shift, p[1]])).collect();
+        painter.add(egui::Shape::line(points, Stroke::new(width, colour)));
         drawn += 1;
         if drawn >= MAX_RIVER_SEGMENTS {
             break;

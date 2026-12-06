@@ -62,7 +62,7 @@ pub(super) fn simulate(params: GenParams, grid: &Grid, elevation: &[f32], climat
     let n = grid.len();
     let h: Vec<f64> = elevation.iter().map(|&e| e as f64).collect();
     let mut flow = Flow::new(grid, &h);
-    flow.route(grid, &h);
+    flow.route(grid, &h, Stream::new(params.seed, "planet/drainage").hash2(0, 0));
     let area = (CELL_SIZE * CELL_SIZE) as f64;
     // Depressions: connected cells under the filled water's surface.
     let flooded = |i: usize| !flow.ocean[i] && flow.water[i] - h[i] > FLOODED;

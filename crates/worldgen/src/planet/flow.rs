@@ -4,6 +4,7 @@
 
 use super::CELL_SIZE;
 use super::grid::{Grid, STEP};
+use crate::rng::mix;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
@@ -69,8 +70,11 @@ impl Flow {
 
     /// Routes the water over the terrain `h` (which may have changed since the tree was made,
     /// except at sea): fills depressions from the coasts up (priority flood), and sends each
-    /// cell's water down the steepest slope of the water's surface.
-    pub fn route(&mut self, grid: &Grid, h: &[f64]) {
+    /// cell's water to one of its neighbours down the water's surface, chosen at random in
+    /// proportion to the slope (Rho8, Fairfield & Leymarie 1991). Always taking the steepest
+    /// would run water in straight lines along the grid on smooth slopes. `salt` varies the
+    /// random choices.
+    pub fn route(&mut self, grid: &Grid, h: &[f64], salt: u64) {
         self.order.clear();
         self.done.copy_from_slice(&self.ocean);
         let mut heap: BinaryHeap<_> = self.coast.iter().map(|&i| Reverse((order_key(0.0), i))).collect();
@@ -88,14 +92,16 @@ impl Flow {
             let i = i as usize;
             let level = self.water[i];
             let land = !self.ocean[i];
-            let mut best = (i as u32, 1.0, 0.0);
+            // Downhill neighbours, with their slopes.
+            let mut down = [(0usize, 0usize, 0.0f64); 8];
+            let (mut count, mut total) = (0, 0.0);
             for (d, nb) in grid.neighbours(i) {
                 if self.done[nb] {
-                    if land {
-                        let slope = (level - self.water[nb]) / STEP[d] as f64;
-                        if slope > best.2 {
-                            best = (nb as u32, STEP[d] as f64 * CELL_SIZE as f64, slope);
-                        }
+                    let slope = (level - self.water[nb]) / STEP[d] as f64;
+                    if land && slope > 0.0 {
+                        down[count] = (nb, d, slope);
+                        count += 1;
+                        total += slope;
                     }
                 } else {
                     self.done[nb] = true;
@@ -106,8 +112,17 @@ impl Flow {
             debug_assert!(key == order_key(level));
             if land {
                 self.order.push(i as u32);
-                self.receiver[i] = best.0;
-                self.distance[i] = best.1;
+                let mut pick = (mix(salt ^ mix(i as u64)) >> 11) as f64 / (1u64 << 53) as f64 * total;
+                let (mut receiver, mut distance) = (i as u32, 1.0);
+                for &(nb, d, slope) in &down[..count] {
+                    (receiver, distance) = (nb as u32, STEP[d] as f64 * CELL_SIZE as f64);
+                    pick -= slope;
+                    if pick < 0.0 {
+                        break;
+                    }
+                }
+                self.receiver[i] = receiver;
+                self.distance[i] = distance;
             }
         }
     }
@@ -145,7 +160,7 @@ mod tests {
         let grid = Grid::new(WorldShape::new(16, 8).unwrap(), 16, 8);
         let h = terrain(&grid);
         let mut flow = Flow::new(&grid, &h);
-        flow.route(&grid, &h);
+        flow.route(&grid, &h, 1);
         let mut seen = vec![false; grid.len()];
         for &i in &flow.order {
             let (i, r) = (i as usize, flow.receiver[i as usize] as usize);

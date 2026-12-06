@@ -4,7 +4,10 @@
 //! drainage networks organise as the relief grows, cutting back from the coasts): fluvial
 //! erosion follows the stream-power law (`E = K·A^m·S`, with the drainage area `A` weighted by
 //! rainfall), solved implicitly in linear time over the drainage tree (Braun & Willett 2013),
-//! so long time steps are stable. Slopes also creep (hillslope diffusion). Run for a few million years, this
+//! so long time steps are stable. The drainage area spreads over every way downhill (multiple
+//! flow directions), so open slopes erode evenly and channels form where the ground converges.
+//! Slopes also creep (hillslope diffusion), and fail in landslides where rivers have cut them
+//! steeper than the critical slope. Run for a few million years, this
 //! comes close to a steady state between uplift and erosion: drainage networks, valleys and
 //! ridges.
 //!
@@ -14,7 +17,7 @@
 
 use super::CELL_SIZE;
 use super::flow::{FLOODED, Flow};
-use super::grid::Grid;
+use super::grid::{Grid, STEP};
 use crate::GenParams;
 use crate::noise::Fbm2;
 use crate::rng::Stream;
@@ -28,6 +31,8 @@ const TIME_STEP: f64 = 2.0e5;
 /// drainage area) and `n` = 1 (of the slope), in yr⁻¹ (Earth's: 10⁻⁶ for hard rock to 10⁻⁴
 /// for soft).
 const ERODIBILITY: f64 = 1.5e-5;
+/// Slopes steeper than this (rise over run) fail in landslides (Earth's: about 0.6 to 0.8).
+const CRITICAL_SLOPE: f64 = 0.7;
 /// Rainfall at which a cell's area counts fully towards drainage, in mm/yr.
 const REFERENCE_RAINFALL: f64 = 1000.0;
 /// Hillslope diffusivity, in m²/yr.
@@ -74,24 +79,17 @@ pub(super) fn erode(grid: &Grid, params: GenParams, crust: &[f32], precipitation
         .map(|i| if crust[i] <= 0.0 { ceiling[i] } else { (INITIAL_HEIGHT + ROUGHNESS + roughness[i]).min(ceiling[i]) })
         .collect();
     let mut sediment = vec![0.0f64; n];
-    let area = (CELL_SIZE * CELL_SIZE) as f64;
     let rain_weight: Vec<f64> = precipitation.iter().map(|&p| p as f64 / REFERENCE_RAINFALL).collect();
     let steps = (DURATION / TIME_STEP).round() as usize;
     let dt = TIME_STEP;
     let mut flow = Flow::new(grid, &h);
     let mut stamps = Stamps::new(n);
-    for _ in 0..steps {
-        flow.route(grid, &h);
+    let routing = Stream::new(params.seed, "planet/erosion routing");
+    for step in 0..steps {
+        flow.route(grid, &h, routing.hash2(step as i64, 0));
         let old = h.clone();
         let mut raised = vec![0.0f64; n];
-        // Drainage area, from the top of the tree down.
-        let mut drainage: Vec<f64> = rain_weight.iter().map(|w| w * area).collect();
-        for &i in flow.order.iter().rev() {
-            let (i, r) = (i as usize, flow.receiver[i as usize] as usize);
-            if r != i {
-                drainage[r] += drainage[i];
-            }
-        }
+        let drainage = spread_drainage(grid, &flow, &rain_weight);
         // Uplift and stream-power incision, from the outlets up.
         for &i in &flow.order {
             let i = i as usize;
@@ -106,6 +104,7 @@ pub(super) fn erode(grid: &Grid, params: GenParams, crust: &[f32], precipitation
             let f = ERODIBILITY * dt * libm::sqrt(drainage[i]) / flow.distance[i];
             h[i] = ((h[i] + u + f * base) / (1.0 + f)).max(base.min(h[i] + u));
         }
+        landslide(grid, &mut h, &flow);
         diffuse(grid, &mut h, &flow.ocean, dt);
         deposit(grid, &mut h, &old, &raised, &flow, &mut sediment, &mut stamps);
     }
@@ -115,6 +114,51 @@ pub(super) fn erode(grid: &Grid, params: GenParams, crust: &[f32], precipitation
         log::debug!("erosion: the land lies on average {cut:.0} m below the crust's level");
     }
     Eroded { elevation: h.iter().map(|&v| v as f32).collect(), sediment: sediment.iter().map(|&v| v as f32).collect() }
+}
+
+/// Drainage area (m², weighted by rainfall), spread over all the neighbours downhill in
+/// proportion to the slope (multiple flow directions, Quinn et al. 1991): smooth over open slopes, concentrated
+/// where the ground converges. (Following only the receivers would concentrate it into lines
+/// one cell wide, cutting parallel gullies along the grid.)
+fn spread_drainage(grid: &Grid, flow: &Flow, rain_weight: &[f64]) -> Vec<f64> {
+    let area = (CELL_SIZE * CELL_SIZE) as f64;
+    let mut drainage: Vec<f64> = rain_weight.iter().map(|w| w * area).collect();
+    for &i in flow.order.iter().rev() {
+        let i = i as usize;
+        let mut down = [(0usize, 0.0f64); 8];
+        let (mut count, mut total) = (0, 0.0);
+        for (d, n) in grid.neighbours(i) {
+            let drop = flow.water[i] - flow.water[n];
+            if drop > 0.0 {
+                let w = drop / STEP[d] as f64;
+                down[count] = (n, w);
+                count += 1;
+                total += w;
+            }
+        }
+        if total > 0.0 {
+            let share = drainage[i] / total;
+            for &(n, w) in &down[..count] {
+                drainage[n] += share * w;
+            }
+        }
+    }
+    drainage
+}
+
+/// Slopes steeper than the critical slope fail: each cell (from the lowest up) stands at most
+/// that steeply above its neighbours, so the ground between valleys comes down as they cut.
+fn landslide(grid: &Grid, h: &mut [f64], flow: &Flow) {
+    for &i in &flow.order {
+        let i = i as usize;
+        for (d, n) in grid.neighbours(i) {
+            let base = if flow.ocean[n] { 0.0 } else { h[n] };
+            let limit = base + CRITICAL_SLOPE * STEP[d] as f64 * CELL_SIZE as f64;
+            if h[i] > limit && base < h[i] {
+                h[i] = limit;
+            }
+        }
+    }
 }
 
 /// Marks on cells, cleared all at once.
