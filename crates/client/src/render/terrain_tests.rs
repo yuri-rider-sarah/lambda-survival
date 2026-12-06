@@ -7,10 +7,10 @@ use std::sync::Arc;
 #[test]
 #[ignore]
 fn bench_column_integration() {
-    use lambda_worldgen::GenParams;
+    use lambda_worldgen::{GenParams, Hills, WorldGenerator};
     let content = Content::load_default().unwrap();
     let shape = WorldShape::default();
-    let generator = lambda_worldgen::create("dev", GenParams { seed: 5, shape }, &content).unwrap();
+    let generator = Hills::new(GenParams { seed: 5, shape }, &content);
     let columns: Vec<_> = (0..64).map(|i| Arc::new(generator.generate(ChunkPos::new(i % 8, i / 8)))).collect();
     let mut world = World::new(shape, content.blocks.clone());
     let start = std::time::Instant::now();

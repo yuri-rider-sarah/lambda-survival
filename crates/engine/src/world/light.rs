@@ -288,27 +288,32 @@ impl Lighter<'_> {
             column.light = Some(light);
         }
 
-        // Light flowing in from loaded neighbours.
+        // Light flowing in from loaded neighbours: their border cells whose light can raise the
+        // light of the cell across the border. (Most can't: open sky beside open sky, say.)
+        let own = self.columns.get(&pos).and_then(|c| c.light.as_ref()).expect("just lit");
         for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
             let npos = self.shape.canonical_chunk(ChunkPos::new(pos.x + dx, pos.y + dy));
             let Some(neighbor) = self.columns.get(&npos).and_then(|c| c.light.as_ref()) else { continue };
             let n_origin = npos.origin(0);
             for i in 0..CHUNK_SIZE {
-                // The neighbour's cells adjacent to this column.
-                let (lx, ly) = match (dx, dy) {
-                    (1, 0) => (0, i),
-                    (-1, 0) => (CHUNK_MASK, i),
-                    (0, 1) => (i, 0),
-                    _ => (i, CHUNK_MASK),
+                // The neighbour's cells adjacent to this column, and this column's.
+                let ((lx, ly), (ox, oy)) = match (dx, dy) {
+                    (1, 0) => ((0, i), (CHUNK_MASK, i)),
+                    (-1, 0) => ((CHUNK_MASK, i), (0, i)),
+                    (0, 1) => ((i, 0), (i, CHUNK_MASK)),
+                    _ => ((i, CHUNK_MASK), (i, 0)),
                 };
                 for z in MIN_Z..MAX_Z {
                     let packed = neighbor.get(LocalPos::new(lx as u8, ly as u8, z));
-                    let p = BlockPos::new(n_origin.x + lx, n_origin.y + ly, z);
-                    if Channel::Sky.get(packed) > LIGHT_STEPS {
-                        sky_seeds.push_back(p);
+                    if packed == 0 {
+                        continue;
                     }
-                    if Channel::Block.get(packed) > LIGHT_STEPS {
-                        block_seeds.push_back(p);
+                    let across = own.get(LocalPos::new(ox as u8, oy as u8, z));
+                    let p = BlockPos::new(n_origin.x + lx, n_origin.y + ly, z);
+                    for (ch, seeds) in [(Channel::Sky, &mut sky_seeds), (Channel::Block, &mut block_seeds)] {
+                        if ch.get(packed) > ch.get(across).saturating_add(LIGHT_STEPS) {
+                            seeds.push_back(p);
+                        }
                     }
                 }
             }

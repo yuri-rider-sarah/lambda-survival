@@ -28,8 +28,13 @@ Pillars:
   are always `(x, y)`.
 - The world is a **cylinder**: X wraps around (east–west), and Y is bounded by impassable polar
   ice walls.
-- Height range: **−256 ≤ z < 256** (fixed, 512 blocks).
-- **Chunks are 32 × 32 columns**, made of 16 cubic sections of 32³. The size comes from a single
+- Height range: **−512 ≤ z < 1024** (fixed, 1536 blocks; 1 block = 1 m, sea level z = 0).
+  Peaks reach about 900 m, enough for alpine and snow zones at mid latitudes; ocean floors go
+  down to about −300, with crust below for mining. Air and deep stone sections are uniform, so
+  the height costs little to store or send. (Lighting a column starts its sky light below the
+  highest non-air section, and takes in light from its neighbours only where it can raise
+  its own, so open sky costs nothing.)
+- **Chunks are 32 × 32 columns**, made of 48 cubic sections of 32³. The size comes from a single
   constant (`CHUNK_SHIFT`), and all code derives from it.
 - Default size: circumference **65536** blocks in X; Y from −16384 to 16384, with y = 0 the
   equator. That's about a 4 h walk around the world and about 1 h from the equator to a pole.
@@ -49,8 +54,8 @@ Pillars:
 - The client renders relative to the camera using wrapped deltas, so the seam is invisible.
 - Entity positions are `f64`. Rendering uses camera-relative `f32`.
 - Procedural noise must be periodic in X with period W (periodic lattice noise).
-- Continent-scale generation data must be computed lazily at coarse resolution and cached.
-  The world is too big to precompute.
+- Continent-scale generation data comes from a planet simulation on a grid of chunk-sized
+  cells, run once at world creation and stored (§7). Blocks are generated lazily, per chunk.
 
 ## 3. Architecture
 
@@ -60,6 +65,7 @@ A Cargo workspace. Crates depend only on the public APIs of crates below them.
 lambda_client ──┬──> lambda_net ──┐
 lambda_server ──┘                 └──> lambda_engine ──┬─> lambda_worldgen ─┐
                                                        └─> lambda_save ─────┴──> lambda_world
+lambda_mapview ──> lambda_worldgen, lambda_save
 ```
 
 (The client and server also use `lambda_engine` and `lambda_world` directly.)
@@ -68,11 +74,12 @@ lambda_server ──┘                 └──> lambda_engine ──┬─> l
 |-------------------|----------------|
 | `lambda_world`    | The world's data model: coordinates and world shape, block and item registries (and item stacks), the content loader, chunk data structures, time units. No rules, no I/O apart from parsing embedded content. |
 | `lambda_save`     | World metadata, chunk serialisation (codec + migrations), the chunk store backend. |
-| `lambda_worldgen` | The `WorldGenerator` trait, generation passes, and the noise and climate/geology models. |
-| `lambda_engine`   | The world and everything that happens in it (§8): loaded columns and their light, chunk loading/generation/saving, the rules (physics, inventories, breaking and placing), players and their actions, entities (loose items), ticking. Also the client's predicting `Replica` (§12). |
+| `lambda_worldgen` | The planet simulation (tectonics, climate, erosion, drainage, soils, ore provinces) and its stored data, the `WorldGenerator` trait, and chunk generation (§7), including regeneration for world upgrades. |
+| `lambda_engine`   | The world and everything that happens in it (§8): opening worlds (with their planet, generator and upgrade), loaded columns and their light, chunk loading/generation/saving, the rules (physics, inventories, breaking and placing), players and their actions, entities (loose items), ticking. Also the client's predicting `Replica` (§12). |
 | `lambda_net`      | Multiplayer (§12): the protocol, links (QUIC, or in memory with simulated latency), the server's host and the client's remote session. |
 | `lambda_server`   | The dedicated server: an engine ticking on its own, with a console, hosting players over QUIC. |
 | `lambda_client`   | The interface (§9): window, input, rendering (wgpu + winit), sky, the inventory screen. Single-player runs an engine in the same process. |
+| `lambda_mapview`  | The debug map viewer (§7). |
 
 **Engine and interface.** The engine owns the world and its rules; the interface only
 handles what the player sees and does. It reads the engine's world directly (meshing,
@@ -116,16 +123,16 @@ Target platforms: Linux and Windows.
   `Dense(Box<[BlockState; 32768]>)` array (64 KB). Index = `z << 10 | y << 5 | x`, so
   horizontal layers are contiguous.
 - Each section has an optional 32768-bit (4 KB) **"modified" mask**: set whenever a block is changed by
-  anything other than world generation. World-upgrade passes only touch unmodified (natural)
+  anything other than world generation. World upgrades only touch unmodified (natural)
   blocks.
-- Each column has a **generation record**: `pass id → version` for every generation pass applied
-  to it.
+- Each column records the **generator version** that generated (or last upgraded) it (§7).
 
 ## 6. Save format
 
 ```
 <world>/
-  world.ron      # WorldMeta: format version, seed, shape, generator info, game time
+  world.ron      # WorldMeta: format version, seed, shape, generator version, game time
+  planet.bin     # the planet simulation's result (§7): versioned, frozen once created
   chunks.redb    # store (redb, ACID, pure Rust): table `chunks`, key = (chunk x, chunk y);
                  # table `players`, key = player name
 ```
@@ -146,29 +153,147 @@ Target platforms: Linux and Windows.
 
 ## 7. World generation and upgrades
 
-Generation is a fixed sequence of **passes**, each with a stable id and a version:
+World generation (milestone 6) has two stages: a **planet simulation** that runs once, when the
+world is created, and **chunk generation**, which turns the planet's data into blocks as chunks
+are first needed.
 
-1. `regions`: continental layout, climate (latitude-based), geology (rock provinces).
-   Computed at large scale and cached; not stored in chunks.
-2. `terrain`: base shape, rock layers, water level.
-3. `caves`
-4. `ores`: depend on geology.
-5. `surface`: soil, vegetation (depends on climate).
-6. `structures`
+### Scale
+
+- Locally, 1 block = 1 m, horizontally and vertically. Local processes (erosion, rivers,
+  temperature lapse rate, rainfall) are simulated at that real scale with real constants.
+- The planet is tiny (65 km around by default). Only planet-wide geometry is shrunk: climate
+  bands, plate sizes, the distances wind carries moisture. The shrinking is one documented
+  scale factor, not tuning spread through the models.
+- Sea level is z = 0.
+
+### Planet simulation
+
+A simulation of the whole planet on a grid of cells about one chunk wide (32 blocks: 2048 × 1024
+cells, about 2 M, for the default world; the cell size is its own constant, not tied to the chunk
+size). It runs once at world creation, which may take from seconds to minutes, and its result is
+**stored in the world** (`planet.bin`, §6).
+
+- **Everything it produces is stored and frozen**: elevation, crust and rock provinces,
+  sediment, climate, drainage and rivers, soils, ore provinces. Nothing is recomputed from it
+  later, so biomes and ore regions never shift under existing worlds.
+- Because the result is stored, the simulation itself needn't be bit-identical across
+  platforms: it may run in parallel (or on the GPU). Chunk generation, which reads it, must be.
+- Stages:
+  1. **Tectonics.** A kinematic plate model on the cylinder: seeded plates with motion
+     vectors, run over a few epochs so there are worn old mountain belts as well as young ones.
+     Each boundary type gives its landforms and rock: continental collision → high ranges
+     (slate, marble, gneiss, granite); subduction → volcanic arcs (andesite, porphyry copper);
+     rifts → basalt; old shields → granite and gneiss; foreland basins → sedimentary rock, coal.
+  2. **Crust thickness → elevation** (isostasy), separating continents from ocean basins.
+  3. **Climate, first pass**: sunlight by latitude and season; prevailing wind bands (trade
+     winds, westerlies, polar easterlies); moisture carried along the winds, with orographic
+     rain on windward slopes and rain shadows behind; the sea moderating temperatures.
+  4. **Erosion**: tectonic uplift balanced against fluvial erosion (stream-power law,
+     rainfall-weighted, with an O(n) implicit solver per step) and hillslope diffusion, run to
+     near steady state. This gives drainage networks and valleys; deposited sediment forms
+     alluvial plains, deltas, gravel and clay beds.
+  5. **Climate, final pass** on the eroded terrain.
+  6. **Drainage**: runoff = rainfall − evapotranspiration; depressions filled (priority-flood)
+     to give lakes and their spill heights; flow accumulation to give each river's discharge.
+     Closed basins in dry climates become salt lakes.
+  7. **Soils** from climate, rock and slope (laterite, podzol, chernozem, peat), and **ore
+     provinces** from geology (tin in granite, banded iron in shields, bog iron in wetlands,
+     coal in basins, gold placers downstream of mountain ranges along the river network, salt
+     in dry basins).
+- Climate fields are stored as an annual mean plus a seasonal amplitude and phase (close to
+  exact for temperature, which follows the sun's yearly cycle), quantised to 16 bits. Seasons
+  and weather (later) are sampled around them.
+- Each cell stores its river polylines (geometry and discharge), so channels meet exactly
+  across chunk borders.
+
+### Chunk generation
+
+Generation is a sequence of passes over a column:
+
+1. `terrain`: planet fields interpolated (wrapping in X), with detail below the cell size scaled
+   by each cell's slope and roughness; 3D rock layers (folded in mountain belts, flat beds in
+   basins, intrusions); soil depth; river channels carved with sizes from their discharge
+   (width ∝ Q^0.5, depth ∝ Q^0.4) and filled with water; lakes and sea.
+2. `caves`, depending on the rock (karst in limestone, lava tubes in basalt).
+3. `ores`: deposits placed within the stored ore provinces.
+4. `surface` and `vegetation`.
+5. `structures` (not in milestone 6).
 
 Rules:
 
-- Every pass is a **pure function** of (seed, world shape, chunk position, data from earlier
-  passes). It never depends on generation order or on neighbour state, so features that cross
-  chunk borders are computed deterministically from the seed on every side.
-- **Terrain is frozen** once real worlds exist. Changing it would create seams at chunk borders,
-  so the `regions` and `terrain` passes must be right before the first long-lived world.
-- **Later passes can be retrofitted.** When a chunk loads and its generation record shows an old
-  version (or a missing pass), the upgrader runs the new or changed pass in "retrofit" mode:
-  it may only replace blocks whose modified bit is clear, and structures are only placed where
-  their whole footprint is unmodified.
-- During development (before the worldgen milestone), a throwaway `dev` generator is used.
-  Worlds made with it are disposable.
+- A column is a **pure function** of (seed, world shape, planet data, chunk position). It never
+  depends on generation order or on neighbouring chunks' blocks, so features crossing chunk
+  borders come out the same on every side.
+- **Passes read the model, not the blocks** of other chunks: a tree asks the terrain model for
+  the surface height. Fresh chunks contain no player blocks, so fresh generation reads nothing
+  stored. (Upgrades add player blocks to the checks: see below.)
+- **Independent random streams.** Each feature draws from `hash(seed, feature id, cell)`.
+  There is no shared sequential RNG, so adding or reordering a feature never changes another.
+- **Cross-chunk features are placed by cell.** Each feature type has a grid of cells; a chunk
+  visits the cells near enough to reach it, decides each placement from the cell's hash and
+  writes only its own blocks. A feature reaches less than one chunk outside the chunk holding
+  its anchor (enforced), which the upgrade relies on.
+- **What goes where is a rule in code or data**, applied at chunk time to the stored physical
+  fields: which plants grow in which climate, which deposits form in which rock. A "biome" is
+  what the vegetation rules make of the stored climate, not a stored label. Rule tables live in
+  `assets/content/worldgen/` where that is natural.
+- **Bit-identical maths** (the `libm` rule of `lambda_engine` applies to `lambda_worldgen`
+  too), with parallel work combined in a fixed order. A world moved between Linux and Windows
+  must generate unvisited chunks identically.
+- Blocks are looked up by name once, up front (a missing block is an error), so adding content
+  never changes the output.
+
+### Versions and upgrades
+
+- The generator has a single **`GENERATOR_VERSION`**, bumped for any change to its output.
+  Each saved column stores the version that generated (or last upgraded) it, and `WorldMeta`
+  stores the world's.
+- **`OLDEST_COMPATIBLE`** is the oldest generator version whose worlds can be upgraded. Any
+  change to the terrain or to the planet simulation sets it to the new version: older worlds
+  are refused, and need a new world. (We run one world at a time.)
+- **Upgrades add, they don't move.** A new feature gets its own random stream and reads only
+  stored fields, so it can't disturb existing ones. Changing how existing content is placed
+  breaks compatibility, like a terrain change.
+- **Upgrading regenerates and merges.** A column from an older (compatible) version is
+  generated afresh with the current generator; every block whose modified bit is clear takes
+  the fresh value, and modified blocks stay as the player left them. New, changed and removed
+  content are handled alike, and passes have no separate retrofit mode.
+- **Checks against player blocks.** During an upgrade a feature (a tree, say) is placed only if
+  its checks pass both in the fresh natural world and in the world as the players left it (the
+  fresh generation with the saved modified blocks laid over it): a tree doesn't grow where the
+  ground was replaced with stone, or where something the player built is in the way.
+- **The whole world is upgraded at once, when it is opened**, before anyone plays, rather than
+  chunk by chunk as each loads. Every check then sees one consistent snapshot and can read the
+  neighbouring chunks' modified blocks. The upgrade also generates and stores the ring of chunks
+  just beyond the stored ones, so a feature refused at the edge of explored land can't
+  reappear there later. The per-column version makes an interrupted upgrade resume. Cost: one
+  generation per stored chunk, across all cores.
+- **Golden tests** guard the versions: hashes of the terrain alone (heights, rock, water) at
+  fixed positions and seeds are tied to `OLDEST_COMPATIBLE`, and hashes of complete columns to
+  `GENERATOR_VERSION`, so a change that forgets its bump fails (`crates/worldgen/golden.ron`,
+  append-only, one entry per version). They should pass on Linux and Windows alike.
+- The engine is given its generator (`Engine::new`); `open_or_create_world` builds it from the
+  stored planet and runs the upgrade. A cheap generator without a planet (`Hills`) stays behind
+  the `WorldGenerator` trait for tests. Worlds from before versioned generation (the `dev`
+  generator, version 0) are refused.
+
+### Debug map viewer
+
+A tool that renders any planet layer (elevation, rock, climate, rivers, soils, ore provinces,
+vegetation rules' result) to a PNG, at any scale and window, read straight from `planet.bin`
+(or simulated from a seed): `lambda_mapview`. It is the main iteration tool and doubles as a visual regression check; an interactive viewer
+can come later.
+
+### Rivers and hydrology
+
+The valleys are terrain, so rivers are part of milestone 6: the simulation computes the river
+network, and the terrain pass carves the channels and fills them with today's static water,
+stepped down the slope. The hydrology milestone (§13) makes the water real:
+
+- **Steady state from generation.** Each river block knows its flow velocity and direction
+  from the discharge and the channel's cross-section; water wheels read this directly.
+- **Local simulation where players disturb it** (dams, channels, buckets, broken banks), with
+  the steady state as the boundary condition. Whole rivers are never simulated block by block.
 
 ## 8. Engine runtime
 
@@ -217,8 +342,11 @@ Rules:
   Re-requesting it in the meantime returns that copy instead of reading the store.
 - Chunks are saved on unload (if dirty), on autosave (every 60 s) and on shutdown (closing the
   client; Ctrl+C or `stop` on the dedicated server).
-- Freshly generated chunks are saved, so later generator changes don't alter visited areas.
-  An unwanted freshly generated chunk is dropped, since generation is deterministic.
+- Freshly generated chunks are saved: the stored chunks are the explored world that an upgrade
+  covers (§7). An unwanted freshly generated chunk is dropped, since generation is
+  deterministic.
+- When a world from an older generator version is opened, it is upgraded as a whole before the
+  engine starts ticking (§7); a world older than `OLDEST_COMPATIBLE` is refused.
 - Load failures:
   - A **corrupt** blob is quarantined to `<world>/corrupt/` and the chunk is regenerated.
   - **I/O errors** leave the chunk unavailable (it is never overwritten).
@@ -231,8 +359,9 @@ Rules:
 
 ### Players and loose items
 
-- Players join by name (`Engine::join`): as they were saved, or, the first time, at a fixed
-  spawn point (until spawn selection exists). A name can be in the game only once. A corrupt
+- Players join by name (`Engine::join`): as they were saved, or, the first time, at the
+  generator's spawn point (for now the land cell nearest the origin; real spawn selection
+  comes in milestone 6e). A name can be in the game only once. A corrupt
   saved player starts afresh (the blob is quarantined); any other failure to read them
   refuses the join, so their save is never overwritten. Each player has a ticket of their load
   radius (at most 36 chunks). A player is controlled either by the engine (`Control::Local`):
@@ -927,10 +1056,21 @@ else can predict.
 4. ~~Player: movement and physics, breaking and placing blocks, inventory.~~ Done.
 5. ~~Networking: dedicated server plus multiple clients, persistence of players (and their
    inventories), on the engine/interface architecture of §12.~~ Done.
-6. World generation: regions/climate/geology, terrain, caves, ores, vegetation, plus a debug
-   map viewer. ← *next*
-7. Basic crafting (moved after world generation, which decides what materials exist).
-8. Usability: menus, settings, permissions (e.g. who may fly), and whatever else the game
+6. World generation (§7): the planet simulation (tectonics, climate, erosion, drainage, soils,
+   ore provinces), terrain with river channels (static water), caves, ores, vegetation, world
+   upgrades, plus a debug map viewer. ← *next*
+   - ~~6a. Framework: chunk passes and cell-placed features, random streams, periodic noise,
+     the taller world, regenerate-and-merge upgrades, golden tests, the viewer skeleton.~~
+     Done, with placeholders for the planet simulation (noise elevation), the terrain and
+     trees.
+   - 6b. Planet simulation, inspected with the viewer.
+   - 6c. Terrain and rivers.
+   - 6d. Caves, ores, surface and vegetation, with the blocks they need.
+   - 6e. Spawn selection, tuning, and the first compatible version (`OLDEST_COMPATIBLE`).
+7. Hydrology (§7): flowing rivers from the generated steady state, with local simulation where
+   players disturb the water.
+8. Basic crafting (moved after world generation, which decides what materials exist).
+9. Usability: menus, settings, permissions (e.g. who may fly), and whatever else the game
    needs to be comfortable to play.
 
 Survival mechanics (health, hunger, mobs) are out of scope for v0.1.

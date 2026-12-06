@@ -23,6 +23,8 @@ pub trait Store: Send + Sync {
     fn save_batch(&self, batch: &Batch) -> Result<(), SaveError>;
     /// Number of stored chunks.
     fn chunk_count(&self) -> Result<u64, SaveError>;
+    /// Positions of all stored chunks, in no particular order.
+    fn chunk_positions(&self) -> Result<Vec<ChunkPos>, SaveError>;
 }
 
 const CHUNKS: redb::TableDefinition<(i32, i32), &[u8]> = redb::TableDefinition::new("chunks");
@@ -81,6 +83,18 @@ impl Store for RedbStore {
         let table = txn.open_table(CHUNKS).map_err(db_err)?;
         table.len().map_err(db_err)
     }
+
+    fn chunk_positions(&self) -> Result<Vec<ChunkPos>, SaveError> {
+        use redb::{ReadableDatabase, ReadableTable};
+        let txn = self.db.begin_read().map_err(db_err)?;
+        let table = txn.open_table(CHUNKS).map_err(db_err)?;
+        let mut out = Vec::new();
+        for entry in table.iter().map_err(db_err)? {
+            let (x, y) = entry.map_err(db_err)?.0.value();
+            out.push(ChunkPos::new(x, y));
+        }
+        Ok(out)
+    }
 }
 
 fn db_err(e: impl Into<redb::Error>) -> SaveError {
@@ -111,5 +125,9 @@ impl Store for MemoryStore {
 
     fn chunk_count(&self) -> Result<u64, SaveError> {
         Ok(self.chunks.lock().expect("poisoned").len() as u64)
+    }
+
+    fn chunk_positions(&self) -> Result<Vec<ChunkPos>, SaveError> {
+        Ok(self.chunks.lock().expect("poisoned").keys().copied().collect())
     }
 }

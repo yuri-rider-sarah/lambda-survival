@@ -10,6 +10,7 @@ use lambda_net::{ClientLink, Host, Remote, ServerLink, memory_pair};
 use lambda_save::{WorldMeta, WorldSave};
 use lambda_world::time::TICK_DURATION;
 use lambda_world::{BlockPos, BlockState, Content, WorldShape};
+use lambda_worldgen::{GenParams, Hills, WorldGenerator};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
@@ -69,9 +70,11 @@ struct Server {
 
 impl Server {
     fn start(content: &Content) -> Self {
-        let meta = WorldMeta::new("T", 1, WorldShape::new(64, 32).unwrap(), "dev");
+        let params = GenParams { seed: 1, shape: WorldShape::new(64, 32).unwrap() };
+        let generator = Arc::new(Hills::new(params, content));
+        let meta = WorldMeta::new("T", params.seed, params.shape, generator.version());
         let config = EngineConfig { spawn_radius: 0, io_threads: 2, ..EngineConfig::default() };
-        let mut engine = Engine::new(content.clone(), WorldSave::in_memory(), meta, config).unwrap();
+        let mut engine = Engine::new(content.clone(), WorldSave::in_memory(), meta, generator, config).unwrap();
         let (connect, incoming) = unbounded();
         let (jobs, job_rx) = unbounded::<Job>();
         let stop = Arc::new(AtomicBool::new(false));

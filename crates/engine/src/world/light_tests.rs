@@ -86,7 +86,8 @@ fn torch_placement_and_removal() {
     f.world.set_block(p, f.torch).unwrap();
     assert_eq!(block_light(&f.world, 16, 16, GROUND + 1), 14);
     assert_eq!(block_light(&f.world, 20, 16, GROUND + 1), 10);
-    assert!(f.world.take_changes().sections.contains(&SectionPos { chunk: ChunkPos::new(0, 0), index: 8 }));
+    let section = BlockPos::new(16, 16, GROUND + 1).local().section() as u8;
+    assert!(f.world.take_changes().sections.contains(&SectionPos { chunk: ChunkPos::new(0, 0), index: section }));
     f.world.set_block(p, BlockState::AIR).unwrap();
     assert_eq!(block_light(&f.world, 16, 16, GROUND + 1), 0);
     assert_eq!(block_light(&f.world, 20, 16, GROUND + 1), 0);

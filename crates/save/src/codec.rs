@@ -9,13 +9,24 @@
 
 use crate::SaveError;
 use lambda_world::chunk::SectionMask;
-use lambda_world::coords::{SECTION_COUNT, SECTION_VOLUME};
+use lambda_world::coords::{CHUNK_SIZE, MIN_Z, SECTION_COUNT, SECTION_VOLUME};
 use lambda_world::{BlockRegistry, BlockState, ChunkColumn, ChunkPos, Section};
 use serde::{Deserialize, Serialize};
 
 /// Current chunk data version written by [`encode`].
-pub const CHUNK_DATA_VERSION: u16 = 1;
+pub const CHUNK_DATA_VERSION: u16 = 2;
 
+/// Version 2: columns from `MIN_Z` to `MAX_Z`, and the generator version that made them.
+#[derive(Serialize, Deserialize)]
+struct ChunkRecordV2 {
+    x: i32,
+    y: i32,
+    generator_version: u32,
+    palette: Vec<String>,
+    sections: Vec<SectionRecordV1>,
+}
+
+/// Version 1: columns from z = −256 to 256, and a record of generation passes.
 #[derive(Serialize, Deserialize)]
 struct ChunkRecordV1 {
     x: i32,
@@ -24,6 +35,9 @@ struct ChunkRecordV1 {
     palette: Vec<String>,
     sections: Vec<SectionRecordV1>,
 }
+
+/// The lowest Z of version 1 columns.
+const V1_MIN_Z: i32 = -256;
 
 #[derive(Serialize, Deserialize)]
 struct SectionRecordV1 {
@@ -80,10 +94,10 @@ pub fn encode(column: &ChunkColumn, blocks: &BlockRegistry) -> Vec<u8> {
         }
     }
 
-    let record = ChunkRecordV1 {
+    let record = ChunkRecordV2 {
         x: column.pos().x,
         y: column.pos().y,
-        generation: column.generation.iter().map(|(p, v)| (p.to_owned(), v)).collect(),
+        generator_version: column.generator_version,
         palette,
         sections,
     };
@@ -101,17 +115,35 @@ pub fn decode(bytes: &[u8], blocks: &BlockRegistry) -> Result<(ChunkColumn, Deco
         return Err(SaveError::UnsupportedVersion { what: "chunk", version: version as u32 });
     }
     let payload = lz4_flex::decompress_size_prepended(body).map_err(|e| corrupt(format!("lz4: {e}")))?;
-    match version {
-        1 => {
-            let record: ChunkRecordV1 =
-                postcard::from_bytes(&payload).map_err(|e| corrupt(format!("postcard: {e}")))?;
-            decode_v1(record, blocks)
-        }
+    let parse = |e: postcard::Error| corrupt(format!("postcard: {e}"));
+    let record = match version {
+        2 => postcard::from_bytes::<ChunkRecordV2>(&payload).map_err(parse)?,
+        1 => migrate_v1(postcard::from_bytes(&payload).map_err(parse)?)?,
         _ => unreachable!("version range checked above"),
-    }
+    };
+    decode_record(record, blocks)
 }
 
-fn decode_v1(record: ChunkRecordV1, blocks: &BlockRegistry) -> Result<(ChunkColumn, DecodeReport), SaveError> {
+/// Places the old, shorter column at its height in a full column, with air around it. Version 1
+/// columns came from the throwaway `dev` generator (generator version 0).
+fn migrate_v1(record: ChunkRecordV1) -> Result<ChunkRecordV2, SaveError> {
+    let ChunkRecordV1 { x, y, generation: _, mut palette, sections: old } = record;
+    let offset = ((V1_MIN_Z - MIN_Z) / CHUNK_SIZE) as usize;
+    if offset + old.len() > SECTION_COUNT {
+        return Err(corrupt(format!("{} sections don't fit", old.len())));
+    }
+    let air = palette.iter().position(|n| n == "air").unwrap_or_else(|| {
+        palette.push("air".to_owned());
+        palette.len() - 1
+    }) as u16;
+    let mut sections: Vec<SectionRecordV1> = Vec::with_capacity(SECTION_COUNT);
+    sections.extend((0..offset).map(|_| SectionRecordV1 { blocks: BlocksRecordV1::Uniform(air), modified: None }));
+    sections.extend(old);
+    sections.resize_with(SECTION_COUNT, || SectionRecordV1 { blocks: BlocksRecordV1::Uniform(air), modified: None });
+    Ok(ChunkRecordV2 { x, y, generator_version: 0, palette, sections })
+}
+
+fn decode_record(record: ChunkRecordV2, blocks: &BlockRegistry) -> Result<(ChunkColumn, DecodeReport), SaveError> {
     let mut report = DecodeReport::default();
     let palette: Vec<BlockState> = record
         .palette
@@ -131,9 +163,7 @@ fn decode_v1(record: ChunkRecordV1, blocks: &BlockRegistry) -> Result<(ChunkColu
     }
 
     let mut column = ChunkColumn::empty(ChunkPos::new(record.x, record.y));
-    for (name, version) in &record.generation {
-        column.generation.set(name, *version);
-    }
+    column.generator_version = record.generator_version;
     for (dst, src) in column.sections_mut().iter_mut().zip(record.sections) {
         *dst = match src.blocks {
             BlocksRecordV1::Uniform(i) => Section::uniform(lookup(i as usize)?),
@@ -183,14 +213,14 @@ mod tests {
         }
         c.set_natural(LocalPos::new(1, 1, 0), log_x);
         c.set(LocalPos::new(2, 3, 5), granite);
-        c.set(LocalPos::new(15, 15, -256), BlockState::AIR);
-        c.generation.set("dev", 1);
+        c.set(LocalPos::new(15, 15, MIN_Z), BlockState::AIR);
+        c.generator_version = 7;
         c
     }
 
     fn assert_same(a: &ChunkColumn, b: &ChunkColumn) {
         assert_eq!(a.pos(), b.pos());
-        assert_eq!(a.generation, b.generation);
+        assert_eq!(a.generator_version, b.generator_version);
         for (sa, sb) in a.sections().iter().zip(b.sections()) {
             for i in 0..SECTION_VOLUME {
                 assert_eq!(sa.get(i), sb.get(i));
@@ -222,7 +252,7 @@ mod tests {
         let c = sample(&a.blocks);
         let (d, _) = decode(&encode(&c, &a.blocks), &b).unwrap();
         assert_eq!(b.state_name(d.get(LocalPos::new(1, 1, 0))), "oak_log[axis=x]");
-        assert_eq!(b.state_name(d.get(LocalPos::new(0, 0, -256))), "granite");
+        assert_eq!(b.state_name(d.get(LocalPos::new(0, 0, MIN_Z))), "granite");
     }
 
     #[test]
@@ -234,6 +264,37 @@ mod tests {
         let (d, report) = decode(&encode(&c, &a.blocks), &b.blocks).unwrap();
         assert_eq!(report.substituted, vec!["gone".to_owned()]);
         assert_eq!(b.blocks.state_name(d.get(LocalPos::new(0, 0, 0))), "missing");
+    }
+
+    #[test]
+    fn migrates_v1() {
+        let content = Content::load_default().unwrap();
+        let blocks = &content.blocks;
+        let mut modified = vec![0u64; SECTION_VOLUME / 64];
+        modified[0] = 1;
+        let record = ChunkRecordV1 {
+            x: 4,
+            y: -2,
+            generation: vec![("dev".into(), 1)],
+            palette: vec!["granite".into()],
+            sections: (0..16)
+                .map(|i| SectionRecordV1 {
+                    blocks: BlocksRecordV1::Uniform(0),
+                    modified: (i == 0).then(|| modified.clone()),
+                })
+                .collect(),
+        };
+        let mut bytes = 1u16.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&lz4_flex::compress_prepend_size(&postcard::to_stdvec(&record).unwrap()));
+        let (c, _) = decode(&bytes, blocks).unwrap();
+        let granite = blocks.default_state_of("granite");
+        assert_eq!(c.pos(), ChunkPos::new(4, -2));
+        assert_eq!(c.generator_version, 0);
+        assert_eq!(c.get(LocalPos::new(0, 0, V1_MIN_Z)), granite);
+        assert!(c.is_modified(LocalPos::new(0, 0, V1_MIN_Z)));
+        assert_eq!(c.get(LocalPos::new(0, 0, 255)), granite);
+        assert_eq!(c.get(LocalPos::new(0, 0, V1_MIN_Z - 1)), BlockState::AIR);
+        assert_eq!(c.get(LocalPos::new(0, 0, 256)), BlockState::AIR);
     }
 
     #[test]

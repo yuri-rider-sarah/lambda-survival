@@ -1,20 +1,46 @@
-//! World generation.
+//! World generation (design doc §7).
 //!
-//! A generator is a sequence of versioned passes (see `docs/design.md` §7). Every pass must be a
-//! pure function of seed, world shape and chunk position, independent of generation order.
+//! A world is generated in two stages: the [`planet`] simulation, run once when the world is
+//! created and stored with it, and chunk generation ([`Generator`]), which turns the planet's
+//! data into blocks as chunks are first needed. A column is a pure function of the seed, the
+//! world shape, the planet and its position, independent of generation order.
+//!
+//! Worlds are upgraded by regenerating their columns and keeping the players' blocks
+//! ([`WorldGenerator::regenerate`]); the engine runs it.
+//!
+//! - [`planet`]: the planet's data, its simulation and its stored format.
+//! - `generator`: chunk generation from the planet; `terrain` and `feature` are its passes.
+//! - `rng`, `noise`: independent random streams and noise that wraps around the world.
+//! - `hills`: a cheap generator for tests.
 
-mod dev;
+mod feature;
+mod generator;
+mod hills;
+mod model;
+mod noise;
+pub mod planet;
+mod rng;
+mod terrain;
 
-use lambda_world::{ChunkColumn, ChunkPos, Content, WorldShape};
+#[cfg(test)]
+mod golden_tests;
 
-/// Identity and version of a generation pass, recorded in each generated column.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct PassInfo {
-    pub id: &'static str,
-    pub version: u32,
-}
+pub use generator::{Generator, GeneratorError};
+pub use hills::Hills;
 
-/// Parameters shared by all passes of a world.
+use lambda_world::{BlockPos, BlockState, ChunkColumn, ChunkPos, WorldShape};
+
+/// Version of the generator's output. Bump it for any change to what it generates; a world
+/// from an older (compatible) version is upgraded when it is opened. Golden tests
+/// (`golden.ron`) fail until it is bumped.
+pub const GENERATOR_VERSION: u32 = 1;
+
+/// The oldest generator version whose worlds can be upgraded to this one. Any change to the
+/// terrain or to the planet simulation sets it to the new [`GENERATOR_VERSION`]: older worlds
+/// are then refused. (Golden tests check this too.)
+pub const OLDEST_COMPATIBLE: u32 = 1;
+
+/// Parameters shared by all of a world's generation.
 #[derive(Copy, Clone, Debug)]
 pub struct GenParams {
     pub seed: u64,
@@ -22,28 +48,33 @@ pub struct GenParams {
 }
 
 pub trait WorldGenerator: Send + Sync {
-    /// Stable id, stored in the world metadata.
-    fn id(&self) -> &'static str;
-
-    /// Passes this generator applies, in order.
-    fn passes(&self) -> &[PassInfo];
+    /// Version of the output, recorded in each column made (see [`GENERATOR_VERSION`]).
+    fn version(&self) -> u32;
 
     /// Generates a column from scratch. `pos` must be canonical and inside the world.
-    /// The returned column's generation record lists every pass in [`passes`](Self::passes).
     fn generate(&self, pos: ChunkPos) -> ChunkColumn;
+
+    /// Generates a column as a world upgrade makes it: as [`generate`](Self::generate) does,
+    /// except that features are placed only where they also fit the blocks players left
+    /// (a tree doesn't grow where the ground was dug out or something was built). The caller
+    /// then keeps the players' blocks of the old column.
+    fn regenerate(&self, pos: ChunkPos, player: &dyn PlayerBlocks) -> ChunkColumn;
+
+    /// Where new players appear: the block their feet are in.
+    fn spawn_point(&self) -> BlockPos;
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("unknown world generator `{0}`")]
-pub struct UnknownGenerator(pub String);
+/// The blocks players changed, across the world, as seen by a world upgrade.
+pub trait PlayerBlocks: Sync {
+    /// The block players left at `p` (canonical), if they changed it.
+    fn get(&self, p: BlockPos) -> Option<BlockState>;
+}
 
-/// Instantiates the generator with the given id.
-pub fn create(id: &str, params: GenParams, content: &Content) -> Result<Box<dyn WorldGenerator>, UnknownGenerator> {
-    match id {
-        dev::ID => Ok(Box::new(dev::DevGenerator::new(params, content))),
-        _ => Err(UnknownGenerator(id.to_owned())),
+/// No blocks changed by players: fresh generation.
+pub struct NoPlayerBlocks;
+
+impl PlayerBlocks for NoPlayerBlocks {
+    fn get(&self, _: BlockPos) -> Option<BlockState> {
+        None
     }
 }
-
-/// Id of the generator used for new worlds.
-pub const DEFAULT_GENERATOR: &str = dev::ID;

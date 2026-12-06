@@ -342,14 +342,13 @@ fn save_loop(jobs: Receiver<SaveJob>, done: Sender<SaveDone>, save: &WorldSave, 
 mod tests {
     use super::*;
     use lambda_world::{Content, WorldShape};
-    use lambda_worldgen::GenParams;
+    use lambda_worldgen::{GenParams, Hills};
 
     #[test]
     fn loads_are_served_from_pending_saves() {
         let content = Content::load_default().unwrap();
         let shape = WorldShape::new(8, 8).unwrap();
-        let generator: Arc<dyn WorldGenerator> =
-            lambda_worldgen::create("dev", GenParams { seed: 1, shape }, &content).unwrap().into();
+        let generator: Arc<dyn WorldGenerator> = Arc::new(Hills::new(GenParams { seed: 1, shape }, &content));
         let mut io = WorldIo::new(Arc::new(WorldSave::in_memory()), generator, content.blocks.clone(), 1);
         let column = Arc::new(ChunkColumn::empty(ChunkPos::new(2, 2)));
         io.save(vec![column.clone()], Vec::new());

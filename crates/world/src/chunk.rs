@@ -1,13 +1,13 @@
 //! Chunk column storage.
 //!
-//! A [`ChunkColumn`] is `CHUNK_SIZE × CHUNK_SIZE` blocks across and 512 tall, split into
-//! [`SECTION_COUNT`] cubic sections.
+//! A [`ChunkColumn`] is `CHUNK_SIZE × CHUNK_SIZE` blocks across and `MAX_Z - MIN_Z` tall,
+//! split into [`SECTION_COUNT`] cubic sections.
 //! Sections are either uniform (one state; typical for air and deep rock) or dense arrays.
 //! Each section also tracks which blocks were modified after world generation, so that world
 //! upgrades can avoid touching player-made changes.
 
 use crate::block::BlockState;
-use crate::coords::{ChunkPos, LocalPos, SECTION_COUNT, SECTION_VOLUME};
+use crate::coords::{CHUNK_MASK, CHUNK_SHIFT, CHUNK_SIZE, ChunkPos, LocalPos, MIN_Z, SECTION_COUNT, SECTION_VOLUME};
 
 const MASK_WORDS: usize = SECTION_VOLUME / 64;
 
@@ -139,45 +139,19 @@ fn new_dense(fill: BlockState) -> Box<[BlockState; SECTION_VOLUME]> {
     vec![fill; SECTION_VOLUME].into_boxed_slice().try_into().expect("length matches")
 }
 
-/// Which generation passes, at which versions, have been applied to a column.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GenerationRecord {
-    passes: Vec<(String, u32)>,
-}
-
-impl GenerationRecord {
-    pub fn get(&self, pass: &str) -> Option<u32> {
-        self.passes.iter().find(|(p, _)| p == pass).map(|&(_, v)| v)
-    }
-
-    pub fn set(&mut self, pass: &str, version: u32) {
-        match self.passes.iter_mut().find(|(p, _)| p == pass) {
-            Some(e) => e.1 = version,
-            None => self.passes.push((pass.to_owned(), version)),
-        }
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (&str, u32)> {
-        self.passes.iter().map(|(p, v)| (p.as_str(), *v))
-    }
-}
-
 /// A full-height chunk column.
 #[derive(Clone, Debug)]
 pub struct ChunkColumn {
     pos: ChunkPos,
     sections: Box<[Section; SECTION_COUNT]>,
-    pub generation: GenerationRecord,
+    /// Version of the world generator that generated (or last upgraded) the column; 0 if none.
+    pub generator_version: u32,
 }
 
 impl ChunkColumn {
-    /// An all-air column with no generation passes applied.
+    /// An all-air column, not generated (generator version 0).
     pub fn empty(pos: ChunkPos) -> Self {
-        ChunkColumn {
-            pos,
-            sections: Box::new(std::array::from_fn(|_| Section::default())),
-            generation: GenerationRecord::default(),
-        }
+        ChunkColumn { pos, sections: Box::new(std::array::from_fn(|_| Section::default())), generator_version: 0 }
     }
 
     pub fn pos(&self) -> ChunkPos {
@@ -220,6 +194,41 @@ impl ChunkColumn {
         &mut self.sections
     }
 
+    /// Every block changed after generation, with its state, bottom to top.
+    pub fn modified_blocks(&self) -> impl Iterator<Item = (LocalPos, BlockState)> + '_ {
+        self.sections.iter().enumerate().flat_map(|(si, section)| {
+            let mask = section.modified_mask().into_iter().flat_map(|m| m.iter().copied().enumerate());
+            mask.flat_map(move |(w, word)| {
+                (0..64).filter(move |b| word & (1 << b) != 0).map(move |b| {
+                    let i = w * 64 + b;
+                    let m = CHUNK_MASK as usize;
+                    let z = MIN_Z + (si as i32) * CHUNK_SIZE + (i >> (2 * CHUNK_SHIFT)) as i32;
+                    (LocalPos::new((i & m) as u8, ((i >> CHUNK_SHIFT) & m) as u8, z), section.get(i))
+                })
+            })
+        })
+    }
+
+    /// Takes every modified block (and its modified bit) from `old`, a previous version of this
+    /// column, keeping this column's blocks elsewhere. This is how a world upgrade merges a
+    /// fresh generation with what the players changed.
+    pub fn keep_modified_from(&mut self, old: &ChunkColumn) {
+        debug_assert_eq!(self.pos, old.pos);
+        for (dst, src) in self.sections.iter_mut().zip(old.sections.iter()) {
+            let Some(mask) = src.modified_mask() else { continue };
+            for (w, &word) in mask.iter().enumerate() {
+                let mut bits = word;
+                while bits != 0 {
+                    let i = w * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    dst.set(i, src.get(i));
+                    dst.mark_modified(i);
+                }
+            }
+            dst.compact();
+        }
+    }
+
     /// Collapses uniform sections to save memory. Call after bulk edits.
     pub fn compact(&mut self) {
         for s in self.sections.iter_mut() {
@@ -236,7 +245,7 @@ mod tests {
     fn set_get_and_modified() {
         let mut c = ChunkColumn::empty(ChunkPos::new(0, 0));
         let s = BlockState::from_raw(5);
-        let p = LocalPos::new(3, 7, -200);
+        let p = LocalPos::new(3, 7, MIN_Z + 1);
         c.set_natural(p, s);
         assert_eq!(c.get(p), s);
         assert!(!c.is_modified(p));
@@ -257,13 +266,24 @@ mod tests {
     }
 
     #[test]
-    fn generation_record() {
-        let mut g = GenerationRecord::default();
-        g.set("terrain", 1);
-        g.set("ores", 2);
-        g.set("terrain", 3);
-        assert_eq!(g.get("terrain"), Some(3));
-        assert_eq!(g.get("caves"), None);
-        assert_eq!(g.iter().count(), 2);
+    fn keeping_modified_blocks() {
+        let (a, b) = (BlockState::from_raw(2), BlockState::from_raw(3));
+        let mut old = ChunkColumn::empty(ChunkPos::new(1, 1));
+        old.set_natural(LocalPos::new(0, 0, 0), a);
+        old.set(LocalPos::new(1, 0, 0), a);
+        old.set(LocalPos::new(2, 0, 5), BlockState::AIR);
+        let mut fresh = ChunkColumn::empty(ChunkPos::new(1, 1));
+        for s in fresh.sections_mut() {
+            s.fill(b);
+        }
+        fresh.keep_modified_from(&old);
+        assert_eq!(fresh.get(LocalPos::new(0, 0, 0)), b, "natural blocks come from the fresh column");
+        assert_eq!(fresh.get(LocalPos::new(1, 0, 0)), a);
+        assert_eq!(fresh.get(LocalPos::new(2, 0, 5)), BlockState::AIR);
+        assert!(fresh.is_modified(LocalPos::new(1, 0, 0)) && fresh.is_modified(LocalPos::new(2, 0, 5)));
+        assert!(!fresh.is_modified(LocalPos::new(0, 0, 0)));
+        assert_eq!(fresh.sections()[0].as_uniform(), Some(b));
+        let modified: Vec<_> = old.modified_blocks().collect();
+        assert_eq!(modified, vec![(LocalPos::new(1, 0, 0), a), (LocalPos::new(2, 0, 5), BlockState::AIR)]);
     }
 }

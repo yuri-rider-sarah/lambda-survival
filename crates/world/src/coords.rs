@@ -15,10 +15,10 @@ pub const CHUNK_SIZE: i32 = 1 << CHUNK_SHIFT;
 pub const CHUNK_MASK: i32 = CHUNK_SIZE - 1;
 /// Number of blocks in one section (a cube of `CHUNK_SIZE`).
 pub const SECTION_VOLUME: usize = 1 << (3 * CHUNK_SHIFT);
-/// Lowest valid block Z (inclusive).
-pub const MIN_Z: i32 = -256;
+/// Lowest valid block Z (inclusive). Sea level is z = 0, and 1 block = 1 m.
+pub const MIN_Z: i32 = -512;
 /// Highest valid block Z (exclusive).
-pub const MAX_Z: i32 = 256;
+pub const MAX_Z: i32 = 1024;
 /// Number of vertical sections in a column.
 pub const SECTION_COUNT: usize = ((MAX_Z - MIN_Z) / CHUNK_SIZE) as usize;
 
@@ -388,7 +388,7 @@ mod tests {
         assert_eq!(p.chunk(), ChunkPos::new(1, -1));
         let l = p.local();
         assert_eq!((l.x, l.y, l.z), (1, CHUNK_MASK as u8, -1));
-        assert_eq!(l.section(), SECTION_COUNT / 2 - 1);
+        assert_eq!(l.section(), ((-1 - MIN_Z) / CHUNK_SIZE) as usize);
         assert_eq!(l.index_in_section(), section_index(1, CHUNK_MASK as usize, CHUNK_MASK as usize));
         assert!(section_index(CHUNK_MASK as usize, CHUNK_MASK as usize, CHUNK_MASK as usize) < SECTION_VOLUME);
     }

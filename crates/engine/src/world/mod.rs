@@ -311,7 +311,7 @@ mod tests {
         let c = shape.circumference_blocks();
         assert_eq!(w.set_block(BlockPos::new(c + 3, 1, 10), granite), Ok(BlockState::AIR));
         assert_eq!(w.block(BlockPos::new(3, 1, 10)), Ok(granite));
-        assert_eq!(w.block(BlockPos::new(3, 1, 1000)), Err(BlockAccessError::OutOfWorld));
+        assert_eq!(w.block(BlockPos::new(3, 1, MAX_Z)), Err(BlockAccessError::OutOfWorld));
         assert_eq!(w.block(BlockPos::new(3, shape.max_block_y(), 0)), Err(BlockAccessError::OutOfWorld));
         assert_eq!(w.block(BlockPos::new(40, 1, 0)), Err(BlockAccessError::NotLoaded));
         assert_eq!(w.dirty_count(), 1);

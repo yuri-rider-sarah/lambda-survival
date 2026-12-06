@@ -24,7 +24,7 @@ const DEV_PROTOCOL: u32 = 1 << 31;
 /// number below [`DEV_PROTOCOL`]. Between releases, every commit that changes the messages
 /// sets it to a new value in the development range (any value not used lately; they needn't be
 /// unique, as no release uses them), and the release sets it to the next released number.
-pub const PROTOCOL_VERSION: u32 = DEV_PROTOCOL + 6;
+pub const PROTOCOL_VERSION: u32 = DEV_PROTOCOL + 7;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ClientMessage {

@@ -18,7 +18,9 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
 - Changes to the save format require bumping the relevant version and adding a migration.
 - Changes to the network messages require a new `PROTOCOL_VERSION` in the development range
   (see `crates/net/src/protocol.rs`); a release sets the next released number.
-- World generation passes must be pure, order-independent functions of seed + position.
+- World generation passes must be pure, order-independent functions of seed + stored planet
+  data + position. Any change to their output bumps `GENERATOR_VERSION`; a change to terrain
+  or the planet simulation also sets `OLDEST_COMPATIBLE` (design doc §7).
 - Engine maths must give bit-identical results on every platform (predictions are compared
   exactly): use `libm` for transcendental functions, never `f64::exp`, `sin_cos` etc.
   (enforced by `crates/engine/clippy.toml`).
@@ -75,6 +77,8 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
   `--simulate-latency <profile>` to try prediction at high latency, or
   `--simulate-upload-latency`/`--simulate-download-latency` for one direction; a profile is
   milliseconds, or changing over time: `50,200@3` steps every 3 s, `50~200~50@10` ramps)
+- `cargo run --release -p lambda_mapview -- (--world <dir> | --seed <n>) --out map.png [--layer elevation] [--scale <blocks per pixel>] [--window x0,y0,x1,y1]`:
+  render a layer of the planet data, for checking world generation
 - `python3 tools/pixelart.py [--sheet sheet.png]`: convert the hand-written pixel art in
   `assets/textures/src/*.txt` to PNGs (the sheet shows each texture tiled 3×3)
 - `python3 tools/skinconvert.py <minecraft-skin.png> <out.png> [--slim | --classic]`: convert a

@@ -1,0 +1,134 @@
+//! Gradient noise that wraps around the world in X.
+//!
+//! The lattice has a whole number of cells around the circumference, so the noise is periodic
+//! with the world's period and the seam is invisible. A requested wavelength is rounded to
+//! the nearest one that fits. Only `+ − × /` and `floor` are used, so the results are the same
+//! on every platform.
+
+use crate::rng::Stream;
+use lambda_world::WorldShape;
+
+/// 1/√2, for the diagonal gradients.
+const DIAG: f64 = std::f64::consts::FRAC_1_SQRT_2;
+/// Unit gradients of the 2D lattice.
+const GRADIENTS_2D: [(f64, f64); 8] =
+    [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (DIAG, DIAG), (-DIAG, DIAG), (DIAG, -DIAG), (-DIAG, -DIAG)];
+/// Scales 2D gradient noise (whose extremes are ±1/√2) to about ±1.
+const SCALE_2D: f64 = std::f64::consts::SQRT_2;
+
+/// The lattice's geometry: its cell count around the world, and blocks → lattice units.
+#[derive(Copy, Clone, Debug)]
+struct Lattice {
+    circumference: f64,
+    period: i64,
+    scale: f64,
+}
+
+impl Lattice {
+    fn new(shape: WorldShape, wavelength: f64) -> Self {
+        let circumference = shape.circumference_blocks() as f64;
+        let period = (circumference / wavelength).round().max(1.0);
+        Lattice { circumference, period: period as i64, scale: period / circumference }
+    }
+
+    /// Lattice coordinate of a block X (wrapped first, so any X works).
+    fn x(&self, x: f64) -> f64 {
+        x.rem_euclid(self.circumference) * self.scale
+    }
+
+    fn wrap(&self, i: i64) -> i64 {
+        i.rem_euclid(self.period)
+    }
+}
+
+/// 2D gradient noise in about `[-1, 1]`, periodic in X.
+#[derive(Clone, Debug)]
+pub struct Noise2 {
+    stream: Stream,
+    lattice: Lattice,
+}
+
+impl Noise2 {
+    /// Noise with features about `wavelength` blocks across.
+    pub fn new(stream: Stream, shape: WorldShape, wavelength: f64) -> Self {
+        Noise2 { stream, lattice: Lattice::new(shape, wavelength) }
+    }
+
+    pub fn get(&self, x: f64, y: f64) -> f64 {
+        let (fx, fy) = (self.lattice.x(x), y * self.lattice.scale);
+        let (x0, y0) = (fx.floor(), fy.floor());
+        let (tx, ty) = (fx - x0, fy - y0);
+        let (ix, iy) = (x0 as i64, y0 as i64);
+        let corner = |dx: i64, dy: i64| {
+            let h = self.stream.hash2(self.lattice.wrap(ix + dx), iy + dy);
+            let (gx, gy) = GRADIENTS_2D[(h >> 61) as usize];
+            gx * (tx - dx as f64) + gy * (ty - dy as f64)
+        };
+        let (u, v) = (fade(tx), fade(ty));
+        let a = lerp(corner(0, 0), corner(1, 0), u);
+        let b = lerp(corner(0, 1), corner(1, 1), u);
+        lerp(a, b, v) * SCALE_2D
+    }
+}
+
+/// Fractal (multi-octave) 2D noise in about `[-1, 1]`: each octave has half the wavelength
+/// and `gain` times the amplitude of the one before.
+#[derive(Clone, Debug)]
+pub struct Fbm2 {
+    octaves: Vec<(Noise2, f64)>,
+    norm: f64,
+}
+
+impl Fbm2 {
+    pub fn new(stream: Stream, shape: WorldShape, wavelength: f64, octaves: u32, gain: f64) -> Self {
+        let mut amplitude = 1.0;
+        let mut total = 0.0;
+        let octaves = (0..octaves)
+            .map(|i| {
+                let noise = Noise2::new(stream.child(&format!("octave{i}")), shape, wavelength / (1u64 << i) as f64);
+                let o = (noise, amplitude);
+                total += amplitude;
+                amplitude *= gain;
+                o
+            })
+            .collect();
+        Fbm2 { octaves, norm: 1.0 / total }
+    }
+
+    pub fn get(&self, x: f64, y: f64) -> f64 {
+        self.octaves.iter().map(|(n, a)| n.get(x, y) * a).sum::<f64>() * self.norm
+    }
+}
+
+/// Quintic smoothstep: continuous second derivative at lattice cells.
+fn fade(t: f64) -> f64 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wraps_seamlessly_and_stays_in_range() {
+        let shape = WorldShape::new(8, 8).unwrap();
+        let c = shape.circumference_blocks() as f64;
+        let n2 = Noise2::new(Stream::new(1, "a"), shape, 37.0);
+        let f = Fbm2::new(Stream::new(1, "c"), shape, 100.0, 4, 0.5);
+        for i in 0..200 {
+            let (x, y) = (i as f64 * 1.37, i as f64 * -2.1);
+            assert!((n2.get(x, y) - n2.get(x + c, y)).abs() < 1e-9);
+            assert_eq!(n2.get(i as f64, y), n2.get(i as f64 - c, y), "exact for whole blocks");
+            assert!(n2.get(x, y).abs() <= 1.0 && f.get(x, y).abs() <= 1.0);
+        }
+        // Continuous across the seam.
+        assert!((n2.get(c - 0.01, 5.0) - n2.get(0.0, 5.0)).abs() < 0.01);
+        // Zero at lattice points, and not constant.
+        assert_eq!(n2.get(0.0, 0.0), 0.0);
+        assert!((0..50).map(|i| n2.get(i as f64 * 3.3, 1.5)).any(|v| v.abs() > 0.2));
+    }
+}

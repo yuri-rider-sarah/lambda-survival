@@ -12,7 +12,7 @@
 //! - [`physics`], [`raycast`], [`interaction`], [`inventory`]: the rules.
 //! - [`streaming`]: tickets and the decision of which chunks to load and unload.
 //! - `io`: background loading, generation and saving.
-//! - `setup`: opening or creating worlds.
+//! - `setup`: opening or creating worlds; `upgrade`: upgrading them to a newer generator.
 
 pub mod action;
 pub mod engine;
@@ -26,12 +26,13 @@ pub mod raycast;
 pub mod replica;
 mod setup;
 pub mod streaming;
+mod upgrade;
 pub mod world;
 
 pub use action::{Action, Refusal};
 pub use engine::{Command, Engine, EngineConfig, MAX_LOAD_RADIUS};
 pub use player::{Control, PlayerId, PlayerInput};
 pub use replica::Replica;
-pub use setup::open_or_create_world;
+pub use setup::{OpenedWorld, open_or_create_world};
 pub use streaming::{Ticket, TicketId};
 pub use world::{BlockAccessError, Changes, World};

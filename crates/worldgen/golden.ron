@@ -1,0 +1,7 @@
+// Golden hashes of the generator's output (see `src/golden_tests.rs` and design doc §7).
+// Append-only: one entry per GENERATOR_VERSION, never edit an old one.
+//   terrain: hash of the terrain pass alone (frozen: a change means OLDEST_COMPATIBLE = version)
+//   full:    hash of complete columns
+[
+    (version: 1, terrain: 0x70187eb55f6f1a61, full: 0xa1685d0673bd36e1),
+]

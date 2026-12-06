@@ -3,6 +3,7 @@
 //! ```text
 //! <world dir>/
 //!   world.ron     world metadata (WorldMeta)
+//!   planet.bin    the planet simulation's result (encoded by `lambda_worldgen`)
 //!   chunks.redb   chunk blobs (see `codec`) and player blobs (see `player`)
 //! ```
 
@@ -37,6 +38,7 @@ pub enum SaveError {
 
 const META_FILE: &str = "world.ron";
 const CHUNKS_FILE: &str = "chunks.redb";
+const PLANET_FILE: &str = "planet.bin";
 const CORRUPT_DIR: &str = "corrupt";
 
 /// An open world save. Shareable between threads.
@@ -84,6 +86,27 @@ impl WorldSave {
             Some(dir) => meta.write(&dir.join(META_FILE)),
             None => Ok(()),
         }
+    }
+
+    /// Reads the stored planet data (`None` if there is none, or for in-memory worlds). Its
+    /// format belongs to the world generator, which versions it.
+    pub fn read_planet(&self) -> Result<Option<Vec<u8>>, SaveError> {
+        let Some(dir) = &self.dir else { return Ok(None) };
+        match std::fs::read(dir.join(PLANET_FILE)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Writes the planet data atomically (no-op for in-memory worlds).
+    pub fn write_planet(&self, bytes: &[u8]) -> Result<(), SaveError> {
+        let Some(dir) = &self.dir else { return Ok(()) };
+        let path = dir.join(PLANET_FILE);
+        let tmp = path.with_extension("bin.tmp");
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
     }
 
     pub fn store(&self) -> &dyn Store {
@@ -168,7 +191,7 @@ mod tests {
         let granite = content.blocks.default_state_of("granite");
 
         {
-            let mut meta = WorldMeta::new("Test", 42, WorldShape::default(), "dev");
+            let mut meta = WorldMeta::new("Test", 42, WorldShape::default(), 1);
             let save = WorldSave::create(&path, &meta).unwrap();
             let mut c = ChunkColumn::empty(ChunkPos::new(5, -5));
             c.set(LocalPos::new(0, 0, 0), granite);
@@ -185,7 +208,7 @@ mod tests {
             save.write_meta(&meta).unwrap();
         }
         assert!(matches!(
-            WorldSave::create(&path, &WorldMeta::new("Again", 1, WorldShape::default(), "dev")),
+            WorldSave::create(&path, &WorldMeta::new("Again", 1, WorldShape::default(), 1)),
             Err(SaveError::AlreadyExists(_))
         ));
 
@@ -193,6 +216,10 @@ mod tests {
         assert_eq!(meta.seed, 42);
         assert_eq!(meta.game_time, 1234);
         assert_eq!(save.store().chunk_count().unwrap(), 1);
+        assert_eq!(save.store().chunk_positions().unwrap(), vec![ChunkPos::new(5, -5)]);
+        assert_eq!(save.read_planet().unwrap(), None);
+        save.write_planet(&[1, 2, 3]).unwrap();
+        assert_eq!(save.read_planet().unwrap(), Some(vec![1, 2, 3]));
         let c = save.load_chunk(ChunkPos::new(5, -5), &content.blocks).unwrap().unwrap();
         assert_eq!(c.get(LocalPos::new(0, 0, 0)), granite);
         assert!(save.load_chunk(ChunkPos::new(0, 0), &content.blocks).unwrap().is_none());
@@ -204,7 +231,7 @@ mod tests {
     fn corrupt_chunks_are_quarantined() {
         let dir = tempfile::tempdir().unwrap();
         let content = Content::load_default().unwrap();
-        let save = WorldSave::create(dir.path(), &WorldMeta::new("T", 1, WorldShape::default(), "dev")).unwrap();
+        let save = WorldSave::create(dir.path(), &WorldMeta::new("T", 1, WorldShape::default(), 1)).unwrap();
         let pos = ChunkPos::new(1, 2);
         let batch =
             Batch { chunks: vec![(pos, vec![1, 0, 0xFF, 0xFF])], players: vec![("Ann".into(), vec![1, 0, 0xFF])] };

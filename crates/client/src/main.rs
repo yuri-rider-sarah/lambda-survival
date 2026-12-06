@@ -166,9 +166,9 @@ fn main() -> anyhow::Result<()> {
             Session::Remote(Remote::join(link, content, &args.name, load_radius)?)
         }
         None => {
-            let (save, meta) = lambda_engine::open_or_create_world(&args.world, args.seed)?;
+            let world = lambda_engine::open_or_create_world(&args.world, args.seed, &content)?;
             let config = EngineConfig { spawn_radius: 0, ..EngineConfig::default() };
-            let mut engine = Engine::new(content, save, meta, config)?;
+            let mut engine = Engine::new(content, world.save, world.meta, world.generator, config)?;
             let player = engine.join(&args.name, load_radius, Control::Local)?;
             Session::Local { engine, player }
         }

@@ -1,14 +1,16 @@
-//! Throwaway development generator: rolling hills, a sea, polar walls.
-//! Used until the real generator exists. Worlds made with it are disposable.
+//! A cheap generator for tests: rolling hills, a sea, polar walls, and nothing that needs a
+//! planet. Not for real worlds.
 
-use crate::{GenParams, PassInfo, WorldGenerator};
+use crate::{GenParams, PlayerBlocks, WorldGenerator};
 use lambda_world::coords::{CHUNK_SIZE, MAX_Z, MIN_Z};
-use lambda_world::{BlockState, ChunkColumn, ChunkPos, Content, LocalPos};
+use lambda_world::{BlockPos, BlockState, ChunkColumn, ChunkPos, Content, LocalPos};
 use std::f64::consts::TAU;
 
-pub const ID: &str = "dev";
-const PASSES: &[PassInfo] = &[PassInfo { id: "dev", version: 1 }];
+/// Version recorded in the columns it makes.
+const VERSION: u32 = 1;
 const SEA_LEVEL: i32 = 0;
+/// Where new players appear: the block their feet are in, above the hills.
+const SPAWN: BlockPos = BlockPos::new(16, 16, 40);
 /// Width of the polar wall, in blocks.
 const WALL_WIDTH: i32 = 32;
 
@@ -22,13 +24,13 @@ struct Palette {
     water: BlockState,
 }
 
-pub struct DevGenerator {
+pub struct Hills {
     params: GenParams,
     b: Palette,
     phase: [f64; 4],
 }
 
-impl DevGenerator {
+impl Hills {
     pub fn new(params: GenParams, content: &Content) -> Self {
         let r = &content.blocks;
         let s = |n| r.default_state_of(n);
@@ -59,21 +61,25 @@ impl DevGenerator {
         let a = x as f64 / c * TAU; // angle around the cylinder
         let y = y as f64;
         let p = &self.phase;
-        let h = 12.0 * (a * 149.0 + p[0]).sin() * (y / 61.0 + p[1]).cos()
-            + 6.0 * (a * 853.0 + p[2]).sin()
-            + 5.0 * (y / 23.0 + p[3]).sin()
+        let h = 12.0 * libm::sin(a * 149.0 + p[0]) * libm::cos(y / 61.0 + p[1])
+            + 6.0 * libm::sin(a * 853.0 + p[2])
+            + 5.0 * libm::sin(y / 23.0 + p[3])
             + 4.0;
         h.round() as i32
     }
 }
 
-impl WorldGenerator for DevGenerator {
-    fn id(&self) -> &'static str {
-        ID
+impl WorldGenerator for Hills {
+    fn version(&self) -> u32 {
+        VERSION
     }
 
-    fn passes(&self) -> &[PassInfo] {
-        PASSES
+    fn regenerate(&self, pos: ChunkPos, _: &dyn PlayerBlocks) -> ChunkColumn {
+        self.generate(pos)
+    }
+
+    fn spawn_point(&self) -> BlockPos {
+        SPAWN
     }
 
     fn generate(&self, pos: ChunkPos) -> ChunkColumn {
@@ -118,9 +124,7 @@ impl WorldGenerator for DevGenerator {
             }
         }
         col.compact();
-        for p in PASSES {
-            col.generation.set(p.id, p.version);
-        }
+        col.generator_version = VERSION;
         col
     }
 }
@@ -135,7 +139,7 @@ mod tests {
     fn deterministic_and_wraps() {
         let content = Content::load_default().unwrap();
         let shape = WorldShape::new(2048, 32).unwrap();
-        let g = DevGenerator::new(GenParams { seed: 7, shape }, &content);
+        let g = Hills::new(GenParams { seed: 7, shape }, &content);
         let a = g.generate(ChunkPos::new(3, 2));
         let b = g.generate(ChunkPos::new(3, 2));
         for (sa, sb) in a.sections().iter().zip(b.sections()) {
@@ -146,6 +150,6 @@ mod tests {
             assert_eq!(g.height(0, y), g.height(c, y));
             assert!((g.height(c - 1, y) - g.height(0, y)).abs() <= 2, "no cliff at the seam");
         }
-        assert_eq!(a.generation.get("dev"), Some(1));
+        assert_eq!(a.generator_version, VERSION);
     }
 }

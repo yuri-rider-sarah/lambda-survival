@@ -1,0 +1,12 @@
+[package]
+name = "lambda_mapview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lambda_world.workspace = true
+lambda_save.workspace = true
+lambda_worldgen.workspace = true
+anyhow.workspace = true
+png = "0.18"

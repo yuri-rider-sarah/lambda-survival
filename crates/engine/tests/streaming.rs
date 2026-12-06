@@ -3,7 +3,9 @@
 use lambda_engine::{Engine, EngineConfig, Ticket};
 use lambda_save::{WorldMeta, WorldSave};
 use lambda_world::{BlockPos, ChunkPos, Content, WorldShape};
+use lambda_worldgen::{GenParams, Hills, WorldGenerator};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn config() -> EngineConfig {
@@ -12,13 +14,15 @@ fn config() -> EngineConfig {
 
 fn open(dir: &Path) -> Engine {
     let content = Content::load_default().unwrap();
+    let params = GenParams { seed: 3, shape: WorldShape::new(32, 16).unwrap() };
+    let generator = Arc::new(Hills::new(params, &content));
     let (save, meta) = if WorldSave::exists(dir) {
         WorldSave::open(dir).unwrap()
     } else {
-        let meta = WorldMeta::new("Test", 3, WorldShape::new(32, 16).unwrap(), "dev");
+        let meta = WorldMeta::new("Test", params.seed, params.shape, generator.version());
         (WorldSave::create(dir, &meta).unwrap(), meta)
     };
-    Engine::new(content, save, meta, config()).unwrap()
+    Engine::new(content, save, meta, generator, config()).unwrap()
 }
 
 fn tick_until_idle(engine: &mut Engine) {

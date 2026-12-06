@@ -22,7 +22,7 @@ use anyhow::{Context, bail};
 use glam::DVec3;
 use lambda_save::{PlayerRecord, SaveError, WorldMeta, WorldSave};
 use lambda_world::{ChunkPos, Content};
-use lambda_worldgen::GenParams;
+use lambda_worldgen::WorldGenerator;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,8 +33,6 @@ const DEFAULT_AUTOSAVE_INTERVAL: Duration = Duration::from_secs(60);
 const DEFAULT_SPAWN_RADIUS: i32 = 4;
 /// Largest load radius a player may have, in chunks.
 pub const MAX_LOAD_RADIUS: i32 = 36;
-/// Where new players appear (until spawn selection exists): their feet.
-const SPAWN: DVec3 = DVec3::new(16.0, 16.0, 40.0);
 /// Which way new players look: radians counter-clockwise from east, and above the horizon.
 const SPAWN_YAW: f32 = std::f32::consts::FRAC_PI_4;
 const SPAWN_PITCH: f32 = -0.3;
@@ -77,17 +75,34 @@ pub struct Engine {
     last_autosave: Instant,
     /// Why the engine must stop, if it must.
     fatal: Option<String>,
+    /// Where new players appear: their feet.
+    spawn: DVec3,
 }
 
 impl Engine {
-    pub fn new(content: Content, save: WorldSave, meta: WorldMeta, config: EngineConfig) -> anyhow::Result<Self> {
-        let params = GenParams { seed: meta.seed, shape: meta.shape };
-        let generator: Arc<_> = lambda_worldgen::create(&meta.generator, params, &content)?.into();
+    /// An engine for a world whose blocks `generator` generated (as
+    /// [`open_or_create_world`](crate::open_or_create_world) provides).
+    pub fn new(
+        content: Content,
+        save: WorldSave,
+        meta: WorldMeta,
+        generator: Arc<dyn WorldGenerator>,
+        config: EngineConfig,
+    ) -> anyhow::Result<Self> {
+        if meta.generator_version != generator.version() {
+            bail!(
+                "the world holds generator version {}, but the generator is version {}",
+                meta.generator_version,
+                generator.version()
+            );
+        }
+        let s = generator.spawn_point();
+        let spawn = DVec3::new(s.x as f64 + 0.5, s.y as f64 + 0.5, s.z as f64);
         let save = Arc::new(save);
         let io = WorldIo::new(save.clone(), generator, content.blocks.clone(), config.io_threads);
         let mut streamer = Streamer::new(meta.shape);
         if config.spawn_radius > 0 {
-            streamer.add_ticket(Ticket { center: ChunkPos::new(0, 0), radius: config.spawn_radius });
+            streamer.add_ticket(Ticket { center: chunk_at(meta.shape, spawn.x, spawn.y), radius: config.spawn_radius });
         }
         Ok(Self {
             world: World::new(meta.shape, content.blocks.clone()),
@@ -104,6 +119,7 @@ impl Engine {
             failed: FxHashSet::default(),
             last_autosave: Instant::now(),
             fatal: None,
+            spawn,
         })
     }
 
@@ -174,9 +190,9 @@ impl Engine {
         let id = PlayerId(self.next_player_id);
         self.next_player_id += 1;
         let load_radius = load_radius.clamp(1, MAX_LOAD_RADIUS);
-        let ticket = self.streamer.add_ticket(Ticket { center: self.chunk_at(SPAWN), radius: load_radius });
+        let ticket = self.streamer.add_ticket(Ticket { center: self.chunk_at(self.spawn), radius: load_radius });
         self.tickets.insert(id, (ticket, load_radius));
-        let mut player = Player::new(id, name.to_owned(), control, (SPAWN, SPAWN_YAW, SPAWN_PITCH));
+        let mut player = Player::new(id, name.to_owned(), control, (self.spawn, SPAWN_YAW, SPAWN_PITCH));
         match &record {
             Some(record) => {
                 player.restore(record, &self.content.items);

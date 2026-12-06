@@ -6,6 +6,8 @@ use lambda_engine::player::{Control, HandInput, MoveInput};
 use lambda_engine::{Action, Changes, Command, Engine, EngineConfig, PlayerId, PlayerInput, Refusal};
 use lambda_save::{WorldMeta, WorldSave};
 use lambda_world::{BlockPos, BlockState, ChunkPos, Content, Face, ItemStack, WorldShape};
+use lambda_worldgen::{GenParams, Hills, WorldGenerator};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 struct Test {
@@ -19,9 +21,11 @@ struct Test {
 impl Test {
     fn new(load_radius: i32) -> Self {
         let content = Content::load_default().unwrap();
-        let meta = WorldMeta::new("T", 1, WorldShape::new(64, 32).unwrap(), "dev");
+        let params = GenParams { seed: 1, shape: WorldShape::new(64, 32).unwrap() };
+        let generator = Arc::new(Hills::new(params, &content));
+        let meta = WorldMeta::new("T", params.seed, params.shape, generator.version());
         let config = EngineConfig { spawn_radius: 0, io_threads: 2, ..EngineConfig::default() };
-        let mut engine = Engine::new(content.clone(), WorldSave::in_memory(), meta, config).unwrap();
+        let mut engine = Engine::new(content.clone(), WorldSave::in_memory(), meta, generator, config).unwrap();
         let player = engine.join("tester", load_radius, Control::Local).unwrap();
         let mut test = Test { engine, player, content, changes: Changes::default() };
         test.run_until(|t| t.changes.lit.contains(&ChunkPos::new(0, 0)));

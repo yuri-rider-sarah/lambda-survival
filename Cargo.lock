@@ -1061,6 +1061,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lambda_mapview"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "lambda_save",
+ "lambda_world",
+ "lambda_worldgen",
+ "png",
+]
+
+[[package]]
 name = "lambda_net"
 version = "0.1.0"
 dependencies = [
@@ -1070,6 +1081,7 @@ dependencies = [
  "lambda_engine",
  "lambda_save",
  "lambda_world",
+ "lambda_worldgen",
  "log",
  "postcard",
  "quinn",
@@ -1124,6 +1136,12 @@ name = "lambda_worldgen"
 version = "0.1.0"
 dependencies = [
  "lambda_world",
+ "libm",
+ "log",
+ "lz4_flex",
+ "postcard",
+ "ron",
+ "serde",
  "thiserror 2.0.21",
 ]
 
