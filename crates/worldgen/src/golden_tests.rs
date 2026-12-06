@@ -24,9 +24,22 @@ struct Entry {
 
 const SEED: u64 = 0x5EED;
 
-/// Chunks of the golden world: the origin, both sides of the X seam, the south wall, and a few
-/// more.
-const CHUNKS: [(i32, i32); 7] = [(0, 0), (63, 0), (1, 1), (10, -16), (20, 5), (40, -7), (33, 12)];
+/// Chunks of the golden world: the origin, both sides of the X seam, the south wall, the
+/// world's island, and some sea.
+const CHUNKS: [(i32, i32); 12] = [
+    (0, 0),
+    (255, 0),
+    (1, 1),
+    (10, -64),
+    (120, 49),
+    (118, 44),
+    (115, 40),
+    (112, 34),
+    (108, 28),
+    (104, 22),
+    (125, 55),
+    (64, 50),
+];
 
 /// Hashes columns by block names (runtime ids change when content is added).
 fn hash_columns(columns: &[ChunkColumn], content: &Content) -> u64 {
@@ -47,7 +60,7 @@ fn hash_columns(columns: &[ChunkColumn], content: &Content) -> u64 {
 #[test]
 fn output_matches_the_versions() {
     let content = Content::load_default().unwrap();
-    let params = GenParams { seed: SEED, shape: WorldShape::new(64, 32).unwrap() };
+    let params = GenParams { seed: SEED, shape: WorldShape::new(256, 128).unwrap() };
     let generator = Generator::new(params, Arc::new(Planet::simulate(params).unwrap()), &content.blocks).unwrap();
     let chunks = CHUNKS.map(|(x, y)| ChunkPos::new(x, y));
     let terrain = hash_columns(&chunks.map(|p| generator.terrain(p)), &content);

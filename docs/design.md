@@ -160,60 +160,92 @@ are first needed.
 ### Scale
 
 - Locally, 1 block = 1 m, horizontally and vertically. Local processes (erosion, rivers,
-  temperature lapse rate, rainfall) are simulated at that real scale with real constants.
-- The planet is tiny (65 km around by default). Only planet-wide geometry is shrunk: climate
-  bands, plate sizes, the distances wind carries moisture. The shrinking is one documented
-  scale factor, not tuning spread through the models.
+  temperature lapse rate, evaporation) are simulated at that real scale with real constants.
+- The planet is tiny (65 km around by default). Planet-wide geometry is sized so that the
+  default world has about Earth's proportions: about as many plates (~15) and continents, and
+  climate bands by latitude. Distances that belong to that geometry are Earth's shrunk by the
+  ratio of the circumferences (about 1/611): the age of the ocean floor from its distance to
+  a ridge, how far wind carries moisture.
+- Tectonic landforms (mountain belts, arcs, rifts, shelves) are not shrunk that far: they are
+  a few kilometres wide and at most about 1 km high, so that erosion at real scale can shape
+  them and they fit the height range. Their sizes are their own constants. Ocean depths are
+  Earth's compressed (to −150 … −350 m).
 - Sea level is z = 0.
 
 ### Planet simulation
 
-A simulation of the whole planet on a grid of cells about one chunk wide (32 blocks: 2048 × 1024
-cells, about 2 M, for the default world; the cell size is its own constant, not tied to the chunk
-size). It runs once at world creation, which may take from seconds to minutes, and its result is
-**stored in the world** (`planet.bin`, §6).
+A simulation of the whole planet on a grid of 32-block cells (2048 × 1024 cells, about 2 M,
+for the default world; the cell size is its own constant, not tied to the chunk size). It runs
+once at world creation (about 15 s for the default world) and its result is **stored in the
+world** (`planet.bin`, §6). Code: `lambda_worldgen::planet`.
 
-- **Everything it produces is stored and frozen**: elevation, crust and rock provinces,
-  sediment, climate, drainage and rivers, soils, ore provinces. Nothing is recomputed from it
-  later, so biomes and ore regions never shift under existing worlds.
+- **Everything it produces is stored and frozen.** Nothing is recomputed from it later, so
+  biomes and ore regions never shift under existing worlds. The layers are stored as
+  fixed-point integers (heights in decimetres, temperatures in hundredths of a degree,
+  discharge in tenths of a litre per second …), so a freshly simulated planet and one read back
+  are identical; about 10 MB for the default world.
 - Because the result is stored, the simulation itself needn't be bit-identical across
-  platforms: it may run in parallel (or on the GPU). Chunk generation, which reads it, must be.
+  platforms: it runs in parallel. Chunk generation, which reads it, must be.
 - Stages:
-  1. **Tectonics.** A kinematic plate model on the cylinder: seeded plates with motion
-     vectors, run over a few epochs so there are worn old mountain belts as well as young ones.
-     Each boundary type gives its landforms and rock: continental collision → high ranges
-     (slate, marble, gneiss, granite); subduction → volcanic arcs (andesite, porphyry copper);
-     rifts → basalt; old shields → granite and gneiss; foreland basins → sedimentary rock, coal.
-  2. **Crust thickness → elevation** (isostasy), separating continents from ocean basins.
-  3. **Climate, first pass**: sunlight by latitude and season; prevailing wind bands (trade
-     winds, westerlies, polar easterlies); moisture carried along the winds, with orographic
-     rain on windward slopes and rain shadows behind; the sea moderating temperatures.
-  4. **Erosion**: tectonic uplift balanced against fluvial erosion (stream-power law,
-     rainfall-weighted, with an O(n) implicit solver per step) and hillslope diffusion, run to
-     near steady state. This gives drainage networks and valleys; deposited sediment forms
-     alluvial plains, deltas, gravel and clay beds.
+  1. **Tectonics** (kinematic). Continents are assembled from terranes grown from seeds around
+     well-spread continent centres; where terranes meet, an old collision left a worn mountain
+     belt (a suture), lower the older it is. Plates are grown from a seed on each continent
+     (so most boundaries run through oceans and along margins) and more in the oceans, and
+     given motions. Each boundary converges, diverges or slides, and builds by the crust on
+     either side: continental collision → high belts (metamorphic core, fold belts, foreland
+     basins); subduction → trench and volcanic arc (an island arc over oceanic crust);
+     continental rift → graben with shoulders and basalt; oceanic ridge → floor deepening
+     with its age (half-space cooling). Landforms are profiles of the distance to their
+     boundary, within the plate. Shields, platforms and granite batholiths fill in the rock
+     provinces.
+  2. **Crust → level**: shelves, slopes and the rise of continents' interiors give the level
+     each cell's crust stands at.
+  3. **Climate, first pass**: sea-level temperature by latitude (fitted to Earth's zonal
+     means), with the standard lapse rate; prevailing winds by latitude band (trades,
+     westerlies, polar easterlies, with their north–south parts), along which air takes up
+     moisture over the sea (Clausius–Clapeyron) and rains it out, more where air rises on a
+     large scale (tropics, storm tracks) and much more up windward slopes, leaving rain
+     shadows; seasonal swing growing with latitude and away from the sea.
+  4. **Erosion**: the land rises as a block (0.5 mm/yr) up to its crust's level (which is
+     given some roughness, as real crust has), while rivers cut it down (stream-power law,
+     rainfall-weighted drainage area, implicit O(n) solver over a drainage tree from priority
+     flood) and slopes creep (diffusion), for 5 Myr. Rivers cut their networks back from the
+     coasts as the land rises, so they branch. Sediment builds deltas at the mouths; it passes
+     through lakes (filling them flat would leave the drainage nothing but the grid to
+     follow).
   5. **Climate, final pass** on the eroded terrain.
-  6. **Drainage**: runoff = rainfall − evapotranspiration; depressions filled (priority-flood)
-     to give lakes and their spill heights; flow accumulation to give each river's discharge.
-     Closed basins in dry climates become salt lakes.
-  7. **Soils** from climate, rock and slope (laterite, podzol, chernozem, peat), and **ore
-     provinces** from geology (tin in granite, banded iron in shields, bog iron in wetlands,
-     coal in basins, gold placers downstream of mountain ranges along the river network, salt
-     in dry basins).
-- Climate fields are stored as an annual mean plus a seasonal amplitude and phase (close to
-  exact for temperature, which follows the sun's yearly cycle), quantised to 16 bits. Seasons
-  and weather (later) are sampled around them.
-- Each cell stores its river polylines (geometry and discharge), so channels meet exactly
-  across chunk borders.
+  6. **Drainage**: runoff from Budyko's curve; depressions at least 3 m deep hold lakes,
+     shallower ones are silted up into flats; a lake that evaporates more than flows in
+     shrinks until it balances and closes (salt); discharge accumulated down the tree; river
+     courses smoothed through the cells, wandering from their centres so they wind.
+  7. **Soils** by rules from climate, slope and sediment (tundra, desert, alluvium, peat,
+     laterite, chernozem, savanna, podzol, brown earth, thin rocky soil), and **ore
+     provinces** from geology (tin around batholiths, porphyry copper in arcs, banded iron in
+     shields, bog iron in peat, coal in foreland basins, placer gold downstream of mountain
+     rock, salt in dry closed basins).
+- Climate is stored as the annual mean temperature, its seasonal swing (the phase follows
+  the hemisphere) and the yearly precipitation. Seasonal rain and weather come later.
+- Each cell stores its river's course point, flow direction and discharge, so channels meet
+  exactly across chunk borders.
+- `--layer` in the map viewer shows each layer; `--probe x,y` prints a cell.
 
 ### Chunk generation
 
 Generation is a sequence of passes over a column:
 
-1. `terrain`: planet fields interpolated (wrapping in X), with detail below the cell size scaled
-   by each cell's slope and roughness; 3D rock layers (folded in mountain belts, flat beds in
-   basins, intrusions); soil depth; river channels carved with sizes from their discharge
-   (width ∝ Q^0.5, depth ∝ Q^0.4) and filled with water; lakes and sea.
+1. `terrain`: the ground's height interpolated smoothly between cell centres (Catmull–Rom),
+   with detail that grows with the slope and sharpens into ridges and gullies on steep
+   ground; river channels cut along the courses, with hydraulic geometry from the discharge
+   (width ≈ 4·Q^0.5, depth ≈ 0.4·Q^0.4, at least 2 × 1.5 blocks), their surface falling
+   linearly from cell to cell, banks cut down or raised to the water near them; lakes and the
+   sea filling the ground below their level near their cells (around lakes, the ground is
+   either under water or a shore at their level, never a dry pit beside them); rock strata by
+   province (flat beds of sandstone, limestone and shale on platforms and in basins, folded
+   beds in fold belts, steep bands of gneiss, schist, marble and quartzite in metamorphic
+   cores, andesite in arcs, basalt, granite, a basement below); alluvium; soil by type (sand
+   on beaches and gentle desert ground, gravel and bare rock on desert slopes). Rock and soil
+   come from the cells around, blended by a smooth random threshold at a wandering position,
+   so their boundaries meander instead of following the cell grid.
 2. `caves`, depending on the rock (karst in limestone, lava tubes in basalt).
 3. `ores`: deposits placed within the stored ore provinces.
 4. `surface` and `vegetation`.
@@ -224,9 +256,10 @@ Rules:
 - A column is a **pure function** of (seed, world shape, planet data, chunk position). It never
   depends on generation order or on neighbouring chunks' blocks, so features crossing chunk
   borders come out the same on every side.
-- **Passes read the model, not the blocks** of other chunks: a tree asks the terrain model for
-  the surface height. Fresh chunks contain no player blocks, so fresh generation reads nothing
-  stored. (Upgrades add player blocks to the checks: see below.)
+- **Passes read the model, not the blocks** of other chunks: a tree asks the terrain model
+  what its column is like (ground, water, soil). Fresh chunks contain no player blocks, so
+  fresh generation reads nothing stored. (Upgrades add player blocks to the checks: see
+  below.)
 - **Independent random streams.** Each feature draws from `hash(seed, feature id, cell)`.
   There is no shared sequential RNG, so adding or reordering a feature never changes another.
 - **Cross-chunk features are placed by cell.** Each feature type has a grid of cells; a chunk
@@ -279,10 +312,15 @@ Rules:
 
 ### Debug map viewer
 
-A tool that renders any planet layer (elevation, rock, climate, rivers, soils, ore provinces,
-vegetation rules' result) to a PNG, at any scale and window, read straight from `planet.bin`
-(or simulated from a seed): `lambda_mapview`. It is the main iteration tool and doubles as a visual regression check; an interactive viewer
-can come later.
+`lambda_mapview` shows a world's planet (read straight from `planet.bin`, or simulated from a
+seed) in a window: pick a layer (hill-shaded elevation, water, rock, plates, sediment, soil,
+ore provinces, temperature, seasonal swing, precipitation; later the vegetation rules'
+result), drag and scroll to pan and zoom, see everything about the place under the pointer,
+and pin a place to copy its `--pos` for the game. Rivers are drawn as lines at every zoom.
+Zoomed in to a few blocks per pixel, the elevation and water layers show the surface exactly
+as chunk generation makes it (from the generator, not the cells), so it is also the way to
+check the terrain pass. With `--out` it writes PNGs instead, and `--probe` prints a cell; both
+double as a visual regression check.
 
 ### Rivers and hydrology
 
@@ -1063,8 +1101,8 @@ else can predict.
      the taller world, regenerate-and-merge upgrades, golden tests, the viewer skeleton.~~
      Done, with placeholders for the planet simulation (noise elevation), the terrain and
      trees.
-   - 6b. Planet simulation, inspected with the viewer.
-   - 6c. Terrain and rivers.
+   - ~~6b. Planet simulation, inspected with the viewer.~~ Done.
+   - ~~6c. Terrain and rivers.~~ Done.
    - 6d. Caves, ores, surface and vegetation, with the blocks they need.
    - 6e. Spawn selection, tuning, and the first compatible version (`OLDEST_COMPATIBLE`).
 7. Hydrology (§7): flowing rivers from the generated steady state, with local simulation where

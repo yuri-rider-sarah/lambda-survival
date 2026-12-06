@@ -4,7 +4,6 @@ use super::{Feature, Plan, Support};
 use crate::generator::Palette;
 use crate::model::Model;
 use crate::rng::Rng;
-use crate::terrain::BEACH_HEIGHT;
 use lambda_world::BlockPos;
 use lambda_world::coords::MAX_Z;
 
@@ -46,9 +45,10 @@ impl Feature for Tree {
         let span = (CELL - 2 * INSET) as u32;
         let ax = x + INSET + rng.below(span) as i32;
         let ay = y + INSET + rng.below(span) as i32;
-        let h = model.surface(ax, ay);
+        let column = model.column(ax, ay);
+        let h = column.ground;
         let trunk = TRUNK_MIN + rng.below(TRUNK_EXTRA) as i32;
-        if model.is_polar(ay) || h <= BEACH_HEIGHT || h > TREE_LINE || h + trunk + 2 >= MAX_Z {
+        if column.polar || column.wet() || column.beach || h > TREE_LINE || h + trunk + 2 >= MAX_Z {
             return None;
         }
         let shape = model.params().shape;

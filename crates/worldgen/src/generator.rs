@@ -1,15 +1,15 @@
 //! The world generator: chunk generation from the planet.
 
 use crate::feature::{self, Placer, Support};
-use crate::model::Model;
+use crate::model::{Model, Water};
 use crate::planet::{CELL_SIZE, Planet};
-use crate::terrain::{self, BEACH_HEIGHT};
+use crate::terrain::{self, Strata};
 use crate::{GENERATOR_VERSION, GenParams, NoPlayerBlocks, PlayerBlocks, WorldGenerator};
 use lambda_world::{BlockPos, BlockRegistry, BlockState, ChunkColumn, ChunkPos};
 use std::sync::Arc;
 
 /// Lowest and highest ground (metres) for spawning.
-const SPAWN_HEIGHTS: (f32, f32) = (BEACH_HEIGHT as f32 + 2.0, 200.0);
+const SPAWN_HEIGHTS: (f32, f32) = (4.0, 200.0);
 /// How far from the origin, in planet cells, to look for a place to spawn.
 const SPAWN_SEARCH_RADIUS: i64 = 256;
 
@@ -21,6 +21,18 @@ pub enum GeneratorError {
     PlanetShape,
 }
 
+/// The surface of a block column.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Surface {
+    /// Ground blocks are those below this height.
+    pub ground: i32,
+    /// Water fills the blocks from the ground up to below this (none if it isn't above).
+    pub water: i32,
+    pub body: Water,
+    /// In a polar ice wall.
+    pub polar: bool,
+}
+
 /// The blocks generation uses, resolved by name once, up front: adding content never
 /// changes what is generated.
 pub(crate) struct Palette {
@@ -30,6 +42,18 @@ pub(crate) struct Palette {
     pub dirt: BlockState,
     pub grass: BlockState,
     pub sand: BlockState,
+    pub gravel: BlockState,
+    pub clay: BlockState,
+    pub limestone: BlockState,
+    pub sandstone: BlockState,
+    pub basalt: BlockState,
+    pub slate: BlockState,
+    pub shale: BlockState,
+    pub gneiss: BlockState,
+    pub schist: BlockState,
+    pub marble: BlockState,
+    pub quartzite: BlockState,
+    pub andesite: BlockState,
     pub water: BlockState,
     pub oak_log: BlockState,
     pub oak_leaves: BlockState,
@@ -51,6 +75,18 @@ impl Palette {
             dirt: s("dirt")?,
             grass: s("grass")?,
             sand: s("sand")?,
+            gravel: s("gravel")?,
+            clay: s("clay")?,
+            limestone: s("limestone")?,
+            sandstone: s("sandstone")?,
+            basalt: s("basalt")?,
+            slate: s("slate")?,
+            shale: s("shale")?,
+            gneiss: s("gneiss")?,
+            schist: s("schist")?,
+            marble: s("marble")?,
+            quartzite: s("quartzite")?,
+            andesite: s("andesite")?,
             water: s("water")?,
             oak_log: blocks
                 .with_property(log, "axis", "z")
@@ -76,6 +112,7 @@ impl Palette {
 /// The world generator (design doc §7).
 pub struct Generator {
     model: Model,
+    strata: Strata,
     palette: Palette,
     features: Vec<Placer>,
 }
@@ -87,6 +124,7 @@ impl Generator {
         }
         Ok(Generator {
             model: Model::new(params, planet),
+            strata: Strata::new(params),
             palette: Palette::new(blocks)?,
             features: feature::all(params.seed),
         })
@@ -96,10 +134,17 @@ impl Generator {
         self.model.planet()
     }
 
+    /// The surface of a block column as the terrain pass makes it (for tools such as the map
+    /// viewer; features such as trees aren't included).
+    pub fn surface(&self, x: i32, y: i32) -> Surface {
+        let c = self.model.column(self.model.params().shape.wrap_block_x(x), y);
+        Surface { ground: c.ground, water: c.water, body: c.body, polar: c.polar }
+    }
+
     /// The column with the terrain pass only (golden tests check it separately: it is frozen).
     pub(crate) fn terrain(&self, pos: ChunkPos) -> ChunkColumn {
         let mut col = ChunkColumn::empty(pos);
-        terrain::generate(&mut col, &self.model, &self.palette);
+        terrain::generate(&mut col, &self.model, &self.strata, &self.palette);
         col
     }
 
@@ -134,7 +179,7 @@ impl WorldGenerator for Generator {
         let (cx0, cy0) = (0, h / 2);
         let suits = |cx: i64, cy: i64| {
             (0..h).contains(&cy) && {
-                let e = planet.cell_elevation(cx.rem_euclid(w) as usize, cy as usize);
+                let e = planet.cell(cx.rem_euclid(w) as usize, cy as usize).elevation;
                 (SPAWN_HEIGHTS.0..=SPAWN_HEIGHTS.1).contains(&e)
             }
         };
@@ -153,7 +198,8 @@ impl WorldGenerator for Generator {
             }
             None => (CELL_SIZE / 2, CELL_SIZE / 2),
         };
-        BlockPos::new(x, y, self.model.surface(x, y).max(terrain::SEA_LEVEL))
+        let c = self.model.column(x, y);
+        BlockPos::new(x, y, c.ground.max(c.water))
     }
 }
 
@@ -174,12 +220,12 @@ mod tests {
     #[test]
     fn features_respect_players_blocks_and_generation_is_repeatable() {
         let content = Content::load_default().unwrap();
-        let params = GenParams { seed: 11, shape: WorldShape::new(64, 32).unwrap() };
+        let params = GenParams { seed: 11, shape: WorldShape::new(256, 128).unwrap() };
         let g = Generator::new(params, Arc::new(Planet::simulate(params).unwrap()), &content.blocks).unwrap();
         let p = &g.palette;
         // A trunk base: a log on grass.
         let (col, base) = (0..64)
-            .flat_map(|x| (-12..12).map(move |y| ChunkPos::new(x, y)))
+            .flat_map(|x| (-48..48).map(move |y| ChunkPos::new(x * 4, y)))
             .find_map(|pos| {
                 let col = g.generate(pos);
                 let base = (0..CHUNK_SIZE as u8)
@@ -209,5 +255,28 @@ mod tests {
             p.oak_log,
             "dirt still supports"
         );
+    }
+}
+
+#[cfg(test)]
+mod timing {
+    use super::*;
+    use lambda_world::{Content, WorldShape};
+
+    #[test]
+    #[ignore = "timing; run with --release --ignored --nocapture"]
+    fn chunk_generation_time() {
+        let content = Content::load_default().unwrap();
+        let params = GenParams { seed: 1, shape: WorldShape::new(512, 256).unwrap() };
+        let g = Generator::new(params, Arc::new(Planet::simulate(params).unwrap()), &content.blocks).unwrap();
+        let start = std::time::Instant::now();
+        let mut n = 0;
+        for x in 0..20 {
+            for y in -10..10 {
+                std::hint::black_box(g.generate(ChunkPos::new(x * 7, y * 5)));
+                n += 1;
+            }
+        }
+        println!("{:.2} ms per column", start.elapsed().as_secs_f64() * 1000.0 / n as f64);
     }
 }

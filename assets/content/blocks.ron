@@ -15,6 +15,12 @@
     (id: "sandstone", name: "Sandstone", textures: TopBottomSide(top: "sandstone_top", bottom: "sandstone_top", side: "sandstone"), hardness: 1.0, tool: Pickaxe),
     (id: "basalt", name: "Basalt", textures: Column(end: "basalt_top", side: "basalt"), hardness: 2.2, tool: Pickaxe),
     (id: "slate", name: "Slate", textures: All("slate"), hardness: 1.5, tool: Pickaxe),
+    (id: "shale", name: "Shale", textures: All("shale"), hardness: 1.0, tool: Pickaxe),
+    (id: "gneiss", name: "Gneiss", textures: All("gneiss"), hardness: 2.0, tool: Pickaxe),
+    (id: "schist", name: "Schist", textures: All("schist"), hardness: 1.6, tool: Pickaxe),
+    (id: "marble", name: "Marble", textures: All("marble"), hardness: 1.5, tool: Pickaxe),
+    (id: "quartzite", name: "Quartzite", textures: All("quartzite"), hardness: 2.4, tool: Pickaxe),
+    (id: "andesite", name: "Andesite", textures: All("andesite"), hardness: 2.0, tool: Pickaxe),
 
     // --- soil and sediment --------------------------------------------------------------------
     (id: "dirt", name: "Dirt", textures: All("dirt"), hardness: 0.5, tool: Shovel),

@@ -17,12 +17,20 @@ pub struct OpenedWorld {
     pub generator: Arc<dyn WorldGenerator>,
 }
 
+/// How to make a world that doesn't exist yet.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct NewWorld {
+    /// Random if `None`.
+    pub seed: Option<u64>,
+    pub shape: WorldShape,
+}
+
 /// Opens the world in `dir` (upgrading it if it comes from an older generator version), or
-/// creates it with `seed` (random if `None`) if it doesn't exist.
-pub fn open_or_create_world(dir: &Path, seed: Option<u64>, content: &Content) -> anyhow::Result<OpenedWorld> {
+/// creates it as `new` says if it doesn't exist.
+pub fn open_or_create_world(dir: &Path, new: NewWorld, content: &Content) -> anyhow::Result<OpenedWorld> {
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
     if WorldSave::exists(dir) {
-        if seed.is_some() {
+        if new.seed.is_some() {
             log::warn!("seed ignored: the world already exists");
         }
         log::info!("opening world at {}", dir.display());
@@ -53,11 +61,11 @@ pub fn open_or_create_world(dir: &Path, seed: Option<u64>, content: &Content) ->
         }
         return Ok(OpenedWorld { save, meta, generator });
     }
-    let seed = seed.unwrap_or_else(|| {
+    let seed = new.seed.unwrap_or_else(|| {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)
     });
     log::info!("creating world at {} (seed {seed})", dir.display());
-    let meta = WorldMeta::new("World", seed, WorldShape::default(), GENERATOR_VERSION);
+    let meta = WorldMeta::new("World", seed, new.shape, GENERATOR_VERSION);
     let save = WorldSave::create(dir, &meta)?;
     let planet = simulate_planet(&save, GenParams { seed, shape: meta.shape })?;
     let generator = Arc::new(Generator::new(GenParams { seed, shape: meta.shape }, Arc::new(planet), &content.blocks)?);
@@ -82,13 +90,15 @@ mod tests {
     fn creates_reopens_and_refuses_other_versions() {
         let dir = tempfile::tempdir().unwrap();
         let content = Content::load_default().unwrap();
-        let world = open_or_create_world(dir.path(), Some(7), &content).unwrap();
+        let new = NewWorld { seed: Some(7), shape: WorldShape::new(128, 64).unwrap() };
+        let world = open_or_create_world(dir.path(), new, &content).unwrap();
+        assert_eq!(world.meta.shape, new.shape);
         assert_eq!(world.meta.generator_version, GENERATOR_VERSION);
         let spawn = world.generator.spawn_point();
         let meta = world.meta.clone();
         drop(world);
 
-        let world = open_or_create_world(dir.path(), None, &content).unwrap();
+        let world = open_or_create_world(dir.path(), NewWorld::default(), &content).unwrap();
         assert_eq!(world.meta.seed, 7);
         assert_eq!(world.generator.spawn_point(), spawn, "the stored planet is used");
         drop(world);
@@ -96,7 +106,8 @@ mod tests {
             let (save, _) = WorldSave::open(dir.path()).unwrap();
             save.write_meta(&WorldMeta { generator_version: version, ..meta.clone() }).unwrap();
             drop(save);
-            let error = open_or_create_world(dir.path(), None, &content).err().expect("refused").to_string();
+            let error =
+                open_or_create_world(dir.path(), NewWorld::default(), &content).err().expect("refused").to_string();
             assert!(error.contains(message), "{error}");
         }
     }

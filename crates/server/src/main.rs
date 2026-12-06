@@ -53,7 +53,11 @@ fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = parse_args()?;
     let content = Content::load_default().context("loading content")?;
-    let world = lambda_engine::open_or_create_world(&args.world, args.seed, &content)?;
+    let world = lambda_engine::open_or_create_world(
+        &args.world,
+        lambda_engine::NewWorld { seed: args.seed, ..Default::default() },
+        &content,
+    )?;
     let engine = Engine::new(content, world.save, world.meta, world.generator, EngineConfig::default())?;
 
     let stop = Arc::new(AtomicBool::new(false));

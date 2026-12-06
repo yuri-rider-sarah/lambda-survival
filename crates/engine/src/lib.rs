@@ -33,6 +33,6 @@ pub use action::{Action, Refusal};
 pub use engine::{Command, Engine, EngineConfig, MAX_LOAD_RADIUS};
 pub use player::{Control, PlayerId, PlayerInput};
 pub use replica::Replica;
-pub use setup::{OpenedWorld, open_or_create_world};
+pub use setup::{NewWorld, OpenedWorld, open_or_create_world};
 pub use streaming::{Ticket, TicketId};
 pub use world::{BlockAccessError, Changes, World};

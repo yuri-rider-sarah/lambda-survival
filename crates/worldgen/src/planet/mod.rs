@@ -5,16 +5,32 @@
 //! stores is a terrain change (`OLDEST_COMPATIBLE`). The stored data is authoritative, so the
 //! simulation itself needn't be bit-identical across platforms; reading it must be.
 //!
-//! - `sim`: the simulation.
+//! - `sim`: the simulation, in stages: `tectonics`, `climate`, `erosion`, `drainage`, `soils`
+//!   and `ores`.
+//! - `flow`: where water goes (erosion and drainage share it).
+//! - `cell`: what the planet knows about a cell; `layers`: how it is stored.
+//! - `grid`: the cell grid and the algorithms the stages share.
 //! - `codec`: the stored format.
 
+mod cell;
+mod climate;
 mod codec;
+mod drainage;
+mod erosion;
+mod flow;
+mod grid;
+mod layers;
+mod ores;
 mod sim;
+mod soils;
+mod tectonics;
 
+pub use cell::{Cell, Ores, Rock, Soil};
 pub use codec::PlanetError;
 
 use crate::GenParams;
 use lambda_world::WorldShape;
+use layers::Layers;
 
 /// Edge length of a planet cell, in blocks. The planet grid of the default world is
 /// 2048 × 1024 cells.
@@ -28,17 +44,14 @@ pub struct Planet {
     width: usize,
     /// Cells from the south wall to the north wall (Y).
     height: usize,
-    /// Ground (or sea floor) height of each cell's centre, in metres above sea level. Row-major
-    /// from the south-west.
-    elevation: Vec<f32>,
+    layers: Layers,
 }
 
 impl Planet {
     /// Runs the planet simulation for a new world.
     pub fn simulate(params: GenParams) -> Result<Self, PlanetError> {
         let (width, height) = grid_size(params.shape)?;
-        let elevation = sim::elevation(params, width, height);
-        Ok(Planet { shape: params.shape, width, height, elevation })
+        Ok(sim::simulate(params, grid::Grid::new(params.shape, width, height)))
     }
 
     pub fn shape(&self) -> WorldShape {
@@ -55,9 +68,16 @@ impl Planet {
         cell_center(self.shape, cx, cy)
     }
 
-    /// A cell's elevation, in metres.
-    pub fn cell_elevation(&self, cx: usize, cy: usize) -> f32 {
-        self.elevation[cy * self.width + cx]
+    /// Everything about one cell.
+    pub fn cell(&self, cx: usize, cy: usize) -> Cell {
+        self.layers.cell(cy * self.width + cx)
+    }
+
+    /// The cell containing a world position (wrapping in X, clamped at the walls).
+    pub fn cell_at(&self, x: f64, y: f64) -> (usize, usize) {
+        let cx = (x / CELL_SIZE as f64).floor() as i64;
+        let cy = ((y - self.shape.min_block_y() as f64) / CELL_SIZE as f64).floor() as i64;
+        (cx.rem_euclid(self.width as i64) as usize, cy.clamp(0, self.height as i64 - 1) as usize)
     }
 
     /// Elevation at a world position, in metres: interpolated between cell centres (wrapping
@@ -70,7 +90,7 @@ impl Planet {
         let w = self.width as i64;
         let col = |i: i64| (x0 as i64 + i).rem_euclid(w) as usize;
         let row = |j: i64| (y0 as i64 + j).clamp(0, self.height as i64 - 1) as usize;
-        let at = |i, j| self.elevation[row(j) * self.width + col(i)] as f64;
+        let at = |i, j| self.layers.elevation(row(j) * self.width + col(i)) as f64;
         let a = at(0, 0) + (at(1, 0) - at(0, 0)) * tx;
         let b = at(0, 1) + (at(1, 1) - at(0, 1)) * tx;
         a + (b - a) * ty
@@ -101,10 +121,10 @@ mod tests {
         let (w, h) = planet.size();
         assert_eq!((w, h), (4, 2));
         let (x, y) = planet.cell_center(1, 1);
-        assert_eq!(planet.elevation(x, y), planet.cell_elevation(1, 1) as f64);
+        assert_eq!(planet.elevation(x, y), planet.cell(1, 1).elevation as f64);
         // Halfway between the last and the first column, across the seam.
         let (x, y) = planet.cell_center(3, 0);
-        let mid = (planet.cell_elevation(3, 0) as f64 + planet.cell_elevation(0, 0) as f64) / 2.0;
+        let mid = (planet.cell(3, 0).elevation as f64 + planet.cell(0, 0).elevation as f64) / 2.0;
         assert!((planet.elevation(x + CELL_SIZE as f64 / 2.0, y) - mid).abs() < 1e-4);
         assert!((planet.elevation(x - shape.circumference_blocks() as f64, y) - planet.elevation(x, y)).abs() < 1e-9);
     }

@@ -223,11 +223,11 @@ texture limestone
   dcdccdcdccdcdcdc
 
 texture sandstone
-  a b89a62
-  b c7a96f
-  c d3b67c
-  d dcc089
-  e e5cb97
+  a 94664a
+  b a87656
+  c b98563
+  d c5926e
+  e d0a07c
   dcdedcdcdcdedcdc
   cdcdcdcdcdcdcdcd
   bbcbbbbcbbbbcbbb
@@ -246,11 +246,11 @@ texture sandstone
   cdcdcdcdecdcdcdc
 
 texture sandstone_top
-  a b89a62
-  b c7a96f
-  c d3b67c
-  d dcc089
-  e e5cb97
+  a 94664a
+  b a87656
+  c b98563
+  d c5926e
+  e d0a07c
   cdcdcbcdcdcdcdcd
   dcdcdcdcdcbcdcec
   cdcecdcdcdcdcdcd
@@ -336,6 +336,145 @@ texture slate
   ccccccccceeccccc
   cdcdcdcdcdcdcccd
   dccdcccdcdcdcdcc
+
+texture gneiss
+  a 3a3436
+  b 55494a
+  c 7c706c
+  d b3a49c
+  e d2c3b8
+  abbabbbbacddeddd
+  accbbbbaabccddca
+  bdddcecbcbacddbb
+  eedecceedbbbabbb
+  ddeeeddddecbaabc
+  ecdccceddecbbbce
+  dccccdcccdddcced
+  caabbbbbcdeddded
+  abaaabaabccddddc
+  accbcbaaabcdeecb
+  cededebcbabdcdab
+  edddcdecebbbbbaa
+  dedddedddccaaabe
+  dcddddcedcdcaacd
+  dcdcccdcdcdebbdc
+  dbabbabacccecdde
+
+texture schist
+  a 3d4440
+  b 57605a
+  c 737d74
+  d 8e978d
+  e a8b0a4
+  f dfe6dc
+  bfeebccceddfadcd
+  ceaddeedbbbdddec
+  dacdebbcdccddadd
+  adefccddeddfcfda
+  debdddabbcdcddff
+  acedacccdfddaccd
+  debccddeabfcdddc
+  dbcddbacccfedbcd
+  bddaccdeddeaccdb
+  edacdeaabccdddbd
+  bcdfbcccedeeaccd
+  cdfddeddbbbdcddf
+  ebcddbbccdcdeacd
+  acdbcddedddbdcdb
+  eebddebbbccfdebc
+  bcddacccdeddaddd
+
+texture marble
+  a 8d9196
+  b a9adb2
+  c cfd2d4
+  d e5e6e6
+  e f3f3f1
+  deceecceadededed
+  eceeecebacedeeee
+  cedeecdaedededde
+  eeeeeeeabeeeedec
+  dceeceddaeececcd
+  eeeedcecdbedccde
+  eddeeeeeeebebdee
+  ecdeceecedecbecc
+  eeddeddddebdeabe
+  adedddeddcededdb
+  ebddedeebdeeeddd
+  edbbddebceeedeed
+  eeebadbcedeceeee
+  eeceabeedeeddede
+  ddeeaeeeeceecdde
+  ddeaaddceeceddde
+
+texture quartzite
+  a b59a92
+  b cdb5ad
+  c dccac2
+  d e8dbd4
+  e f5ede8
+  cbcbbceddcdcbbce
+  dddbcddeebddcbcb
+  eedcedeeccdcbcda
+  adcdccebcbdccdcd
+  ebbcddccbcadeede
+  acedceddcbcbceca
+  abdccbecbbbbdbac
+  cebddcecccaccedc
+  accbcebaedeceddd
+  cbceeecdddddddce
+  ebeedaebedbbddde
+  caeaebddedebdced
+  cdaadcedbcdcaddb
+  dcdcccebbdeccedb
+  ebcdcdbebbccdeda
+  cdcdcbcecdedddce
+
+texture andesite
+  a 2c2c2e
+  b 676667
+  c 7b797a
+  d 8f8c8b
+  e c8c4bf
+  f e2ded8
+  dddaddecbcddcecd
+  ccccdcbebcdcdabd
+  acbadddcdfdabccc
+  cbcbaccdcabddcbb
+  cddccccdcbdcdccc
+  dccbccccdcddcbdc
+  ddcccbcccacacbac
+  cdacbcabcdccbcdc
+  bebdcccdcccccecd
+  acdcdccdfcccdbcd
+  bcdccdcbccdccbde
+  dbddacdbdcbbeedb
+  cccabccccccddbbe
+  dcbbdcfdccccdddc
+  dbabcbdcbbcbccca
+  cccbcdcabdccdcdc
+
+texture shale
+  a 2f2c2a
+  b 45403c
+  c 56504a
+  d 69625a
+  bbbbcbbbbbbbbbbc
+  ccccccdccbcccccc
+  cccccccccccdcccc
+  bbbdcbbbbbdcbbbd
+  aaaaaaaaaacaaabc
+  cccccccccccccccc
+  ddddddddddcbdcdd
+  cbcccccccccccbcc
+  bbbdcbbbbbbdbbbb
+  ccdcccdccccbcccb
+  cdccccccccbccccc
+  baaaccaacaaaaaaa
+  bbbbbcbbbcccbcbb
+  ccccbcdccccccdcc
+  cdddddddccdddddb
+  bdcccdccccccdccc
 
 texture bedrock
   a 1a1a1c

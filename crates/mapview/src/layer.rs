@@ -1,6 +1,6 @@
 //! Map layers: what each pixel shows.
 
-use lambda_worldgen::planet::Planet;
+use lambda_worldgen::planet::{CELL_SIZE, Ores, Planet, Rock, Soil};
 
 /// Hypsometric tints of the elevation layer: (metres, colour), interpolated between.
 const ELEVATION_TINTS: [(f64, [u8; 3]); 9] = [
@@ -15,33 +15,246 @@ const ELEVATION_TINTS: [(f64, [u8; 3]); 9] = [
     (900.0, [245, 245, 245]),
 ];
 
-#[derive(Copy, Clone, Debug)]
+/// The rock provinces' names and colours.
+const ROCKS: [(Rock, &str, [u8; 3]); 10] = [
+    (Rock::OceanCrust, "ocean crust", [40, 60, 110]),
+    (Rock::Shield, "shield", [200, 120, 140]),
+    (Rock::Platform, "platform", [215, 200, 150]),
+    (Rock::Basin, "basin", [160, 140, 90]),
+    (Rock::FoldBelt, "fold belt", [120, 150, 120]),
+    (Rock::Metamorphic, "metamorphic", [140, 80, 160]),
+    (Rock::OldOrogen, "old orogen", [100, 120, 170]),
+    (Rock::Volcanic, "volcanic", [200, 60, 40]),
+    (Rock::Rift, "rift", [70, 70, 70]),
+    (Rock::Granite, "granite", [240, 150, 170]),
+];
+
+/// Temperature colours: (°C, colour).
+const TEMPERATURE_TINTS: [(f64, [u8; 3]); 6] = [
+    (-30.0, [120, 60, 160]),
+    (-10.0, [60, 90, 210]),
+    (0.0, [180, 220, 250]),
+    (10.0, [120, 200, 110]),
+    (20.0, [240, 220, 80]),
+    (30.0, [220, 60, 40]),
+];
+/// Seasonal swing colours: (°C, colour).
+const SWING_TINTS: [(f64, [u8; 3]); 4] =
+    [(0.0, [40, 80, 160]), (8.0, [120, 200, 200]), (16.0, [240, 220, 120]), (26.0, [200, 50, 40])];
+/// Precipitation colours: (mm/yr, colour).
+const PRECIPITATION_TINTS: [(f64, [u8; 3]); 6] = [
+    (0.0, [150, 90, 40]),
+    (250.0, [230, 200, 120]),
+    (500.0, [200, 220, 120]),
+    (1000.0, [80, 170, 80]),
+    (2000.0, [30, 110, 120]),
+    (3500.0, [30, 40, 140]),
+];
+
+/// Sediment colours: (metres, colour).
+const SEDIMENT_TINTS: [(f64, [u8; 3]); 4] =
+    [(0.0, [90, 90, 90]), (1.0, [200, 190, 120]), (10.0, [230, 160, 60]), (50.0, [160, 60, 30])];
+
+/// The soils' names and colours.
+const SOILS: [(Soil, &str, [u8; 3]); 11] = [
+    (Soil::None, "under water", [40, 60, 110]),
+    (Soil::Rocky, "rocky", [140, 140, 140]),
+    (Soil::Tundra, "tundra", [190, 210, 220]),
+    (Soil::Desert, "desert", [235, 215, 150]),
+    (Soil::Alluvial, "alluvial", [120, 100, 70]),
+    (Soil::Peat, "peat", [70, 50, 40]),
+    (Soil::Laterite, "laterite", [190, 70, 40]),
+    (Soil::Chernozem, "chernozem", [40, 35, 30]),
+    (Soil::Savanna, "savanna", [210, 130, 70]),
+    (Soil::Podzol, "podzol", [150, 150, 170]),
+    (Soil::BrownEarth, "brown earth", [140, 100, 60]),
+];
+
+/// Colours of the ore provinces, in `Ores::ALL`'s order; where several overlap, the first
+/// wins.
+const ORE_COLORS: [[u8; 3]; 7] =
+    [[230, 230, 240], [210, 110, 40], [150, 30, 30], [120, 80, 40], [20, 20, 20], [250, 210, 30], [250, 140, 200]];
+
+/// Colours of the water layer's lakes.
+pub const LAKE: [u8; 3] = [70, 140, 220];
+pub const SALT_LAKE: [u8; 3] = [235, 225, 235];
+
+/// Share of a hill-shaded colour that doesn't depend on the slope's lighting.
+const HILLSHADE_AMBIENT: f64 = 0.4;
+
+/// How much darker the sea is drawn in layers that show land and sea alike.
+const SEA_SHADE: f64 = 0.6;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Layer {
-    /// Ground height (sea floor under the sea), as hypsometric tints.
+    /// Ground height (sea floor under the sea), as hill-shaded hypsometric tints.
     Elevation,
+    /// Lakes over the elevation (and rivers, drawn separately).
+    Water,
+    /// Rock provinces.
+    Rock,
+    /// Tectonic plates, each in its own colour.
+    Plates,
+    /// Thickness of loose sediment.
+    Sediment,
+    /// Soils.
+    Soil,
+    /// Ore provinces over the land's shape.
+    Ores,
+    /// Mean temperature.
+    Temperature,
+    /// Seasonal swing of temperature.
+    Swing,
+    /// Yearly precipitation.
+    Precipitation,
+}
+
+/// What a layer's colours mean.
+pub enum Legend {
+    /// A colour ramp: (value, colour), and the values' unit.
+    Ramp(&'static [(f64, [u8; 3])], &'static str),
+    /// Named classes.
+    Classes(Vec<(&'static str, [u8; 3])>),
+}
+
+impl Layer {
+    pub const ALL: [Layer; 10] = [
+        Layer::Elevation,
+        Layer::Water,
+        Layer::Rock,
+        Layer::Plates,
+        Layer::Sediment,
+        Layer::Soil,
+        Layer::Ores,
+        Layer::Temperature,
+        Layer::Swing,
+        Layer::Precipitation,
+    ];
+
+    /// The name used on the command line and in the viewer.
+    pub fn name(self) -> &'static str {
+        match self {
+            Layer::Elevation => "elevation",
+            Layer::Water => "water",
+            Layer::Rock => "rock",
+            Layer::Plates => "plates",
+            Layer::Sediment => "sediment",
+            Layer::Soil => "soil",
+            Layer::Ores => "ores",
+            Layer::Temperature => "temperature",
+            Layer::Swing => "swing",
+            Layer::Precipitation => "precipitation",
+        }
+    }
+
+    /// Whether rivers are drawn over the layer.
+    pub fn shows_rivers(self) -> bool {
+        matches!(self, Layer::Elevation | Layer::Water | Layer::Ores | Layer::Soil)
+    }
+
+    pub fn legend(self) -> Legend {
+        match self {
+            Layer::Elevation => Legend::Ramp(&ELEVATION_TINTS, "m"),
+            Layer::Water => {
+                Legend::Classes(vec![("lake", LAKE), ("salt lake", SALT_LAKE), ("river", crate::rivers::COLOR)])
+            }
+            Layer::Rock => Legend::Classes(names(&ROCKS)),
+            Layer::Plates => Legend::Classes(Vec::new()),
+            Layer::Sediment => Legend::Ramp(&SEDIMENT_TINTS, "m"),
+            Layer::Soil => Legend::Classes(names(&SOILS)),
+            Layer::Ores => Legend::Classes(Ores::ALL.iter().zip(ORE_COLORS).map(|(&(_, n), c)| (n, c)).collect()),
+            Layer::Temperature => Legend::Ramp(&TEMPERATURE_TINTS, "°C"),
+            Layer::Swing => Legend::Ramp(&SWING_TINTS, "°C"),
+            Layer::Precipitation => Legend::Ramp(&PRECIPITATION_TINTS, "mm/yr"),
+        }
+    }
+}
+
+/// Names for `--layer`.
+pub fn layer_names() -> String {
+    Layer::ALL.map(Layer::name).join(", ")
 }
 
 impl std::str::FromStr for Layer {
     type Err = anyhow::Error;
     fn from_str(s: &str) -> anyhow::Result<Self> {
-        match s {
-            "elevation" => Ok(Layer::Elevation),
-            _ => anyhow::bail!("unknown layer `{s}`"),
-        }
+        Layer::ALL.into_iter().find(|l| l.name() == s).ok_or_else(|| anyhow::anyhow!("unknown layer `{s}`"))
     }
 }
 
 impl Layer {
     /// The colour of the layer at a world position (blocks).
     pub fn color(self, planet: &Planet, x: f64, y: f64) -> [u8; 3] {
+        let (cx, cy) = planet.cell_at(x, y);
+        let cell = planet.cell(cx, cy);
+        let sea = planet.elevation(x, y) < 0.0;
+        let shade = |c: [u8; 3]| if sea { c.map(|v| (v as f64 * SEA_SHADE) as u8) } else { c };
         match self {
-            Layer::Elevation => ramp(&ELEVATION_TINTS, planet.elevation(x, y)),
+            Layer::Elevation => hillshaded(planet, x, y),
+            Layer::Water if cell.has_lake() => {
+                if cell.salt {
+                    SALT_LAKE
+                } else {
+                    LAKE
+                }
+            }
+            Layer::Water => hillshaded(planet, x, y),
+            Layer::Rock => shade(class(&ROCKS, cell.rock)),
+            Layer::Plates => {
+                let h = (cell.plate as u32).wrapping_mul(0x9E37_79B9);
+                shade([(h >> 24) as u8 / 2 + 100, (h >> 16) as u8 / 2 + 100, (h >> 8) as u8 / 2 + 100])
+            }
+            Layer::Soil => shade(class(&SOILS, cell.soil)),
+            Layer::Ores => Ores::ALL
+                .iter()
+                .zip(ORE_COLORS)
+                .find(|((o, _), _)| cell.ores.contains(*o))
+                .map_or_else(|| hillshaded(planet, x, y).map(|v| v / 2 + 64), |(_, c)| c),
+            Layer::Sediment => shade(ramp(&SEDIMENT_TINTS, cell.sediment as f64)),
+            Layer::Temperature => shade(ramp(&TEMPERATURE_TINTS, cell.temperature as f64)),
+            Layer::Swing => shade(ramp(&SWING_TINTS, cell.swing as f64)),
+            Layer::Precipitation => shade(ramp(&PRECIPITATION_TINTS, cell.precipitation as f64)),
         }
     }
 }
 
+/// A class table's names and colours.
+fn names<T>(table: &[(T, &'static str, [u8; 3])]) -> Vec<(&'static str, [u8; 3])> {
+    table.iter().map(|(_, n, c)| (*n, *c)).collect()
+}
+
+/// A class's colour (magenta if the table lacks it).
+fn class<T: PartialEq>(table: &[(T, &str, [u8; 3])], value: T) -> [u8; 3] {
+    table.iter().find(|e| e.0 == value).map_or([255, 0, 255], |e| e.2)
+}
+
+/// Hypsometric tints, hill-shaded (lit from the north-west); the sea is flat.
+fn hillshaded(planet: &Planet, x: f64, y: f64) -> [u8; 3] {
+    let e = planet.elevation(x, y);
+    if e < 0.0 {
+        return ramp(&ELEVATION_TINTS, e);
+    }
+    let d = CELL_SIZE as f64;
+    let gx = (planet.elevation(x + d, y) - planet.elevation(x - d, y)) / (2.0 * d);
+    let gy = (planet.elevation(x, y + d) - planet.elevation(x, y - d)) / (2.0 * d);
+    shaded(ramp(&ELEVATION_TINTS, e), gx, gy)
+}
+
+/// A colour lit as a slope of gradient `(gx, gy)` is, from the north-west.
+pub fn shaded(c: [u8; 3], gx: f64, gy: f64) -> [u8; 3] {
+    let (lx, ly, lz) = (-0.5, 0.5, std::f64::consts::FRAC_1_SQRT_2);
+    let len = (gx * gx + gy * gy + 1.0).sqrt();
+    let light = ((-gx * lx - gy * ly + lz) / len).max(0.0) / lz;
+    c.map(|v| (v as f64 * (HILLSHADE_AMBIENT + (1.0 - HILLSHADE_AMBIENT) * light)).min(255.0) as u8)
+}
+
+/// The elevation's colour (before shading).
+pub fn elevation_color(metres: f64) -> [u8; 3] {
+    ramp(&ELEVATION_TINTS, metres)
+}
+
 /// Interpolates a colour ramp, clamping at its ends.
-fn ramp(stops: &[(f64, [u8; 3])], v: f64) -> [u8; 3] {
+pub fn ramp(stops: &[(f64, [u8; 3])], v: f64) -> [u8; 3] {
     let i = stops.iter().position(|&(at, _)| v < at).unwrap_or(stops.len());
     if i == 0 {
         return stops[0].1;

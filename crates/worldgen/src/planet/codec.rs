@@ -1,22 +1,24 @@
 //! The stored planet (`planet.bin`).
 //!
 //! Layout: `u16` format version (little endian), then an LZ4 block (size-prepended) holding a
-//! postcard-encoded record. To change it: add a `PlanetRecordVn`, bump
-//! [`PLANET_FORMAT_VERSION`] and migrate older versions in [`Planet::decode`].
+//! postcard-encoded record. Any change to it (the planet's `Layers` included) bumps
+//! [`PLANET_FORMAT_VERSION`]. Older versions are refused, not migrated: a change to what the
+//! simulation stores is a terrain change, which makes older worlds incompatible anyway
+//! (`OLDEST_COMPATIBLE`).
 
-use super::{Planet, grid_size};
+use super::{Layers, Planet, grid_size};
 use lambda_world::WorldShape;
 use serde::{Deserialize, Serialize};
 
 /// Current planet format version written by [`Planet::encode`].
-pub const PLANET_FORMAT_VERSION: u16 = 1;
+pub const PLANET_FORMAT_VERSION: u16 = 2;
 
 #[derive(Serialize, Deserialize)]
-struct PlanetRecordV1 {
+struct PlanetRecord {
     shape: WorldShape,
     width: u32,
     height: u32,
-    elevation: Vec<f32>,
+    layers: Layers,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -33,11 +35,11 @@ pub enum PlanetError {
 
 impl Planet {
     pub fn encode(&self) -> Vec<u8> {
-        let record = PlanetRecordV1 {
+        let record = PlanetRecord {
             shape: self.shape,
             width: self.width as u32,
             height: self.height as u32,
-            elevation: self.elevation.clone(),
+            layers: self.layers.clone(),
         };
         let payload = postcard::to_stdvec(&record).expect("serialising to a Vec cannot fail");
         let mut out = PLANET_FORMAT_VERSION.to_le_bytes().to_vec();
@@ -54,15 +56,15 @@ impl Planet {
             return Err(PlanetError::UnsupportedVersion(version));
         }
         let payload = lz4_flex::decompress_size_prepended(body).map_err(|e| corrupt(format!("lz4: {e}")))?;
-        let r: PlanetRecordV1 = postcard::from_bytes(&payload).map_err(|e| corrupt(format!("postcard: {e}")))?;
+        let r: PlanetRecord = postcard::from_bytes(&payload).map_err(|e| corrupt(format!("postcard: {e}")))?;
         if r.shape != shape {
             return Err(PlanetError::ShapeMismatch);
         }
         let (width, height) = grid_size(shape)?;
-        if (r.width as usize, r.height as usize) != (width, height) || r.elevation.len() != width * height {
+        if (r.width as usize, r.height as usize) != (width, height) || !r.layers.have_len(width * height) {
             return Err(corrupt("wrong grid size".into()));
         }
-        Ok(Planet { shape, width, height, elevation: r.elevation })
+        Ok(Planet { shape, width, height, layers: r.layers })
     }
 }
 

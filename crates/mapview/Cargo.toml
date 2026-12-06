@@ -9,4 +9,6 @@ lambda_world.workspace = true
 lambda_save.workspace = true
 lambda_worldgen.workspace = true
 anyhow.workspace = true
+env_logger.workspace = true
 png = "0.18"
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }

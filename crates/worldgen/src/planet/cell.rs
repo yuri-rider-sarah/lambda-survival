@@ -1,0 +1,149 @@
+//! What the planet knows about a cell, and the kinds it classifies cells into.
+
+/// Everything the planet knows about one cell.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Cell {
+    /// Ground (or sea floor) height of the cell's centre, in metres above sea level.
+    pub elevation: f32,
+    /// The rock province: what the upper crust is made of.
+    pub rock: Rock,
+    /// The tectonic plate (for the map viewer).
+    pub plate: u16,
+    /// Thickness of loose sediment (alluvium, lake and delta deposits), in metres.
+    pub sediment: f32,
+    /// Mean temperature, in °C.
+    pub temperature: f32,
+    /// Seasonal swing of temperature (half the yearly range), in °C. The warmest time is
+    /// midsummer of the cell's hemisphere.
+    pub swing: f32,
+    /// Yearly precipitation, in mm.
+    pub precipitation: f32,
+    /// Whether the cell is sea (connected to the ocean).
+    pub sea: bool,
+    /// Water's surface, in metres: 0 over the sea, a lake's level, or (no water) the ground.
+    pub water: f32,
+    /// The neighbour the cell's water drains to, as an offset in cells; none at the sea and at
+    /// a closed lake's lowest point.
+    pub flow: Option<(i32, i32)>,
+    /// Discharge leaving the cell, in m³/s.
+    pub discharge: f32,
+    /// Where a river crosses the cell (if it carries one), as an offset from its centre in
+    /// blocks.
+    pub course: [i8; 2],
+    /// Whether the cell lies under a closed (salt) lake.
+    pub salt: bool,
+    pub soil: Soil,
+    pub ores: Ores,
+}
+
+impl Cell {
+    /// Whether a river crosses the cell.
+    pub fn has_river(&self) -> bool {
+        self.flow.is_some() && self.discharge >= super::drainage::RIVER_DISCHARGE
+    }
+
+    /// Whether the cell lies under a lake.
+    pub fn has_lake(&self) -> bool {
+        !self.sea && self.water > self.elevation
+    }
+}
+
+/// Rock provinces: the geological setting of the upper crust, which decides its rocks (chunk
+/// generation builds the strata from it).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[repr(u8)]
+pub enum Rock {
+    /// Oceanic crust: basalt, under sea-floor sediment.
+    #[default]
+    OceanCrust,
+    /// An old continental core: granite and gneiss at the surface.
+    Shield,
+    /// Continental crust under flat sedimentary beds (sandstone, shale, limestone).
+    Platform,
+    /// A deep sedimentary basin beside a mountain belt (sandstone, shale, coal).
+    Basin,
+    /// The folded and thrust sediments on a mountain belt's flanks (slate, limestone).
+    FoldBelt,
+    /// A young mountain belt's core: metamorphic rock (gneiss, schist, marble) and granite.
+    Metamorphic,
+    /// A worn old mountain belt: slate and quartzite, with granite intrusions.
+    OldOrogen,
+    /// A volcanic arc: andesite and other volcanic rock.
+    Volcanic,
+    /// A continental rift: basalt flows among rift sediments.
+    Rift,
+    /// A granite batholith, exposed in a mountain belt or a shield.
+    Granite,
+}
+
+/// Soils (the main soil orders).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[repr(u8)]
+pub enum Soil {
+    /// Under the sea or a lake.
+    #[default]
+    None,
+    /// Thin soil over rock, on steep slopes.
+    Rocky,
+    /// Frozen ground under cold summers.
+    Tundra,
+    /// Desert soils, where evaporation far outstrips rain.
+    Desert,
+    /// Alluvium of river plains and deltas.
+    Alluvial,
+    /// Peat, in cool waterlogged lowlands.
+    Peat,
+    /// Laterite, red and leached, in the wet tropics.
+    Laterite,
+    /// Black steppe soil, in semi-arid grasslands.
+    Chernozem,
+    /// Red soils of the dry tropics.
+    Savanna,
+    /// Podzol, grey and leached, under cool humid forests.
+    Podzol,
+    /// Brown earth, under temperate forests and meadows.
+    BrownEarth,
+}
+
+/// The ore provinces a cell lies in (a set).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct Ores(u16);
+
+impl Ores {
+    pub const NONE: Ores = Ores(0);
+    /// Tin, around granite batholiths.
+    pub const TIN: Ores = Ores(1 << 0);
+    /// Porphyry copper, in volcanic arcs.
+    pub const COPPER: Ores = Ores(1 << 1);
+    /// Banded iron formations, in old shields.
+    pub const BANDED_IRON: Ores = Ores(1 << 2);
+    /// Bog iron, in peat wetlands.
+    pub const BOG_IRON: Ores = Ores(1 << 3);
+    /// Coal, in the basins beside mountain belts.
+    pub const COAL: Ores = Ores(1 << 4);
+    /// Placer gold, in river gravels downstream of mountain rock.
+    pub const GOLD: Ores = Ores(1 << 5);
+    /// Rock salt and evaporites, in dry closed basins.
+    pub const SALT: Ores = Ores(1 << 6);
+    /// Every province, with its name (for the map viewer).
+    pub const ALL: [(Ores, &'static str); 7] = [
+        (Ores::TIN, "tin"),
+        (Ores::COPPER, "copper"),
+        (Ores::BANDED_IRON, "banded iron"),
+        (Ores::BOG_IRON, "bog iron"),
+        (Ores::COAL, "coal"),
+        (Ores::GOLD, "gold"),
+        (Ores::SALT, "salt"),
+    ];
+
+    pub fn contains(self, other: Ores) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl std::ops::BitOr for Ores {
+    type Output = Ores;
+    fn bitor(self, other: Ores) -> Ores {
+        Ores(self.0 | other.0)
+    }
+}

@@ -1,0 +1,433 @@
+//! The interactive viewer: the map with a side panel to pick the layer, a legend, and what is
+//! under the pointer or at a pinned place, with its position for the game's `--pos`.
+//!
+//! Drag to pan, scroll to zoom, click to pin a place; keys 1–9 and 0 pick layers, R toggles
+//! rivers.
+//!
+//! - `render`: the map's pictures.
+//! - `info`: what the viewer says about a place.
+
+mod info;
+mod render;
+
+use crate::layer::{Layer, Legend};
+use crate::rivers::{self, Segment};
+use crate::{Loaded, Source};
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use info::Place;
+use lambda_worldgen::WorldGenerator;
+use lambda_worldgen::planet::CELL_SIZE;
+use render::{Detail, Request};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+
+/// Width of the side panel, in points.
+const PANEL_WIDTH: f32 = 300.0;
+/// Zoom limits, in blocks per point.
+const ZOOM_RANGE: (f64, f64) = (0.25, 256.0);
+/// Zoom per point of scrolling.
+const ZOOM_PER_SCROLL: f64 = 0.004;
+/// Most river segments drawn at once (the largest rivers first).
+const MAX_RIVER_SEGMENTS: usize = 40_000;
+/// Rivers narrower than this on screen (points) are drawn this wide.
+const MIN_RIVER_WIDTH: f32 = 1.2;
+/// Colour of the pin marker.
+const PIN_COLOR: Color32 = Color32::from_rgb(255, 60, 40);
+
+/// Where the view starts (by default: at the spawn, one planet cell per point).
+#[derive(Copy, Clone, Debug)]
+pub struct StartView {
+    pub layer: Layer,
+    /// Centre, in blocks.
+    pub at: Option<[f64; 2]>,
+    /// Blocks per point.
+    pub zoom: Option<f64>,
+}
+
+impl Default for StartView {
+    fn default() -> Self {
+        StartView { layer: Layer::Elevation, at: None, zoom: None }
+    }
+}
+
+pub fn run(source: Source, start: StartView) -> anyhow::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]).with_title("Lambda Survival map"),
+        ..Default::default()
+    };
+    eframe::run_native("lambda_mapview", options, Box::new(move |cc| Ok(Box::new(App::new(cc, source, start)))))
+        .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+struct App {
+    source: String,
+    loading: Option<Receiver<anyhow::Result<Loaded>>>,
+    error: Option<String>,
+    map: Option<Map>,
+    layer: Layer,
+    rivers: bool,
+    /// The centre of the view, in blocks.
+    centre: [f64; 2],
+    /// Blocks per point.
+    scale: f64,
+    /// Centre the view on the spawn once loaded.
+    start_at_spawn: bool,
+    /// Where the pointer is on the map, in blocks.
+    hover: Option<[f64; 2]>,
+    pin: Option<[f64; 2]>,
+    goto: String,
+}
+
+/// A loaded world and its pictures.
+struct Map {
+    loaded: Arc<Loaded>,
+    rivers: Vec<Segment>,
+    textures: HashMap<Layer, egui::TextureHandle>,
+    detail: Detail,
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext, source: Source, start: StartView) -> Self {
+        let (tx, rx) = channel();
+        let ctx = cc.egui_ctx.clone();
+        let label = match &source {
+            Source::World(dir) => format!("world {}", dir.display()),
+            Source::Seed(seed, shape) => {
+                format!("seed {seed}, {} × {} chunks", shape.circumference_chunks(), shape.y_span_chunks())
+            }
+        };
+        std::thread::spawn(move || {
+            let _ = tx.send(source.load());
+            ctx.request_repaint();
+        });
+        App {
+            source: label,
+            loading: Some(rx),
+            error: None,
+            map: None,
+            layer: start.layer,
+            rivers: true,
+            centre: start.at.unwrap_or_default(),
+            start_at_spawn: start.at.is_none(),
+            scale: start.zoom.unwrap_or(CELL_SIZE as f64).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1),
+            hover: None,
+            pin: None,
+            goto: String::new(),
+        }
+    }
+
+    fn take_loaded(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.loading else { return };
+        let Ok(result) = rx.try_recv() else { return };
+        self.loading = None;
+        match result {
+            Ok(loaded) => {
+                if self.start_at_spawn {
+                    let spawn = loaded.generator.spawn_point();
+                    self.centre = [spawn.x as f64 + 0.5, spawn.y as f64 + 0.5];
+                }
+                let loaded = Arc::new(loaded);
+                self.map = Some(Map {
+                    rivers: rivers::segments(&loaded.planet),
+                    textures: HashMap::new(),
+                    detail: Detail::new(loaded.clone(), ctx.clone()),
+                    loaded,
+                });
+            }
+            Err(e) => self.error = Some(format!("{e:#}")),
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.take_loaded(&ctx);
+        self.keys(&ctx);
+        egui::Panel::left("side").exact_size(PANEL_WIDTH).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui));
+        });
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.map_view(ui));
+    }
+}
+
+impl App {
+    fn keys(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        use egui::Key::*;
+        let keys = [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9, Num0];
+        ctx.input(|i| {
+            for (key, layer) in keys.iter().zip(Layer::ALL) {
+                if i.key_pressed(*key) {
+                    self.layer = layer;
+                }
+            }
+            if i.key_pressed(R) {
+                self.rivers = !self.rivers;
+            }
+        });
+    }
+
+    fn side_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Map");
+        ui.weak(&self.source);
+        if let Some(e) = &self.error {
+            ui.colored_label(Color32::RED, e);
+            return;
+        }
+        if self.map.is_none() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Loading the planet…");
+            });
+            return;
+        }
+        ui.separator();
+        ui.label("Layer");
+        for (k, layer) in Layer::ALL.into_iter().enumerate() {
+            ui.radio_value(&mut self.layer, layer, format!("{}  {}", (k + 1) % 10, layer.name()));
+        }
+        ui.checkbox(&mut self.rivers, "Rivers (R)");
+        ui.separator();
+        legend(ui, self.layer.legend());
+        ui.separator();
+
+        let map = self.map.as_ref().expect("loaded");
+        ui.strong("Under the pointer");
+        match self.hover.and_then(|[x, y]| Place::at(&map.loaded, x, y)) {
+            Some(place) => place_info(ui, &place),
+            None => {
+                ui.weak("—");
+            }
+        }
+        ui.separator();
+        ui.strong("Pinned (click the map)");
+        if let Some(place) = self.pin.and_then(|[x, y]| Place::at(&map.loaded, x, y)) {
+            place_info(ui, &place);
+            let pos = place.game_position();
+            ui.horizontal(|ui| {
+                ui.monospace(format!("--pos {pos}"));
+                if ui.button("Copy").clicked() {
+                    ui.ctx().copy_text(pos.clone());
+                }
+            });
+            if ui.button("Centre the view here").clicked() {
+                self.centre = [place.x as f64 + 0.5, place.y as f64 + 0.5];
+            }
+        } else {
+            ui.weak("—");
+        }
+        ui.separator();
+        ui.strong("Go to");
+        ui.horizontal(|ui| {
+            let edit = ui.add(egui::TextEdit::singleline(&mut self.goto).hint_text("x, y").desired_width(140.0));
+            let go = ui.button("Go").clicked() || edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if go {
+                let v: Vec<f64> = self.goto.split([',', ' ']).filter_map(|s| s.trim().parse().ok()).collect();
+                if let [x, y, ..] = v[..] {
+                    self.centre = [x, y];
+                    self.pin = Some([x, y]);
+                }
+            }
+        });
+        if ui.button("Go to the spawn").clicked() {
+            let spawn = map.loaded.generator.spawn_point();
+            self.centre = [spawn.x as f64 + 0.5, spawn.y as f64 + 0.5];
+            self.pin = Some(self.centre);
+        }
+        ui.separator();
+        ui.weak(format!("Zoom: {:.2} blocks per point", self.scale));
+        ui.weak("Drag to pan, scroll to zoom, click to pin. Keys 1–0 pick layers, R toggles rivers.");
+    }
+
+    fn map_view(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.available_rect_before_wrap();
+        let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, Color32::from_gray(20));
+        let Some(map) = &mut self.map else { return };
+        let ctx = ui.ctx().clone();
+        let shape = map.loaded.planet.shape();
+        let circumference = shape.circumference_blocks() as f64;
+
+        // Pan and zoom.
+        if response.dragged() {
+            let d = response.drag_delta();
+            self.centre[0] -= d.x as f64 * self.scale;
+            self.centre[1] += d.y as f64 * self.scale;
+        }
+        if let Some(pointer) = response.hover_pos() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y) as f64;
+            let zoom = ui.input(|i| i.zoom_delta()) as f64;
+            let factor = (-scroll * ZOOM_PER_SCROLL).exp() / zoom;
+            if factor != 1.0 {
+                let before = to_world(rect, self.centre, self.scale, pointer);
+                self.scale = (self.scale * factor).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+                let after = to_world(rect, self.centre, self.scale, pointer);
+                self.centre[0] += before[0] - after[0];
+                self.centre[1] += before[1] - after[1];
+            }
+        }
+        self.centre[0] = self.centre[0].rem_euclid(circumference);
+        self.centre[1] = self.centre[1].clamp(shape.min_block_y() as f64, shape.max_block_y() as f64);
+        let hover = response.hover_pos().map(|p| to_world(rect, self.centre, self.scale, p));
+        self.hover = hover;
+        if response.clicked()
+            && let Some(p) = hover
+        {
+            self.pin = Some(p);
+        }
+
+        // The whole world, once per copy around the cylinder in view.
+        let texture = map.textures.entry(self.layer).or_insert_with(|| {
+            let image = render::world_image(&map.loaded, self.layer);
+            ctx.load_texture(self.layer.name(), image, egui::TextureOptions::LINEAR)
+        });
+        let (south, north) = (shape.min_block_y() as f64, shape.max_block_y() as f64);
+        let left = to_world(rect, self.centre, self.scale, rect.left_top())[0];
+        let right = to_world(rect, self.centre, self.scale, rect.right_top())[0];
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        for k in (left / circumference).floor() as i64..=(right / circumference).floor() as i64 {
+            let x0 = k as f64 * circumference;
+            let r = Rect::from_min_max(
+                to_screen(rect, self.centre, self.scale, [x0, north]),
+                to_screen(rect, self.centre, self.scale, [x0 + circumference, south]),
+            );
+            painter.image(texture.id(), r, uv, Color32::WHITE);
+        }
+
+        // Zoomed in: a detailed picture of the view.
+        let wanted = (self.scale < CELL_SIZE as f64).then(|| {
+            let ppp = ctx.pixels_per_point() as f64;
+            let corner = to_world(rect, self.centre, self.scale, rect.left_top());
+            Request {
+                layer: self.layer,
+                corner: [corner[0].round(), corner[1].round()],
+                scale: self.scale / ppp,
+                size: [(rect.width() as f64 * ppp) as usize, (rect.height() as f64 * ppp) as usize],
+            }
+        });
+        map.detail.update(&ctx, wanted);
+        let surface_shown = if let Some((r, texture)) = &map.detail.shown
+            && wanted.is_some_and(|w| w.layer == r.layer)
+        {
+            let top_left = [r.corner[0], r.corner[1]];
+            let bottom_right = [r.corner[0] + r.size[0] as f64 * r.scale, r.corner[1] - r.size[1] as f64 * r.scale];
+            // Nearest to the view across the seam.
+            let shift =
+                ((self.centre[0] - (top_left[0] + bottom_right[0]) / 2.0) / circumference).round() * circumference;
+            let area = Rect::from_min_max(
+                to_screen(rect, self.centre, self.scale, [top_left[0] + shift, top_left[1]]),
+                to_screen(rect, self.centre, self.scale, [bottom_right[0] + shift, bottom_right[1]]),
+            );
+            painter.image(texture.id(), area, uv, Color32::WHITE);
+            r.surface()
+        } else {
+            false
+        };
+
+        if self.rivers && self.layer.shows_rivers() && !surface_shown {
+            draw_rivers(&painter, rect, self.centre, self.scale, &map.rivers, circumference);
+        }
+        if let Some(p) = self.pin {
+            let shift = ((self.centre[0] - p[0]) / circumference).round() * circumference;
+            let at = to_screen(rect, self.centre, self.scale, [p[0] + shift, p[1]]);
+            painter.circle_stroke(at, 6.0, Stroke::new(2.0, PIN_COLOR));
+            painter.line_segment([at - Vec2::new(10.0, 0.0), at + Vec2::new(10.0, 0.0)], Stroke::new(1.0, PIN_COLOR));
+            painter.line_segment([at - Vec2::new(0.0, 10.0), at + Vec2::new(0.0, 10.0)], Stroke::new(1.0, PIN_COLOR));
+        }
+        if let Some([x, y]) = hover {
+            let text = format!("{}, {}", shape.wrap_x_f64(x).floor(), y.floor());
+            painter.text(
+                rect.left_bottom() + Vec2::new(8.0, -8.0),
+                egui::Align2::LEFT_BOTTOM,
+                text,
+                egui::FontId::monospace(14.0),
+                Color32::WHITE,
+            );
+        }
+    }
+}
+
+fn draw_rivers(
+    painter: &egui::Painter,
+    rect: Rect,
+    centre: [f64; 2],
+    scale: f64,
+    rivers: &[Segment],
+    circumference: f64,
+) {
+    let (min, max) =
+        (to_world(rect, centre, scale, rect.left_top()), to_world(rect, centre, scale, rect.right_bottom()));
+    let colour = Color32::from_rgb(rivers::COLOR[0], rivers::COLOR[1], rivers::COLOR[2]);
+    let mut drawn = 0;
+    for s in rivers {
+        let shift = ((centre[0] - s.a[0]) / circumference).round() * circumference;
+        let (ax, bx) = (s.a[0] + shift, s.b[0] + shift);
+        let margin = CELL_SIZE as f64;
+        if ax.max(bx) < min[0] - margin || ax.min(bx) > max[0] + margin {
+            continue;
+        }
+        if s.a[1].max(s.b[1]) < max[1] - margin || s.a[1].min(s.b[1]) > min[1] + margin {
+            continue;
+        }
+        let width = ((s.width() / scale) as f32).max(MIN_RIVER_WIDTH);
+        let (a, b) = (to_screen(rect, centre, scale, [ax, s.a[1]]), to_screen(rect, centre, scale, [bx, s.b[1]]));
+        painter.line_segment([a, b], Stroke::new(width, colour));
+        drawn += 1;
+        if drawn >= MAX_RIVER_SEGMENTS {
+            break;
+        }
+    }
+}
+
+fn legend(ui: &mut egui::Ui, legend: Legend) {
+    let swatch = |ui: &mut egui::Ui, c: [u8; 3], label: String| {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::new(18.0, 12.0), Sense::hover());
+            ui.painter().rect_filled(r, 2.0, Color32::from_rgb(c[0], c[1], c[2]));
+            ui.label(label);
+        });
+    };
+    match legend {
+        Legend::Ramp(stops, unit) => {
+            for &(v, c) in stops.iter().rev() {
+                swatch(ui, c, format!("{v} {unit}"));
+            }
+        }
+        Legend::Classes(classes) if classes.is_empty() => {
+            ui.weak("Each plate in its own colour");
+        }
+        Legend::Classes(classes) => {
+            for (name, c) in classes {
+                swatch(ui, c, name.to_owned());
+            }
+        }
+    }
+}
+
+fn place_info(ui: &mut egui::Ui, place: &Place) {
+    ui.monospace(format!("x {}, y {}", place.x, place.y));
+    egui::Grid::new(("place", place.x, place.y)).num_columns(2).striped(true).show(ui, |ui| {
+        for (label, value) in &place.lines {
+            ui.label(*label);
+            ui.label(value);
+            ui.end_row();
+        }
+    });
+}
+
+/// The world position (blocks) at a screen point.
+fn to_world(rect: Rect, centre: [f64; 2], scale: f64, p: Pos2) -> [f64; 2] {
+    let c = rect.center();
+    [centre[0] + (p.x - c.x) as f64 * scale, centre[1] - (p.y - c.y) as f64 * scale]
+}
+
+/// The screen point of a world position (blocks).
+fn to_screen(rect: Rect, centre: [f64; 2], scale: f64, w: [f64; 2]) -> Pos2 {
+    let c = rect.center();
+    Pos2::new(c.x + ((w[0] - centre[0]) / scale) as f32, c.y - ((w[1] - centre[1]) / scale) as f32)
+}
