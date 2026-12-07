@@ -1,18 +1,25 @@
-//! Stages 3 and 5 of the planet simulation: the climate.
+//! Stages 3 and 5 of the planet simulation: the climate, on a coarse grid of its own (climate
+//! varies over kilometres; finer grids interpolate it).
 //!
 //! - **Temperature** at sea level falls from the equator to the poles, as Earth's zonal mean
-//!   does, and with height at the standard lapse rate. Its seasonal swing grows with latitude
-//!   and away from the sea, which moderates it.
-//! - **Precipitation** comes from moisture the prevailing winds carry along each latitude
-//!   (trade winds, westerlies, polar easterlies). Over the sea the air takes up moisture, the
-//!   more the warmer it is; it rains out along the way, more where large-scale air rises (the
-//!   tropics and the storm tracks) than under the subtropical highs, and much more where the
-//!   wind is forced up a slope: windward slopes are wet, and their lee lies in a rain shadow.
+//!   does; the ground is colder with height at the standard lapse rate. Its seasonal swing
+//!   grows with latitude and with distance downwind of the sea, which moderates it.
+//! - **Precipitation** comes from moisture the prevailing winds carry (trade winds,
+//!   westerlies, polar easterlies, each with its northward or southward part), solved as a
+//!   steady state of transport: the wind carries the air's moisture, eddies mix it (diffusion),
+//!   the air takes it up over the sea (the more the warmer the sea: Clausius–Clapeyron) and
+//!   rains it out, more where large-scale air rises (the tropics and the storm tracks) than
+//!   under the subtropical highs, more where the wind climbs the terrain and less where it
+//!   descends: windward slopes are wet and their lee lies in a rain shadow. Part of the rain on
+//!   land evaporates again and feeds the air.
 //!
-//! Distances moisture travels are Earth's, shrunk with the planet (by about 600).
+//! Distances moisture travels are Earth's, shrunk with the planet (by about 600). The winds
+//! vary smoothly with latitude, so the fields have no seams.
 
-use super::CELL_SIZE;
 use super::grid::Grid;
+
+/// Edge length of the climate's cells, in blocks.
+pub(super) const CLIMATE_CELL: i32 = 256;
 
 /// Mean sea-level temperature at the equator, in °C.
 const EQUATOR_TEMPERATURE: f64 = 27.0;
@@ -22,7 +29,7 @@ const POLE_TEMPERATURE: f64 = -20.0;
 /// this power (fitted to Earth's zonal means).
 const LATITUDE_EXPONENT: f64 = 1.8;
 /// Fall of temperature with height (the standard atmosphere's), in °C per metre.
-const LAPSE_RATE: f64 = 0.0065;
+pub(crate) const LAPSE_RATE: f64 = 0.0065;
 /// Seasonal swing (half the yearly range) over the sea: at the equator, and added at the
 /// poles (× sin² latitude), in °C.
 const SEA_SWING: (f64, f64) = (1.0, 7.0);
@@ -33,38 +40,47 @@ const LAND_SWING: (f64, f64) = (2.0, 26.0);
 const PET_AT_ZERO: f64 = 330.0;
 /// Rise of the potential evapotranspiration per °C, in mm/yr.
 const PET_PER_DEGREE: f64 = 45.0;
-/// Air over warm sea holds moisture for this much yearly precipitation at 15 °C, in mm.
-const MOISTURE_15C: f64 = 2000.0;
+/// Air over warm sea holds moisture for this much yearly precipitation at 15 °C (at the base
+/// rain rate), in mm.
+const MOISTURE_15C: f64 = 1500.0;
 /// Air holds about 7 % more moisture per °C (Clausius–Clapeyron).
 const MOISTURE_PER_DEGREE: f64 = 0.07;
-/// Distance over which air at full wind speed rains out its moisture (e-folding), in blocks
-/// (Earth's ~5000 km, shrunk).
+/// Distance over which air at the strongest wind rains out its moisture at the base rate
+/// (e-folding), in blocks (Earth's ~5000 km, shrunk).
 const MOISTURE_LENGTH: f64 = 8000.0;
-/// Distance over which air over the sea takes up moisture, in blocks.
+/// Distance over which air over the sea at the strongest wind takes up moisture, in blocks.
 const EVAPORATION_LENGTH: f64 = 2500.0;
 /// Share of the rain on land that evaporates again and feeds the air.
 const RECYCLING: f64 = 0.5;
-/// Slower winds carry moisture less far; the wind speed (0–1) counts as at least this.
-const MIN_WIND: f64 = 0.5;
-/// Extra rain per unit of slope the wind climbs (forced ascent).
-const OROGRAPHIC: f64 = 40.0;
-/// Distance over which the air's sea influence on seasons fades inland (e-folding), in
-/// blocks.
-const MARINE_LENGTH: f64 = 2000.0;
+/// Eddy diffusivity of the air, in blocks² per block travelled at the strongest wind: mixing
+/// spreads moisture about √(this × distance) across the wind.
+const EDDY_DIFFUSIVITY: f64 = 300.0;
 /// Latitudes (degrees) and widths of the bands where large-scale air rises: the tropical
 /// convergence zone and the storm tracks; and their strengths.
-const RISING_BANDS: [(f64, f64, f64); 2] = [(0.0, 10.0, 1.35), (52.0, 12.0, 0.85)];
+const RISING_BANDS: [(f64, f64, f64); 2] = [(0.0, 10.0, 1.0), (52.0, 12.0, 0.9)];
 /// Rain factor where air neither rises nor sinks much (subtropical highs, poles).
 const BASE_RAIN: f64 = 0.25;
-/// East–west wind speed (in units of the strongest) below which air moves either way.
-const CALM_WIND: f64 = 0.5;
 /// Strength of the northward or southward part of the winds, relative to the east–west part.
 const MERIDIONAL_WIND: f64 = 0.5;
-/// Passes of smoothing of the results (air mixing across the wind), one cell each.
-const MIXING_PASSES: usize = 16;
+/// Extra rain per unit of slope the wind climbs (forced ascent), or less where it descends.
+const OROGRAPHIC: f64 = 12.0;
+/// Most and least that the terrain multiplies the rain by.
+const OROGRAPHIC_RANGE: (f64, f64) = (0.35, 4.0);
+/// Distance over which the sea's influence on seasons fades downwind over land (e-folding),
+/// in blocks.
+const MARINE_LENGTH: f64 = 2000.0;
+/// Distance over which air over the sea takes on its influence, in blocks.
+const MARINE_RECOVERY: f64 = 500.0;
+/// The transport solver stops when no cell changes by more than this share.
+const TOLERANCE: f64 = 1.0e-5;
+/// Most sweeps of the transport solver.
+const MAX_SWEEPS: usize = 2000;
 
+/// The climate on its grid.
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Climate {
-    /// Mean temperature, in °C.
+    pub grid: Grid,
+    /// Mean temperature at sea level, in °C.
     pub temperature: Vec<f32>,
     /// Seasonal swing of temperature (half the yearly range), in °C. The warmest time is
     /// midsummer of the cell's hemisphere.
@@ -73,124 +89,194 @@ pub(super) struct Climate {
     pub precipitation: Vec<f32>,
 }
 
-/// The climate over a terrain (`elevation` in metres; the sea is below 0).
-pub(super) fn simulate(grid: &Grid, elevation: &[f32]) -> Climate {
+/// The climate over a terrain (`elevation` on `terrain`'s grid, in metres; the sea is below 0).
+pub(super) fn simulate(terrain: &Grid, elevation: &[f32]) -> Climate {
+    let grid = Grid::covering(terrain.shape, CLIMATE_CELL);
+    let (land, sea) = coarsen(&grid, terrain, elevation);
+    let bands: Vec<Band> = (0..grid.h).map(|y| Band::new(&grid, y)).collect();
     let n = grid.len();
-    let mut rows: Vec<Band> = (0..grid.h).map(|y| Band::new(grid, y)).collect();
-    // Where winds blow apart (two rows each upwind of the other, at 30°), neither takes air
-    // from the other.
-    for y in 0..rows.len() {
-        if let Some(u) = rows[y].upwind_row
-            && rows[u].upwind_row == Some(y)
-        {
-            rows[y].upwind_row = None;
-            rows[u].upwind_row = None;
+    let wind: Vec<(f64, f64)> = (0..n).map(|i| bands[i / grid.w].wind).collect();
+
+    // How readily each cell's air rains: the latitude's rising air, and the terrain's lift.
+    let rain_rate: Vec<f64> = (0..n)
+        .map(|i| {
+            let (u, v) = wind[i];
+            let (gx, gy) = gradient(&grid, &land, i);
+            let lift = OROGRAPHIC * (u * gx + v * gy);
+            bands[i / grid.w].rising * (1.0 + lift).clamp(OROGRAPHIC_RANGE.0, OROGRAPHIC_RANGE.1)
+        })
+        .collect();
+    // Moisture: taken up over the sea towards what the air holds, rained out everywhere, part
+    // of it given back over land.
+    let moisture = transport(&grid, &wind, |i| {
+        let t = bands[i / grid.w].sea_level_t;
+        let s = sea[i] as f64;
+        let rain = rain_rate[i] / MOISTURE_LENGTH;
+        Exchange {
+            rate: s / EVAPORATION_LENGTH,
+            target: moisture_capacity(t),
+            loss: rain * (1.0 - (1.0 - s) * RECYCLING),
+        }
+    });
+    // The sea's influence on seasons.
+    let marine = transport(&grid, &wind, |i| {
+        let s = sea[i] as f64;
+        Exchange { rate: s / MARINE_RECOVERY, target: 1.0, loss: (1.0 - s) / MARINE_LENGTH }
+    });
+    Climate {
+        temperature: (0..n).map(|i| bands[i / grid.w].sea_level_t as f32).collect(),
+        swing: (0..n)
+            .map(|i| {
+                let b = &bands[i / grid.w];
+                (b.sea_swing + (1.0 - marine[i].clamp(0.0, 1.0)) * (b.land_swing - b.sea_swing)) as f32
+            })
+            .collect(),
+        precipitation: (0..n).map(|i| (moisture[i] * rain_rate[i]) as f32).collect(),
+        grid,
+    }
+}
+
+/// The climate of each cell of a finer grid.
+pub(super) struct Local {
+    /// Mean temperature, in °C (at the cell's height).
+    pub temperature: Vec<f32>,
+    /// Seasonal swing of temperature, in °C.
+    pub swing: Vec<f32>,
+    /// Yearly precipitation, in mm.
+    pub precipitation: Vec<f32>,
+}
+
+impl Climate {
+    /// The climate at a world position (blocks) whose ground stands at `elevation` (m):
+    /// the mean temperature (°C), its seasonal swing (°C) and the yearly precipitation (mm).
+    pub fn at(&self, x: f64, y: f64, elevation: f32) -> (f32, f32, f32) {
+        (
+            self.grid.sample(&self.temperature, x, y) - (LAPSE_RATE * elevation.max(0.0) as f64) as f32,
+            self.grid.sample(&self.swing, x, y),
+            self.grid.sample(&self.precipitation, x, y),
+        )
+    }
+
+    /// The climate of each cell of `grid`, whose ground stands at `elevation` (m).
+    pub fn local(&self, grid: &Grid, elevation: &[f32]) -> Local {
+        let cells: Vec<(f32, f32, f32)> = grid.field(|i| {
+            let (x, y) = grid.center(i);
+            self.at(x, y, elevation[i])
+        });
+        Local {
+            temperature: cells.iter().map(|c| c.0).collect(),
+            swing: cells.iter().map(|c| c.1).collect(),
+            precipitation: cells.iter().map(|c| c.2).collect(),
         }
     }
-    let mut temperature = vec![0.0; n];
-    let mut swing = vec![0.0; n];
-    let mut precipitation = vec![0.0; n];
-    // The air leaving each cell.
-    let mut air = vec![Air::default(); n];
-    for y in row_order(&rows) {
-        let band = &rows[y];
-        let row = grid.index(0, y);
-        // Near the calm latitudes the wind is weak and variable: blend air moving either way.
-        let east = (1.0 + (band.u / CALM_WIND).clamp(-1.0, 1.0)) / 2.0;
-        let mut out = vec![Air::default(); grid.w];
-        for (dir, share) in [(1, east), (-1, 1.0 - east)] {
-            if share > 0.0 {
-                let upwind = band.upwind_row.map(|u| {
-                    let r = grid.index(0, u)..grid.index(0, u) + grid.w;
-                    (&air[r.clone()], &elevation[r])
-                });
-                let run = march(band, &elevation[row..row + grid.w], upwind, dir);
-                for (o, r) in out.iter_mut().zip(run) {
-                    o.add(r, share);
+}
+
+impl Local {
+    /// Logs how precipitation is distributed over the land (`elevation` above 0), for tuning.
+    pub fn log_land_precipitation(&self, elevation: &[f32]) {
+        if !log::log_enabled!(log::Level::Debug) {
+            return;
+        }
+        let land: Vec<f32> =
+            self.precipitation.iter().zip(elevation).filter(|&(_, &e)| e > 0.0).map(|(&p, _)| p).collect();
+        let bins = [0.0, 250.0, 500.0, 1000.0, 1500.0, 2500.0, 4000.0, f32::INFINITY];
+        let shares: Vec<String> = bins
+            .windows(2)
+            .map(|b| {
+                let count = land.iter().filter(|&&p| p >= b[0] && p < b[1]).count();
+                format!("{}–{}: {:.0} %", b[0], b[1], 100.0 * count as f64 / land.len().max(1) as f64)
+            })
+            .collect();
+        let max = land.iter().fold(0.0f32, |a, &b| a.max(b));
+        log::debug!("climate: precipitation on land (max {max:.0} mm): {}", shares.join(", "));
+    }
+}
+
+/// Mean land height (m, the sea counting as 0) and share of sea of each climate cell, from a
+/// finer terrain.
+fn coarsen(grid: &Grid, terrain: &Grid, elevation: &[f32]) -> (Vec<f64>, Vec<f32>) {
+    let mut land = vec![0.0f64; grid.len()];
+    let mut sea = vec![0.0f32; grid.len()];
+    let mut count = vec![0u32; grid.len()];
+    for (i, &e) in elevation.iter().enumerate() {
+        let c = grid.at(terrain.center(i));
+        land[c] += e.max(0.0) as f64;
+        sea[c] += (e < 0.0) as u32 as f32;
+        count[c] += 1;
+    }
+    for c in 0..grid.len() {
+        let k = count[c].max(1);
+        land[c] /= k as f64;
+        sea[c] /= k as f32;
+    }
+    (land, sea)
+}
+
+/// The terrain's gradient at a cell (rise over run, east and north), from its neighbours.
+fn gradient(grid: &Grid, h: &[f64], i: usize) -> (f64, f64) {
+    let at = |d| grid.neighbour(i, d).map(|n| h[n]);
+    let diff = |a: Option<f64>, b: Option<f64>| match (a, b) {
+        (Some(a), Some(b)) => (a - b) / (2.0 * grid.cell),
+        (Some(a), None) => (a - h[i]) / grid.cell,
+        (None, Some(b)) => (h[i] - b) / grid.cell,
+        (None, None) => 0.0,
+    };
+    (diff(at(0), at(4)), diff(at(2), at(6)))
+}
+
+/// What a cell's air exchanges with the surface: it relaxes towards `target` at `rate`, and
+/// loses a share `loss` of what it holds (both per block travelled at the strongest wind).
+struct Exchange {
+    rate: f64,
+    target: f64,
+    loss: f64,
+}
+
+/// The steady state of a quantity the wind carries (`wind`: east and north, in units of the
+/// strongest) and eddies mix, with each cell's exchange: upwind differences, solved by
+/// Gauss–Seidel sweeps in alternating directions (fast where the wind carries it far).
+fn transport(grid: &Grid, wind: &[(f64, f64)], exchange: impl Fn(usize) -> Exchange) -> Vec<f64> {
+    let n = grid.len();
+    let dx = grid.cell;
+    let d = EDDY_DIFFUSIVITY / (dx * dx);
+    let ex: Vec<Exchange> = (0..n).map(exchange).collect();
+    let mut q: Vec<f64> = ex.iter().map(|e| if e.rate > 0.0 { e.target } else { 0.0 }).collect();
+    let (w, h) = (grid.w, grid.h);
+    for sweep in 0..MAX_SWEEPS {
+        let mut change: f64 = 0.0;
+        let (east, north) = (sweep % 2 == 0, sweep % 4 < 2);
+        for k in 0..h {
+            let y = if north { k } else { h - 1 - k };
+            for j in 0..w {
+                let x = if east { j } else { w - 1 - j };
+                let i = y * w + x;
+                let (u, v) = wind[i];
+                let e = &ex[i];
+                // Upwind neighbours (in X, wrapping; in Y, none past a wall).
+                let upx = if u > 0.0 { (x + w - 1) % w } else { (x + 1) % w };
+                let upy = if v > 0.0 { y.checked_sub(1) } else { (y + 1 < h).then_some(y + 1) };
+                let (ax, ay) = (u.abs() / dx, upy.map_or(0.0, |_| v.abs() / dx));
+                let mut num = ax * q[y * w + upx] + upy.map_or(0.0, |uy| ay * q[uy * w + x]) + e.rate * e.target;
+                let mut den = ax + ay + e.rate + e.loss;
+                for nb in [Some(y * w + (x + 1) % w), Some(y * w + (x + w - 1) % w)]
+                    .into_iter()
+                    .chain([y.checked_sub(1), (y + 1 < h).then_some(y + 1)].map(|r| r.map(|r| r * w + x)))
+                    .flatten()
+                {
+                    num += d * q[nb];
+                    den += d;
                 }
+                let new = if den > 0.0 { num / den } else { q[i] };
+                change = change.max((new - q[i]).abs() / new.abs().max(1e-9));
+                q[i] = new;
             }
         }
-        for (x, o) in out.into_iter().enumerate() {
-            let i = row + x;
-            air[i] = o;
-            precipitation[i] = o.rain as f32;
-            temperature[i] = (band.sea_level_t - LAPSE_RATE * elevation[i].max(0.0) as f64) as f32;
-            swing[i] = (band.sea_swing + (1.0 - o.marine) * (band.land_swing - band.sea_swing)) as f32;
+        if change < TOLERANCE {
+            log::debug!("climate: transport converged in {} sweeps", sweep + 1);
+            break;
         }
     }
-    for _ in 0..MIXING_PASSES {
-        precipitation = blur(grid, &precipitation);
-        swing = blur(grid, &swing);
-    }
-    Climate { temperature, swing, precipitation }
-}
-
-/// The air leaving a cell, and the rain it left there.
-#[derive(Copy, Clone, Default)]
-struct Air {
-    /// Moisture, as the yearly rain it would give at the base rate (mm).
-    moisture: f64,
-    /// The sea's influence (1 over the sea, fading inland).
-    marine: f64,
-    rain: f64,
-}
-
-impl Air {
-    fn add(&mut self, other: Air, share: f64) {
-        self.moisture += other.moisture * share;
-        self.marine += other.marine * share;
-        self.rain += other.rain * share;
-    }
-}
-
-/// Carries air along a row in one direction (`dir` = ±1, east or west), taking in air from the
-/// row upwind (`upwind`: its air and elevation, if any) in proportion to the wind's northward or southward part.
-fn march(band: &Band, elevation: &[f32], upwind: Option<(&[Air], &[f32])>, dir: i64) -> Vec<Air> {
-    let w = elevation.len() as i64;
-    let dx = CELL_SIZE as f64;
-    let total = band.u.abs() + band.v.abs();
-    let across = if upwind.is_some() && total > 0.0 { band.v.abs() / total } else { 0.0 };
-    let along = 1.0 - across;
-    let reach = MOISTURE_LENGTH * band.speed.max(MIN_WIND);
-    let t_at = |x: usize| band.sea_level_t - LAPSE_RATE * elevation[x].max(0.0) as f64;
-    let mut out = vec![Air::default(); elevation.len()];
-
-    // Two laps around the world: the first brings the air to equilibrium, the second records.
-    let start = (0..w).find(|&x| elevation[x as usize] < 0.0).unwrap_or(0);
-    let (mut moisture, mut marine) = (moisture_capacity(t_at(start as usize)), 1.0);
-    for k in 1..=2 * w {
-        let x = (start + k * dir).rem_euclid(w) as usize;
-        let prev = (start + (k - 1) * dir).rem_euclid(w) as usize;
-        let mut e_prev = elevation[prev].max(0.0) as f64;
-        if let Some((up, up_elevation)) = upwind {
-            moisture = along * moisture + across * up[x].moisture;
-            marine = along * marine + across * up[x].marine;
-            e_prev = along * e_prev + across * up_elevation[x].max(0.0) as f64;
-        }
-        let e = elevation[x] as f64;
-        let lift = ((e.max(0.0) - e_prev) / dx).max(0.0);
-        let rain = moisture * band.rising * (1.0 + OROGRAPHIC * lift);
-        moisture -= (rain * dx / reach).min(moisture);
-        if e < 0.0 {
-            moisture += (moisture_capacity(t_at(x)) - moisture) * dx / EVAPORATION_LENGTH;
-            marine += (1.0 - marine) * dx / MARINE_LENGTH;
-        } else {
-            moisture += RECYCLING * rain * dx / reach;
-            marine *= 1.0 - dx / MARINE_LENGTH;
-        }
-        if k > w {
-            out[x] = Air { moisture, marine, rain };
-        }
-    }
-    out
-}
-
-/// One pass of smoothing over the 4 neighbours (air also mixes across the wind).
-fn blur(grid: &Grid, v: &[f32]) -> Vec<f32> {
-    grid.field(|i| {
-        let at = |d| grid.neighbour(i, d).map_or(v[i], |n| v[n]);
-        0.5 * v[i] + 0.125 * (at(0) + at(2) + at(4) + at(6))
-    })
+    q
 }
 
 /// What a latitude's climate starts from.
@@ -199,11 +285,7 @@ struct Band {
     sea_swing: f64,
     land_swing: f64,
     /// Surface wind (east, north), in units of the strongest.
-    u: f64,
-    v: f64,
-    speed: f64,
-    /// The row the wind's northward or southward part comes from, if any.
-    upwind_row: Option<usize>,
+    wind: (f64, f64),
     /// How readily the air rains: more where it rises on a large scale.
     rising: f64,
 }
@@ -217,21 +299,13 @@ impl Band {
         // calm at the equator, at 30° and at 60°. The trades and polar easterlies also blow
         // towards the equator, the westerlies away from it.
         let u = -libm::sin(6.0 * lat.abs());
-        let v = MERIDIONAL_WIND * u * lat.signum();
-        let upwind_row = match v {
-            v if v > 0.0 && y > 0 => Some(y - 1),
-            v if v < 0.0 && y + 1 < grid.h => Some(y + 1),
-            _ => None,
-        };
+        let v = -MERIDIONAL_WIND * libm::sin(6.0 * lat);
         Band {
             sea_level_t: EQUATOR_TEMPERATURE
                 - (EQUATOR_TEMPERATURE - POLE_TEMPERATURE) * libm::pow(deg / 90.0, LATITUDE_EXPONENT),
             sea_swing: SEA_SWING.0 + SEA_SWING.1 * sin2,
             land_swing: LAND_SWING.0 + LAND_SWING.1 * sin2,
-            u,
-            v,
-            speed: libm::sqrt(u * u + v * v),
-            upwind_row,
+            wind: (u, v),
             rising: BASE_RAIN
                 + RISING_BANDS
                     .iter()
@@ -244,26 +318,6 @@ impl Band {
     }
 }
 
-/// The rows in an order where each comes after the row its wind comes from.
-fn row_order(rows: &[Band]) -> Vec<usize> {
-    let upwind = |y: usize| rows[y].upwind_row;
-    let mut done = vec![false; rows.len()];
-    let mut order = Vec::with_capacity(rows.len());
-    for y in 0..rows.len() {
-        let mut chain = vec![y];
-        while let Some(u) = upwind(*chain.last().unwrap()).filter(|&u| !done[u]) {
-            chain.push(u);
-        }
-        for &c in chain.iter().rev() {
-            if !done[c] {
-                done[c] = true;
-                order.push(c);
-            }
-        }
-    }
-    order
-}
-
 /// Potential evapotranspiration at a mean temperature (°C), in mm/yr: how much water the
 /// ground and plants would give off if they had it.
 pub(super) fn evapotranspiration(t: f64) -> f64 {
@@ -274,4 +328,31 @@ pub(super) fn evapotranspiration(t: f64) -> f64 {
 /// mm.
 fn moisture_capacity(t: f64) -> f64 {
     MOISTURE_15C * libm::exp(MOISTURE_PER_DEGREE * (t - 15.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lambda_world::WorldShape;
+
+    #[test]
+    fn windward_slopes_are_wetter_than_their_lee() {
+        // A north–south range across the westerlies, in an ocean.
+        let shape = WorldShape::new(256, 256).unwrap();
+        let terrain = Grid::new(shape, 64).unwrap();
+        let ridge_x = shape.circumference_blocks() as f64 / 2.0;
+        let lat_y = |deg: f64| libm::sin(deg.to_radians()) * shape.max_block_y() as f64;
+        let elevation: Vec<f32> = (0..terrain.len())
+            .map(|i| {
+                let (x, y) = terrain.center(i);
+                let d = (x - ridge_x).abs();
+                if d < 3000.0 && (y - lat_y(45.0)).abs() < 2500.0 { 600.0 - d as f32 * 0.15 } else { -200.0 }
+            })
+            .collect();
+        let c = simulate(&terrain, &elevation);
+        let p = |x: f64| c.grid.sample(&c.precipitation, x, lat_y(45.0));
+        let (windward, lee, sea) = (p(ridge_x - 1500.0), p(ridge_x + 2000.0), p(ridge_x - 15000.0));
+        assert!(windward > 1.5 * sea && lee < 0.7 * windward, "{windward} {lee} {sea}");
+        assert!(c.precipitation.iter().all(|&p| p.is_finite() && p >= 0.0));
+    }
 }

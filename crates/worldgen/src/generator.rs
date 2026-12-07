@@ -1,7 +1,7 @@
 //! The world generator: chunk generation from the planet.
 
 use crate::feature::{self, Placer, Support};
-use crate::model::{Model, Water};
+use crate::model::{Area, Model, Water};
 use crate::planet::{CELL_SIZE, Planet};
 use crate::terrain::{self, Strata};
 use crate::{GENERATOR_VERSION, GenParams, NoPlayerBlocks, PlayerBlocks, WorldGenerator};
@@ -33,6 +33,25 @@ pub struct Surface {
     pub polar: bool,
     /// The ground's top block (under any water).
     pub block: BlockState,
+}
+
+/// The surfaces of a rectangle of block columns (see [`Generator::surfaces`]).
+pub struct Surfaces<'a> {
+    generator: &'a Generator,
+    area: Area<'a>,
+    /// Added to X to bring it into the area's frame.
+    shift: i32,
+}
+
+impl Surfaces<'_> {
+    /// The surface of a column of the rectangle.
+    pub fn get(&self, x: i32, y: i32) -> Surface {
+        let x = x + self.shift;
+        let c = self.area.column(x, y);
+        let g = self.generator;
+        let block = terrain::top_block(&c, x, y, &g.strata, &g.palette);
+        Surface { ground: c.ground, water: c.water, body: c.body, polar: c.polar, block }
+    }
 }
 
 /// The blocks generation uses, resolved by name once, up front: adding content never
@@ -139,10 +158,15 @@ impl Generator {
     /// The surface of a block column as the terrain pass makes it (for tools such as the map
     /// viewer; features such as trees aren't included).
     pub fn surface(&self, x: i32, y: i32) -> Surface {
-        let x = self.model.params().shape.wrap_block_x(x);
-        let c = self.model.column(x, y);
-        let block = terrain::top_block(&c, x, y, &self.strata, &self.palette);
-        Surface { ground: c.ground, water: c.water, body: c.body, polar: c.polar, block }
+        self.surfaces(x, y, x + 1, y + 1).get(x, y)
+    }
+
+    /// The surfaces of the block columns from `(x0, y0)` up to `(x1, y1)` (the end excluded),
+    /// read together: far cheaper per column than [`surface`](Self::surface) for many
+    /// columns. X needn't be canonical.
+    pub fn surfaces(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> Surfaces<'_> {
+        let shift = self.model.params().shape.wrap_block_x(x0) - x0;
+        Surfaces { generator: self, area: self.model.area(x0 + shift, y0, x1 + shift, y1), shift }
     }
 
     /// The column with the terrain pass only (golden tests check it separately: it is frozen).

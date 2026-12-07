@@ -2,7 +2,6 @@
 //! points (priority flood, Barnes et al. 2014) and each cell draining down the steepest slope
 //! of the water's surface. Erosion and drainage share it.
 
-use super::CELL_SIZE;
 use super::grid::{Grid, STEP};
 use crate::rng::mix;
 use std::cmp::Reverse;
@@ -17,6 +16,8 @@ pub(super) const FLOODED: f64 = 0.05;
 /// Sea at least this deep (m) is open ocean, where drainage ends; shallower sea cut off from
 /// it is an inland depression.
 const OCEAN_DEPTH: f64 = 20.0;
+/// Sea level, in metres: the present one.
+pub(super) const SEA_LEVEL: f64 = 0.0;
 
 /// The drainage tree.
 pub(super) struct Flow {
@@ -27,29 +28,32 @@ pub(super) struct Flow {
     pub distance: Vec<f64>,
     /// The land's cells from the coasts up: every cell comes after its receiver.
     pub order: Vec<u32>,
-    /// The water's surface: the ground, or a filled depression's level; 0 at sea.
+    /// The water's surface: the ground, or a filled depression's level; the sea level at sea.
     pub water: Vec<f64>,
     /// Whether a cell is ocean (or sea connected to it). It is fixed when the tree is made: the
     /// sea only ever silts up to below its level.
     pub ocean: Vec<bool>,
+    /// Sea level, in metres.
+    pub sea_level: f64,
     /// Ocean cells next to land: where the flood starts.
     coast: Vec<u32>,
     done: Vec<bool>,
 }
 
 impl Flow {
-    /// The drainage tree for a terrain; [`route`](Self::route) sends the water.
-    pub fn new(grid: &Grid, h: &[f64]) -> Self {
+    /// The drainage tree for a terrain, with the sea at `sea_level` (m); [`route`](Self::route)
+    /// sends the water.
+    pub fn new(grid: &Grid, h: &[f64], sea_level: f64) -> Self {
         let n = grid.len();
         // The ocean: sea connected to deep water.
         let mut ocean = vec![false; n];
-        let mut queue: VecDeque<usize> = (0..n).filter(|&i| h[i] < -OCEAN_DEPTH).collect();
+        let mut queue: VecDeque<usize> = (0..n).filter(|&i| h[i] < sea_level - OCEAN_DEPTH).collect();
         for &i in &queue {
             ocean[i] = true;
         }
         while let Some(i) = queue.pop_front() {
             for (_, nb) in grid.neighbours(i) {
-                if !ocean[nb] && h[nb] < 0.0 {
+                if !ocean[nb] && h[nb] < sea_level {
                     ocean[nb] = true;
                     queue.push_back(nb);
                 }
@@ -61,8 +65,9 @@ impl Flow {
             receiver: (0..n as u32).collect(),
             distance: vec![1.0; n],
             order: Vec::with_capacity(n),
-            water: vec![0.0; n],
+            water: vec![sea_level; n],
             ocean,
+            sea_level,
             coast,
             done: vec![false; n],
         }
@@ -77,7 +82,7 @@ impl Flow {
     pub fn route(&mut self, grid: &Grid, h: &[f64], salt: u64) {
         self.order.clear();
         self.done.copy_from_slice(&self.ocean);
-        let mut heap: BinaryHeap<_> = self.coast.iter().map(|&i| Reverse((order_key(0.0), i))).collect();
+        let mut heap: BinaryHeap<_> = self.coast.iter().map(|&i| Reverse((order_key(self.sea_level), i))).collect();
         // A world without ocean drains to its lowest cell.
         if heap.is_empty() {
             let low = (0..h.len()).min_by(|&a, &b| h[a].total_cmp(&h[b])).unwrap_or(0);
@@ -115,7 +120,7 @@ impl Flow {
                 let mut pick = (mix(salt ^ mix(i as u64)) >> 11) as f64 / (1u64 << 53) as f64 * total;
                 let (mut receiver, mut distance) = (i as u32, 1.0);
                 for &(nb, d, slope) in &down[..count] {
-                    (receiver, distance) = (nb as u32, STEP[d] as f64 * CELL_SIZE as f64);
+                    (receiver, distance) = (nb as u32, STEP[d] as f64 * grid.cell);
                     pick -= slope;
                     if pick < 0.0 {
                         break;
@@ -157,9 +162,9 @@ mod tests {
 
     #[test]
     fn every_cell_drains_to_the_sea_through_filled_pits() {
-        let grid = Grid::new(WorldShape::new(16, 8).unwrap(), 16, 8);
+        let grid = Grid::new(WorldShape::new(16, 8).unwrap(), 32).unwrap();
         let h = terrain(&grid);
-        let mut flow = Flow::new(&grid, &h);
+        let mut flow = Flow::new(&grid, &h, SEA_LEVEL);
         flow.route(&grid, &h, 1);
         let mut seen = vec![false; grid.len()];
         for &i in &flow.order {

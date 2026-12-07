@@ -25,6 +25,9 @@ pub struct Cell {
     /// The neighbour the cell's water drains to, as an offset in cells; none at the sea and at
     /// a closed lake's lowest point.
     pub flow: Option<(i32, i32)>,
+    /// The neighbour a distributary leaves its river from into this cell (on a delta), as an
+    /// offset in cells.
+    pub source: Option<(i32, i32)>,
     /// Discharge leaving the cell, in m³/s.
     pub discharge: f32,
     /// Where a river crosses the cell (if it carries one), as an offset from its centre in
@@ -74,6 +77,23 @@ pub enum Rock {
     Rift,
     /// A granite batholith, exposed in a mountain belt or a shield.
     Granite,
+    /// Basalt of shield volcanoes, over hotspots.
+    Basalt,
+}
+
+impl Rock {
+    /// How easily rivers wear the rock down, relative to an average rock's: hard crystalline
+    /// rock resists, soft sediments give way (the stream-power law's erodibility varies about
+    /// tenfold between them on Earth).
+    pub(crate) fn erodibility(self) -> f64 {
+        match self {
+            Rock::Granite | Rock::Shield | Rock::Metamorphic => 0.5,
+            Rock::Basalt | Rock::Volcanic | Rock::OceanCrust => 0.7,
+            Rock::OldOrogen | Rock::FoldBelt => 1.0,
+            Rock::Rift => 1.2,
+            Rock::Platform | Rock::Basin => 1.6,
+        }
+    }
 }
 
 /// Soils (the main soil orders).

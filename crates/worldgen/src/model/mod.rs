@@ -14,7 +14,7 @@ mod water;
 
 use crate::GenParams;
 use crate::noise::Fbm2;
-use crate::planet::{CELL_SIZE, Cell, Course, Planet, Rock, Soil, course};
+use crate::planet::{CELL_SIZE, Cell, Planet, Rock, Soil, courses};
 use crate::rng::Stream;
 use lambda_world::ChunkPos;
 use lambda_world::coords::{CHUNK_SIZE, MAX_Z, MIN_Z};
@@ -99,40 +99,39 @@ impl Model {
 
     /// What the column at a block position is like.
     pub fn column(&self, x: i32, y: i32) -> Column {
-        let cells = |cx, cy| self.cell(cx, cy);
-        self.column_from(x, y, &cells, &|cx, cy| course(cx, cy, &cells))
+        self.area(x, y, x + 1, y + 1).column(x, y)
     }
 
-    /// Every column of a chunk, row by row (the same as [`column`](Self::column) gives, but
-    /// reading each planet cell once).
+    /// Every column of a chunk, row by row (the same as [`column`](Self::column) gives).
     pub fn columns(&self, pos: ChunkPos) -> Vec<Column> {
-        let origin = pos.origin(0);
-        let cell = CELL_SIZE as i64;
-        // The cells any column of the chunk reads: the courses of rivers up to two cells away,
-        // which read up to two more (the cells after next downstream).
-        // (Cell coordinates count from the south wall.)
-        let south = self.params.shape.min_block_y() as i64;
-        let reach = 2 * water::RIVER_SEARCH;
-        let (x0, y0) = ((origin.x as i64).div_euclid(cell) - reach, (origin.y as i64 - south).div_euclid(cell) - reach);
-        let span = (CHUNK_SIZE as i64 + cell - 1) / cell + 1 + 2 * reach;
-        let patch: Vec<Cell> = (0..span * span).map(|k| self.cell(x0 + k % span, y0 + k / span)).collect();
-        let index = |cx: i64, cy: i64| {
-            let (dx, dy) = (cx - x0, cy - y0);
-            debug_assert!((0..span).contains(&dx) && (0..span).contains(&dy), "outside the patch");
-            (dy * span + dx) as usize
-        };
-        let lookup = |cx: i64, cy: i64| patch[index(cx, cy)];
-        // Each course once (those near enough to the chunk's columns).
-        let near = |d: i64| (reach - water::RIVER_SEARCH..span - reach + water::RIVER_SEARCH).contains(&d);
-        let courses: Vec<Option<Course>> = (0..span * span)
-            .map(|k| {
-                (near(k % span) && near(k / span)).then(|| course(x0 + k % span, y0 + k / span, &lookup)).flatten()
-            })
-            .collect();
+        let o = pos.origin(0);
+        let area = self.area(o.x, o.y, o.x + CHUNK_SIZE, o.y + CHUNK_SIZE);
         (0..CHUNK_SIZE)
             .flat_map(|ly| (0..CHUNK_SIZE).map(move |lx| (lx, ly)))
-            .map(|(lx, ly)| self.column_from(origin.x + lx, origin.y + ly, &lookup, &|cx, cy| courses[index(cx, cy)]))
+            .map(|(lx, ly)| area.column(o.x + lx, o.y + ly))
             .collect()
+    }
+
+    /// The columns from `(x0, y0)` up to `(x1, y1)` (blocks, the end excluded; X needn't be
+    /// canonical, but the columns asked of the area must use the same frame), with the planet
+    /// cells and river courses they need read once: far cheaper per column than
+    /// [`column`](Self::column) for many columns.
+    pub fn area(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> Area<'_> {
+        // The columns, in a frame where cell (0, 0)'s corner is the origin.
+        let south = self.params.shape.min_block_y() as i64;
+        let (bx0, by0, bx1, by1) = (x0 as i64, y0 as i64 - south, x1 as i64 - 1, y1 as i64 - 1 - south);
+        // The cells they read: those the river search reads, and their own.
+        let reads = |lo: i64, hi: i64| {
+            let (a, b) = water::cells_read(lo, hi);
+            let (c, d) = own_cells_read(lo, hi);
+            (a.min(c), b.max(d))
+        };
+        let ((cx0, cx1), (cy0, cy1)) = (reads(bx0, bx1), reads(by0, by1));
+        let (w, h) = (cx1 - cx0 + 1, cy1 - cy0 + 1);
+        let patch = (0..w * h).map(|k| self.cell(cx0 + k % w, cy0 + k / w)).collect();
+        let mut area = Area { model: self, x0: cx0, y0: cy0, w, h, patch, rivers: water::Nearby::default() };
+        area.rivers = water::Nearby::around(bx0, by0, bx1, by1, &|cx, cy| courses(cx, cy, &|x, y| area.cell(x, y)));
+        area
     }
 
     /// The planet cell at cell coordinates, wrapping in X and clamped at the walls.
@@ -141,17 +140,19 @@ impl Model {
         self.planet.cell(cx.rem_euclid(w as i64) as usize, cy.clamp(0, h as i64 - 1) as usize)
     }
 
-    /// A column, reading cells and river courses (by cell coordinates, not wrapped) through
-    /// `cells` and `courses`.
-    fn column_from(&self, x: i32, y: i32, cells: &dyn Fn(i64, i64) -> Cell, courses: &water::Courses) -> Column {
+    /// A column, reading cells (by cell coordinates, not wrapped) through `cells`, near the
+    /// river courses `rivers`.
+    fn column_from(&self, x: i32, y: i32, cells: &dyn Fn(i64, i64) -> Cell, rivers: &water::Nearby) -> Column {
         let shape = self.params.shape;
         let polar = y < shape.min_block_y() + POLAR_WALL_WIDTH || y >= shape.max_block_y() - POLAR_WALL_WIDTH;
         // Block centres, in a frame where cell (0, 0)'s corner is the origin.
         let (fx, fy) = (x as f64 + 0.5, (y - shape.min_block_y()) as f64 + 0.5);
-        let relief = relief::Relief::at(fx, fy, cells, &self.detail, (x, y));
+        let river = rivers.nearest(fx, fy);
+        let detail = river.as_ref().map_or(1.0, |r| r.detail());
+        let relief = relief::Relief::at(fx, fy, cells, &self.detail, detail, (x, y));
         let (wx, wy) = (x as f64 + 0.5, y as f64 + 0.5);
         let threshold = (0.5 + 0.5 * self.blend.get(wx, wy)).clamp(0.0, 1.0);
-        let water = water::at(fx, fy, relief.height, threshold, cells, courses);
+        let water = water::at(fx, fy, relief.height, threshold, cells, river.as_ref());
         let ground = (water.ground.round() as i32).clamp(MIN_Z + HEIGHT_MARGIN, MAX_Z - HEIGHT_MARGIN);
 
         // Rock and soil from the cells around, blended irregularly: at a wandering position,
@@ -175,6 +176,46 @@ impl Model {
             polar,
         }
     }
+}
+
+/// The planet's cells and river courses around a rectangle of block columns, read once: all
+/// that the columns in it need (see [`Model::area`]).
+pub(crate) struct Area<'a> {
+    model: &'a Model,
+    /// The first cell of the patch (cell coordinates from the south wall, X unwrapped) and the
+    /// patch's size, in cells.
+    x0: i64,
+    y0: i64,
+    w: i64,
+    h: i64,
+    patch: Vec<Cell>,
+    rivers: water::Nearby,
+}
+
+impl Area<'_> {
+    /// What a column of the area is like.
+    pub fn column(&self, x: i32, y: i32) -> Column {
+        self.model.column_from(x, y, &|cx, cy| self.cell(cx, cy), &self.rivers)
+    }
+
+    fn cell(&self, cx: i64, cy: i64) -> Cell {
+        let (dx, dy) = (cx - self.x0, cy - self.y0);
+        // A read outside would take another cell's data: the reach of every reader must be
+        // counted in `Model::area`.
+        assert!((0..self.w).contains(&dx) && (0..self.h).contains(&dy), "cell {cx}, {cy} outside the area");
+        self.patch[(dy * self.w + dx) as usize]
+    }
+}
+
+/// The cells (the first and the last, along one axis) a column reads itself, for the columns
+/// from `lo` to `hi` (blocks, from cell (0, 0)'s corner, both included): the 4 × 4 the relief
+/// is interpolated from and the standing water looks at, and the 2 × 2 its rock and soil are
+/// blended from at its wandering position.
+fn own_cells_read(lo: i64, hi: i64) -> (i64, i64) {
+    let cell = |v: f64| (v / CELL_SIZE as f64).floor() as i64;
+    // Wandering noise stays within ±1; the blend reads from half a cell back to one ahead.
+    let reach = (BOUNDARY_WANDER / CELL_SIZE as f64).ceil() + 2.0;
+    (cell(lo as f64) - reach as i64, cell(hi as f64) + reach as i64)
 }
 
 /// The cell whose share of the bilinear interpolation at `(fx, fy)` covers `threshold` (0–1),

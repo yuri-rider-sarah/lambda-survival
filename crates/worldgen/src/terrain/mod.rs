@@ -137,8 +137,10 @@ fn surface(c: &Column, b: &Palette) -> (BlockState, BlockState, i32) {
         return (b.sand, b.sand, 4);
     }
     match c.soil {
+        // The dry edge of the sea or a lake (whose cells have no soil): its shore.
+        Soil::None => (b.sand, b.sand, 4),
         // No soil: the rock shows.
-        Soil::None | Soil::Rocky => (b.rock, b.rock, 0),
+        Soil::Rocky => (b.rock, b.rock, 0),
         Soil::Desert if c.slope < DUNE_SLOPE => (b.sand, b.sand, 4),
         Soil::Desert if c.slope < DESERT_ROCK_SLOPE => (b.gravel, b.gravel, 1),
         Soil::Desert => (b.rock, b.rock, 0),

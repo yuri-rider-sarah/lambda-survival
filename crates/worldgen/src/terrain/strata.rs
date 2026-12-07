@@ -98,7 +98,7 @@ impl Strata {
     /// The basement below every province's own rocks.
     pub(super) fn basement(&self, rock: Rock, b: &Palette) -> BlockState {
         match rock {
-            Rock::OceanCrust => b.basalt,
+            Rock::OceanCrust | Rock::Basalt => b.basalt,
             _ => b.rock,
         }
     }
@@ -115,7 +115,7 @@ impl Strata {
             options[(h % options.len() as u64) as usize]
         };
         match c.rock {
-            Rock::OceanCrust | Rock::Rift => b.basalt,
+            Rock::OceanCrust | Rock::Rift | Rock::Basalt => b.basalt,
             Rock::Volcanic => pick(&[b.andesite, b.andesite, b.andesite, b.basalt]),
             Rock::Granite => b.rock,
             Rock::Platform => pick(&[b.sandstone, b.limestone, b.limestone, b.shale]),

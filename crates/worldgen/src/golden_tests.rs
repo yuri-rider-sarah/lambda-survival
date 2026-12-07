@@ -4,7 +4,8 @@
 //! `golden.ron` lists, for each generator version, a hash of the terrain pass alone and of
 //! complete columns, for a fixed seed, world and set of chunks. The latest entry must be for
 //! [`GENERATOR_VERSION`] and match the current output, and [`OLDEST_COMPATIBLE`] must be the
-//! latest version whose terrain differs from the version before.
+//! latest version whose terrain differs from the version before, unless that entry declares
+//! the change upgradable (`upgradable: true`).
 
 use crate::planet::Planet;
 use crate::rng::fnv1a;
@@ -21,12 +22,15 @@ struct Entry {
     version: u32,
     terrain: u64,
     full: u64,
+    /// Whether worlds of the version before upgrade to this one, though its terrain changed.
+    #[serde(default)]
+    upgradable: bool,
 }
 
-const SEED: u64 = 1;
+const SEED: u64 = 2;
 
 /// Chunks of the golden world: the origin, both sides of the X seam, the south wall, open
-/// sea, and land with rivers on both continents.
+/// sea, land with rivers, and rivers entering lakes.
 const CHUNKS: [(i32, i32); 16] = [
     (0, 0),
     (511, 0),
@@ -35,11 +39,11 @@ const CHUNKS: [(i32, i32); 16] = [
     (200, 0),
     (420, 0),
     (440, -60),
-    (460, 40),
-    (462, 60),
-    (458, 50),
-    (485, -20),
-    (490, -40),
+    (55, -123),
+    (53, -121),
+    (75, -47),
+    (370, 86),
+    (2, 119),
     (15, -25),
     (20, -23),
     (400, -103),
@@ -95,7 +99,10 @@ fn output_matches_the_versions() {
     let terrain_changed = entries
         .windows(2)
         .rev()
-        .find(|pair| pair[0].terrain != pair[1].terrain)
+        .find(|pair| pair[0].terrain != pair[1].terrain && !pair[1].upgradable)
         .map_or(entries[0].version, |pair| pair[1].version);
-    assert_eq!(OLDEST_COMPATIBLE, terrain_changed, "OLDEST_COMPATIBLE must be the version whose terrain last changed");
+    assert_eq!(
+        OLDEST_COMPATIBLE, terrain_changed,
+        "OLDEST_COMPATIBLE must be the version whose terrain last changed (but for changes declared upgradable)"
+    );
 }

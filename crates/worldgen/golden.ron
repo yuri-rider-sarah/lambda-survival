@@ -2,6 +2,8 @@
 // Append-only: one entry per GENERATOR_VERSION, never edit an old one.
 //   terrain: hash of the terrain pass alone (frozen: a change means OLDEST_COMPATIBLE = version)
 //   full:    hash of complete columns
+//   upgradable: (optional) the terrain changed, but so little that worlds of the version
+//               before upgrade to this one (OLDEST_COMPATIBLE stays)
 [
     (version: 1, terrain: 0x70187eb55f6f1a61, full: 0xa1685d0673bd36e1),
     // The planet simulation and the terrain from it. From here on the golden world is
@@ -11,4 +13,17 @@
     // rivers follow smooth curves. From here on the golden world is 512 × 256 chunks (seed 1),
     // whose chunks include rivers.
     (version: 3, terrain: 0x765a7eeac7c949ac, full: 0xad0f9e8e9600a488),
+    // The planet on 16-block cells, with tectonics and climate on coarser grids of their own;
+    // mountain belts rise and erode (multigrid), the sea stood lower through erosion; waves
+    // shape coasts; deltas with distributaries; rivers scaled; valleys at block level. The
+    // golden chunks with rivers changed with it.
+    (version: 4, terrain: 0xf9b4bb95d517cc0e, full: 0x44348cabce4063da),
+    // Island arcs stand near sea level and rise, back-arc basins split arcs off continents,
+    // terranes have outlines of their own; rivers carry on into the sea and lakes, and ground
+    // under standing water lies at least a block below it.
+    (version: 5, terrain: 0x980e471e73b09ba3, full: 0xd8291dbe0966b8ff),
+    // Ground under lakes and the sea isn't raised beside rivers (only lake and sea floors
+    // beside river channels change: upgradable). From here on the golden world has seed 2
+    // (seed 1's has no lakes), and its chunks include rivers entering lakes.
+    (version: 6, terrain: 0x8938a2e912479f97, full: 0x015b809398f63979, upgradable: true),
 ]

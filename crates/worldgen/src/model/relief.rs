@@ -7,18 +7,19 @@ use crate::noise::Fbm2;
 use crate::planet::{CELL_SIZE, Cell};
 use crate::rng::Stream;
 
-/// Wavelength of the largest terrain detail, in blocks.
-const DETAIL_WAVELENGTH: f64 = 96.0;
+/// Wavelength of the largest terrain detail, in blocks (the planet's cells resolve larger
+/// landforms).
+const DETAIL_WAVELENGTH: f64 = 48.0;
 /// Octaves of the terrain detail.
-const DETAIL_OCTAVES: u32 = 4;
+const DETAIL_OCTAVES: u32 = 3;
 /// Amplitude ratio between successive octaves of the terrain detail.
 const DETAIL_GAIN: f64 = 0.5;
 /// Amplitude of the terrain detail on flat ground, in metres.
-const DETAIL_FLAT: f64 = 3.0;
+const DETAIL_FLAT: f64 = 1.5;
 /// Extra amplitude of the terrain detail per unit of slope, in metres.
-const DETAIL_PER_SLOPE: f64 = 40.0;
+const DETAIL_PER_SLOPE: f64 = 16.0;
 /// Most amplitude the terrain detail has, in metres.
-const DETAIL_MAX: f64 = 24.0;
+const DETAIL_MAX: f64 = 8.0;
 /// Under the sea, the detail's amplitude is at most this share of the depth.
 const SUBMARINE_DETAIL: f64 = 0.5;
 /// Slope at which the detail is all ridges and gullies (folded noise) rather than rounded.
@@ -39,8 +40,15 @@ pub(super) struct Relief {
 
 impl Relief {
     /// The relief at `(fx, fy)` (blocks, from cell (0, 0)'s corner), for the block column
-    /// `block`.
-    pub fn at(fx: f64, fy: f64, cells: &dyn Fn(i64, i64) -> Cell, detail: &Fbm2, block: (i32, i32)) -> Relief {
+    /// `block`, with `share` (0–1) of its detail.
+    pub fn at(
+        fx: f64,
+        fy: f64,
+        cells: &dyn Fn(i64, i64) -> Cell,
+        detail: &Fbm2,
+        share: f64,
+        block: (i32, i32),
+    ) -> Relief {
         let size = CELL_SIZE as f64;
         let (gx, gy) = (fx / size - 0.5, fy / size - 0.5);
         let (x0, y0) = (gx.floor(), gy.floor());
@@ -68,7 +76,7 @@ impl Relief {
         let (dx, dy) = (catmull_rom(rows_dx, ty) / size, catmull_rom_slope(rows, ty) / size);
         let slope = libm::sqrt(dx * dx + dy * dy);
         // Under the sea, the detail stays well below the surface: coasts are the planet's.
-        let mut amplitude = (DETAIL_FLAT + DETAIL_PER_SLOPE * slope).min(DETAIL_MAX);
+        let mut amplitude = (DETAIL_FLAT + DETAIL_PER_SLOPE * slope).min(DETAIL_MAX) * share;
         if height < 0.0 {
             amplitude = amplitude.min(-height * SUBMARINE_DETAIL);
         }

@@ -29,7 +29,7 @@ Pillars:
 - The world is a **cylinder**: X wraps around (east–west), and Y is bounded by impassable polar
   ice walls.
 - Height range: **−512 ≤ z < 1024** (fixed, 1536 blocks; 1 block = 1 m, sea level z = 0).
-  Peaks reach about 900 m, enough for alpine and snow zones at mid latitudes; ocean floors go
+  The highest peaks reach about 600–750 m (most ranges 200–500 m), leaving room above; ocean floors go
   down to about −300, with crust below for mining. Air and deep stone sections are uniform, so
   the height costs little to store or send. (Lighting a column starts its sky light below the
   highest non-air section, and takes in light from its neighbours only where it can raise
@@ -54,7 +54,7 @@ Pillars:
 - The client renders relative to the camera using wrapped deltas, so the seam is invisible.
 - Entity positions are `f64`. Rendering uses camera-relative `f32`.
 - Procedural noise must be periodic in X with period W (periodic lattice noise).
-- Continent-scale generation data comes from a planet simulation on a grid of chunk-sized
+- Continent-scale generation data comes from a planet simulation on a grid of 16-block
   cells, run once at world creation and stored (§7). Blocks are generated lazily, per chunk.
 
 ## 3. Architecture
@@ -166,71 +166,107 @@ are first needed.
   climate bands by latitude. Distances that belong to that geometry are Earth's shrunk by the
   ratio of the circumferences (about 1/611): the age of the ocean floor from its distance to
   a ridge, how far wind carries moisture.
-- Tectonic landforms (mountain belts, arcs, rifts, shelves) are not shrunk that far: they are
-  a few kilometres wide and at most about 1 km high, so that erosion at real scale can shape
-  them and they fit the height range. Their sizes are their own constants. Ocean depths are
-  Earth's compressed (to −150 … −350 m).
+- Tectonic landforms (mountain belts, arcs, rifts, shelves, volcanoes) are not shrunk that
+  far: they are a few kilometres wide and some hundreds of metres high, so that erosion at real
+  scale can shape them and they fit the height range. Their sizes are their own constants.
+  Ocean depths are Earth's compressed (to −150 … −350 m).
+- **Rivers carry the flow of catchments 100 times their own** (`RIVER_SCALE`). Real runoff
+  from the tiny planet's catchments would make creeks of all its rivers: its whole land gives
+  off a few m³/s. Rivers stand for those of larger catchments, as mountains stand for larger
+  mountains. Every gain and loss of water is scaled alike (lakes' evaporation too, so lakes
+  balance as unscaled), and so is the sediment rivers carry to their deltas.
 - Sea level is z = 0.
 
 ### Planet simulation
 
-A simulation of the whole planet on a grid of 32-block cells (2048 × 1024 cells, about 2 M,
-for the default world; the cell size is its own constant, not tied to the chunk size). It runs
-once at world creation (about 15 s for the default world) and its result is **stored in the
-world** (`planet.bin`, §6). Code: `lambda_worldgen::planet`.
+A simulation of the whole planet, run once at world creation (about 35 s for the default
+world, on 4 cores) and **stored in the world** (`planet.bin`, §6). Code:
+`lambda_worldgen::planet`. Each stage runs at the resolution it needs, on its own grid
+(`Grid`, which resamples between them):
+
+- the **planet's grid** of 16-block cells (4096 × 2048, about 8 M cells, for the default
+  world), on which the relief, rivers, soils and ores are worked out and stored; the cell
+  size is its own constant (`CELL_SIZE`), not tied to the chunk size. Generating the whole
+  surface at block resolution is out of reach: the default world has 2 G columns, whose
+  heights alone take 4 GB, and erosion at that size would need tens of GB of memory;
+- a **tectonic grid** of 64-block cells: plates and boundaries, whose landforms are
+  kilometres wide;
+- a **climate grid** of 256-block cells: climate varies over kilometres.
 
 - **Everything it produces is stored and frozen.** Nothing is recomputed from it later, so
   biomes and ore regions never shift under existing worlds. The layers are stored as
   fixed-point integers (heights in decimetres, temperatures in hundredths of a degree,
-  discharge in tenths of a litre per second …), so a freshly simulated planet and one read back
-  are identical; about 10 MB for the default world.
+  discharge in thousandths of a cubic metre per second …), so a freshly simulated planet and
+  one read back are identical; about 30 MB compressed (170 MB in memory) for the default
+  world. The climate is stored on its own grid, as the temperature at sea level: a cell's
+  temperature is that less the lapse rate times its height.
 - Because the result is stored, the simulation itself needn't be bit-identical across
   platforms: it runs in parallel. Chunk generation, which reads it, must be.
 - Stages:
-  1. **Tectonics** (kinematic). Continents are assembled from terranes grown from seeds around
-     well-spread continent centres; where terranes meet, an old collision left a worn mountain
-     belt (a suture), lower the older it is. Plates are grown from a seed on each continent
-     (so most boundaries run through oceans and along margins) and more in the oceans, and
-     given motions. Each boundary converges, diverges or slides, and builds by the crust on
-     either side: continental collision → high belts (metamorphic core, fold belts, foreland
-     basins); subduction → trench and volcanic arc (an island arc over oceanic crust);
-     continental rift → graben with shoulders and basalt; oceanic ridge → floor deepening
-     with its age (half-space cooling). Landforms are profiles of the distance to their
-     boundary, within the plate. Shields, platforms and granite batholiths fill in the rock
-     provinces.
+  1. **Tectonics** (kinematic). Continents are assembled from terranes grown from seeds spread
+     around well-spread centres, each within an elongated outline of its own (so a continent
+     of several has peninsulas and gulfs); where terranes meet, an old collision
+     left a worn mountain belt (a suture), lower the older it is. Microcontinents (slivers) lie
+     in the oceans as banks just under the sea, with islands where their relief rises above
+     it. Plates are grown from a seed on each continent (so most boundaries run through
+     oceans and along margins) and more in the oceans, and given motions. Each boundary
+     converges, diverges or slides, and builds by the crust on either side: continental
+     collision → a mountain belt (metamorphic core, fold belts, foreland basins); subduction
+     → trench and volcanic arc: over oceanic crust its crest stands near sea level, higher
+     and lower along it, and its high segments rise, so it is a chain of mountainous islands
+     (the Philippines); half of the trenches retreat, opening a back-arc basin behind the
+     arc, which splits a continental margin's arc off as an island arc (Japan); continental rift → graben
+     with shoulders and basalt; oceanic ridge → floor deepening with its age (half-space
+     cooling, smoothed across plate boundaries, where the age is worked out per plate).
+     Landforms are profiles of the distance to their boundary, within the plate.
+     **Mountain belts are a rate of uplift, not a height**: erosion decides how high they
+     stand (it varies along each belt's strike, giving massifs and passes). **Volcanoes**
+     are cones at their own scale: arcs are rows of separate stratovolcanoes; hotspots leave
+     chains of shield volcanoes along their plate's motion, older and lower down the chain
+     (with rift zones that make their islands lobed), and volcanic fields on continents.
+     Shields, platforms and granite batholiths fill in the rock provinces.
   2. **Crust → level**: shelves, slopes and the rise of continents' interiors give the level
      each cell's crust stands at.
   3. **Climate, first pass**: sea-level temperature by latitude (fitted to Earth's zonal
-     means), with the standard lapse rate; prevailing winds by latitude band (trades,
-     westerlies, polar easterlies, with their north–south parts), along which air takes up
-     moisture over the sea (Clausius–Clapeyron) and rains it out, more where air rises on a
-     large scale (tropics, storm tracks) and much more up windward slopes, leaving rain
-     shadows; seasonal swing growing with latitude and away from the sea.
+     means), with the standard lapse rate. Precipitation is the steady state of moisture
+     transport: prevailing winds by latitude band (trades, westerlies, polar easterlies, with
+     their north–south parts, varying smoothly with latitude), eddy diffusion, uptake over
+     the sea (Clausius–Clapeyron), rain-out, more where air rises on a large scale (tropics,
+     storm tracks) and up to 4 times more where the wind climbs the terrain (less where it
+     descends), and part of the rain on land recycled. Solved by Gauss–Seidel sweeps of an
+     upwind scheme. Seasonal swing grows with latitude and downwind of land.
   4. **Erosion**: the land rises as a block (0.5 mm/yr) up to its crust's level (which is
-     given some roughness, as real crust has), while rivers cut it down (stream-power law,
-     implicit O(n) solver over a drainage tree from priority flood), slopes creep (diffusion)
-     and fail in landslides beyond a critical slope, for 5 Myr. Rivers cut their networks
-     back from the coasts as the land rises, so they branch. The drainage area spreads over
-     every way downhill in proportion to the slope (multiple flow directions), and each cell's
-     receiver is chosen among the ways downhill at random, weighted by slope (Rho8): always
-     following the steepest neighbour concentrates water into lines one cell wide and runs it
-     straight along the grid, which carved parallel diagonal gullies. Sediment builds deltas
-     at the mouths; it passes through lakes (filling them flat would leave the drainage
-     nothing but the grid to follow).
+     given roughness, more near sea level, so coasts wind), active belts keep rising, and
+     rivers cut it down (stream-power law, implicit O(n) solver over a drainage tree from
+     priority flood, erodibility by rock: hard crystalline rock stands as peaks, soft
+     sediments wear down), slopes creep (diffusion) and fail in landslides beyond a critical
+     slope, for 5 Myr: 4 Myr on 32-block cells, where the large networks organise cheaply,
+     then 1 Myr on the planet's grid, which carves the small valleys. The drainage area
+     spreads over every way downhill in proportion to the slope (multiple flow directions),
+     and each cell's receiver is chosen among the ways downhill at random, weighted by slope
+     (Rho8). **The sea stands 30 m lower** (an ice age's), so rivers cut their valleys across
+     today's shelf; eroded sediment leaves the land.
   5. **Climate, final pass** on the eroded terrain.
-  6. **Drainage**: runoff from Budyko's curve; depressions at least 3 m deep hold lakes,
+  6. **Drainage**: the sea at today's level drowns the valleys' mouths (inlets) and coastal
+     hills (islands); **waves** cut back low exposed headlands and fill sheltered inlet heads
+     (so coasts lose the teeth of every drowned gully, not their bays); **deltas** are built
+     at the river mouths from the sediment rivers brought since the sea's rise (a plain
+     sloping from the mouth to a lobed shore, and a delta front below), drowned valleys
+     filling first; runoff from Budyko's curve; depressions at least 3 m deep hold lakes,
      shallower ones are silted up into flats; a lake that evaporates more than flows in
-     shrinks until it balances and closes (salt); discharge accumulated down the tree; river
-     courses smoothed through the cells, wandering from their centres so they wind.
+     shrinks until it balances and closes (salt); discharge accumulated down the tree;
+     larger rivers split into **distributaries** across their deltas (each down the steepest
+     way, cut into the plain, with a share of the discharge); river courses smoothed through
+     the cells, wandering from their centres so they wind.
   7. **Soils** by rules from climate, slope and sediment (tundra, desert, alluvium, peat,
      laterite, chernozem, savanna, podzol, brown earth, thin rocky soil), and **ore
      provinces** from geology (tin around batholiths, porphyry copper in arcs, banded iron in
      shields, bog iron in peat, coal in foreland basins, placer gold downstream of mountain
      rock, salt in dry closed basins).
-- Climate is stored as the annual mean temperature, its seasonal swing (the phase follows
-  the hemisphere) and the yearly precipitation. Seasonal rain and weather come later.
-- Each cell stores its river's course point, flow direction and discharge, so channels meet
-  exactly across chunk borders.
+- Climate is stored as the annual mean temperature at sea level, its seasonal swing (the phase
+  follows the hemisphere) and the yearly precipitation. Seasonal rain and weather come later.
+- Each cell stores its river's course point, flow direction, discharge, and where a
+  distributary enters it from, so channels meet exactly across chunk borders.
 - `--layer` in the map viewer shows each layer; `--probe x,y` prints a cell.
 
 ### Chunk generation
@@ -238,11 +274,16 @@ world** (`planet.bin`, §6). Code: `lambda_worldgen::planet`.
 Generation is a sequence of passes over a column:
 
 1. `terrain`: the ground's height interpolated smoothly between cell centres (Catmull–Rom),
-   with detail that grows with the slope and sharpens into ridges and gullies on steep
-   ground; river channels cut along the courses (Catmull–Rom curves through the course
-   points, so rivers bend smoothly), with hydraulic geometry from the discharge
-   (width ≈ 4·Q^0.5, depth ≈ 0.4·Q^0.4, at least 2 × 1.5 blocks), their surface falling
-   linearly from cell to cell, banks cut down or raised to the water near them; lakes and the
+   with a few metres of detail that grows with the slope and sharpens into ridges and gullies
+   on steep ground, fading out near rivers; river channels cut along the courses
+   (Catmull–Rom curves through the course points, so rivers bend smoothly; a distributary's
+   curve leaves its delta's apex), with hydraulic geometry from the discharge
+   (width ≈ 4·Q^0.5, at most 32 blocks; depth ≈ 0.4·Q^0.4; at least 2 × 1.5 blocks), their
+   surface falling linearly from cell to cell, the ground beside them coming down (or up) to
+   the water over a valley floor and walls as wide as the height to cover needs; a river
+   ending in the sea or a lake carries on a cell into it, so it reaches the water wherever the
+   shore falls; ground under standing water lies at least a block below it, and the dry edge
+   of a water cell is sand; lakes and the
    sea filling the ground below their level near their cells (around lakes, the ground is
    either under water or a shore at their level, never a dry pit beside them); rock strata by
    province (flat beds of sandstone, limestone and shale on platforms and in basins, folded
@@ -286,9 +327,12 @@ Rules:
 - The generator has a single **`GENERATOR_VERSION`**, bumped for any change to its output.
   Each saved column stores the version that generated (or last upgraded) it, and `WorldMeta`
   stores the world's.
-- **`OLDEST_COMPATIBLE`** is the oldest generator version whose worlds can be upgraded. Any
-  change to the terrain or to the planet simulation sets it to the new version: older worlds
-  are refused, and need a new world. (We run one world at a time.)
+- **`OLDEST_COMPATIBLE`** is the oldest generator version whose worlds can be upgraded. A
+  change to the planet simulation, or one to the terrain that would move the ground under
+  players' builds, sets it to the new version: older worlds are refused, and need a new world.
+  (We run one world at a time.) A minor terrain change, a few blocks where nobody is likely to
+  have built (say, lake floors beside river mouths), upgrades like any other change, and its
+  `golden.ron` entry says so (`upgradable: true`).
 - **Upgrades add, they don't move.** A new feature gets its own random stream and reads only
   stored fields, so it can't disturb existing ones. Changing how existing content is placed
   breaks compatibility, like a terrain change.
@@ -307,7 +351,8 @@ Rules:
   reappear there later. The per-column version makes an interrupted upgrade resume. Cost: one
   generation per stored chunk, across all cores.
 - **Golden tests** guard the versions: hashes of the terrain alone (heights, rock, water) at
-  fixed positions and seeds are tied to `OLDEST_COMPATIBLE`, and hashes of complete columns to
+  fixed positions and seeds are tied to `OLDEST_COMPATIBLE` (but for changes declared
+  upgradable), and hashes of complete columns to
   `GENERATOR_VERSION`, so a change that forgets its bump fails (`crates/worldgen/golden.ron`,
   append-only, one entry per version). They should pass on Linux and Windows alike.
 - The engine is given its generator (`Engine::new`); `open_or_create_world` builds it from the

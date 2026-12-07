@@ -379,7 +379,7 @@ fn draw_rivers(
         if hi[0] < min[0] - margin || lo[0] > max[0] + margin || hi[1] < max[1] - margin || lo[1] > min[1] + margin {
             continue;
         }
-        let width = ((s.width() / scale) as f32).max(MIN_RIVER_WIDTH);
+        let width = ((s.width / scale) as f32).max(MIN_RIVER_WIDTH);
         let points = s.points.iter().map(|p| to_screen(rect, centre, scale, [p[0] + shift, p[1]])).collect();
         painter.add(egui::Shape::line(points, Stroke::new(width, colour)));
         drawn += 1;

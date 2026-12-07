@@ -25,7 +25,7 @@ mod terrain;
 #[cfg(test)]
 mod golden_tests;
 
-pub use generator::{Generator, GeneratorError, Surface};
+pub use generator::{Generator, GeneratorError, Surface, Surfaces};
 pub use hills::Hills;
 pub use model::Water;
 
@@ -34,12 +34,14 @@ use lambda_world::{BlockPos, BlockState, ChunkColumn, ChunkPos, WorldShape};
 /// Version of the generator's output. Bump it for any change to what it generates; a world
 /// from an older (compatible) version is upgraded when it is opened. Golden tests
 /// (`golden.ron`) fail until it is bumped.
-pub const GENERATOR_VERSION: u32 = 3;
+pub const GENERATOR_VERSION: u32 = 6;
 
-/// The oldest generator version whose worlds can be upgraded to this one. Any change to the
-/// terrain or to the planet simulation sets it to the new [`GENERATOR_VERSION`]: older worlds
-/// are then refused. (Golden tests check this too.)
-pub const OLDEST_COMPATIBLE: u32 = 3;
+/// The oldest generator version whose worlds can be upgraded to this one. A change to the
+/// planet simulation, or one to the terrain that would move the ground under players' builds,
+/// sets it to the new [`GENERATOR_VERSION`]: older worlds are then refused. A minor terrain
+/// change (a few blocks where nobody is likely to have built) can be declared upgradable in
+/// `golden.ron` instead. (Golden tests check this too.)
+pub const OLDEST_COMPATIBLE: u32 = 5;
 
 /// Parameters shared by all of a world's generation.
 #[derive(Copy, Clone, Debug)]

@@ -16,7 +16,7 @@ const ELEVATION_TINTS: [(f64, [u8; 3]); 9] = [
 ];
 
 /// The rock provinces' names and colours.
-const ROCKS: [(Rock, &str, [u8; 3]); 10] = [
+const ROCKS: [(Rock, &str, [u8; 3]); 11] = [
     (Rock::OceanCrust, "ocean crust", [40, 60, 110]),
     (Rock::Shield, "shield", [200, 120, 140]),
     (Rock::Platform, "platform", [215, 200, 150]),
@@ -27,6 +27,7 @@ const ROCKS: [(Rock, &str, [u8; 3]); 10] = [
     (Rock::Volcanic, "volcanic", [200, 60, 40]),
     (Rock::Rift, "rift", [70, 70, 70]),
     (Rock::Granite, "granite", [240, 150, 170]),
+    (Rock::Basalt, "basalt", [40, 30, 30]),
 ];
 
 /// Temperature colours: (°C, colour).

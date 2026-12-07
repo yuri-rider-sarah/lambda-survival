@@ -180,6 +180,13 @@ fn main() -> anyhow::Result<()> {
         let (cx, cy) = planet.cell_at(*x, *y);
         println!("cell ({cx}, {cy}) at ({x}, {y}): {:#?}", planet.cell(cx, cy));
         println!("surface: {:?}", loaded.generator.surface(x.floor() as i32, y.floor() as i32));
+        for c in planet.river_courses(cx, cy) {
+            let ends = (c.points[0], c.points[c.points.len() - 1]);
+            println!(
+                "river course: from {:?} to {:?}, surface {:?}, in a lake: {}",
+                ends.0, ends.1, c.surface, c.in_lake
+            );
+        }
     }
     let Some(out) = &args.out else { return Ok(()) };
     let shape = planet.shape();

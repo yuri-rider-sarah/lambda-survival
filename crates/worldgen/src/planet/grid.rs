@@ -1,8 +1,8 @@
-//! The planet's cell grid: indexing, neighbours (wrapping in X, bounded by the polar walls),
-//! geometry, and the two whole-grid algorithms the stages share: region growth in order of
-//! cost, and per-cell fields computed in parallel.
+//! The planet's cell grids: indexing, neighbours (wrapping in X, bounded by the polar walls),
+//! geometry, and the whole-grid algorithms the stages share: region growth in order of cost,
+//! per-cell fields computed in parallel, and resampling between grids of different cell sizes
+//! (each stage runs at the resolution it needs).
 
-use super::CELL_SIZE;
 use lambda_world::WorldShape;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -14,18 +14,38 @@ pub(crate) const OFFSETS: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-
 pub(super) const STEP: [f32; 8] = [1.0, SQRT2, 1.0, SQRT2, 1.0, SQRT2, 1.0, SQRT2];
 const SQRT2: f32 = std::f32::consts::SQRT_2;
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub(super) struct Grid {
     pub shape: WorldShape,
     /// Cells around the world (X).
     pub w: usize,
     /// Cells from the south wall to the north wall (Y).
     pub h: usize,
+    /// Edge length of a cell, in blocks.
+    pub cell: f64,
 }
 
 impl Grid {
-    pub fn new(shape: WorldShape, w: usize, h: usize) -> Self {
-        Grid { shape, w, h }
+    /// The grid of cells `cell` blocks wide over a world, if the world is a whole number of
+    /// them.
+    pub fn new(shape: WorldShape, cell: i32) -> Option<Self> {
+        let (w, h) = (shape.circumference_blocks(), shape.max_block_y() - shape.min_block_y());
+        (w % cell == 0 && h % cell == 0).then(|| Grid {
+            shape,
+            w: (w / cell) as usize,
+            h: (h / cell) as usize,
+            cell: cell as f64,
+        })
+    }
+
+    /// A grid of cells `cell` blocks wide, at least one cell either way, for a world that need
+    /// not be a whole number of them (the last cells overhang the walls).
+    pub fn covering(shape: WorldShape, cell: i32) -> Self {
+        let (w, h) = (shape.circumference_blocks(), shape.max_block_y() - shape.min_block_y());
+        // Around the world the cells must fit exactly (it wraps): they are stretched to fit.
+        let wn = (w as f64 / cell as f64).round().max(1.0) as usize;
+        let cell = w as f64 / wn as f64;
+        Grid { shape, w: wn, h: (h as f64 / cell).ceil().max(1.0) as usize, cell }
     }
 
     pub fn len(&self) -> usize {
@@ -88,7 +108,54 @@ impl Grid {
     /// World position of a cell's centre, in blocks.
     pub fn center(&self, i: usize) -> (f64, f64) {
         let (x, y) = self.xy(i);
-        super::cell_center(self.shape, x, y)
+        ((x as f64 + 0.5) * self.cell, self.shape.min_block_y() as f64 + (y as f64 + 0.5) * self.cell)
+    }
+
+    /// Area of a cell, in m².
+    pub fn area(&self) -> f64 {
+        self.cell * self.cell
+    }
+
+    /// A field's value at a world position (blocks), interpolated bilinearly between cell
+    /// centres (wrapping in X, clamped at the walls).
+    pub fn sample(&self, field: &[f32], x: f64, y: f64) -> f32 {
+        self.interpolate(x, y, |i| field[i] as f64) as f32
+    }
+
+    /// The value at a world position (blocks) of a field given by each cell's value `at`,
+    /// interpolated bilinearly between cell centres (wrapping in X, clamped at the walls).
+    pub fn interpolate(&self, x: f64, y: f64, at: impl Fn(usize) -> f64) -> f64 {
+        let fx = x / self.cell - 0.5;
+        let fy = (y - self.shape.min_block_y() as f64) / self.cell - 0.5;
+        let (x0, y0) = (fx.floor(), fy.floor());
+        let (tx, ty) = (fx - x0, fy - y0);
+        let col = |i: i64| (x0 as i64 + i).rem_euclid(self.w as i64) as usize;
+        let row = |j: i64| (y0 as i64 + j).clamp(0, self.h as i64 - 1) as usize;
+        let at = |i, j| at(row(j) * self.w + col(i));
+        let a = at(0, 0) + (at(1, 0) - at(0, 0)) * tx;
+        let b = at(0, 1) + (at(1, 1) - at(0, 1)) * tx;
+        a + (b - a) * ty
+    }
+
+    /// A field of another grid, interpolated to this one's cell centres.
+    pub fn resample(&self, from: &Grid, field: &[f32]) -> Vec<f32> {
+        self.field(|i| {
+            let (x, y) = self.center(i);
+            from.sample(field, x, y)
+        })
+    }
+
+    /// A field of another grid, taking for each cell the value of the cell of `from` holding
+    /// its centre (for values that can't be interpolated).
+    pub fn nearest<T: Copy + Send + Sync + Default>(&self, from: &Grid, field: &[T]) -> Vec<T> {
+        self.field(|i| field[from.at(self.center(i))])
+    }
+
+    /// The cell holding a world position (wrapping in X, clamped at the walls).
+    pub fn at(&self, (x, y): (f64, f64)) -> usize {
+        let cx = (x / self.cell).floor() as i64;
+        let cy = ((y - self.shape.min_block_y() as f64) / self.cell).floor() as i64;
+        self.index(cx.rem_euclid(self.w as i64) as usize, cy.clamp(0, self.h as i64 - 1) as usize)
     }
 
     /// Latitude of a cell's centre, in radians: the world is an equal-area projection,
@@ -158,7 +225,7 @@ impl Grid {
                 if g.region[n] != NONE {
                     continue;
                 }
-                let nc = c + STEP[d] * CELL_SIZE as f32 * cost(n, region);
+                let nc = c + STEP[d] * self.cell as f32 * cost(n, region);
                 if nc < g.cost[n] && nc <= max_cost {
                     g.cost[n] = nc;
                     // Costs are non-negative, so their bits sort like the values.
@@ -192,7 +259,7 @@ mod tests {
 
     #[test]
     fn neighbours_wrap_and_growth_is_by_distance() {
-        let grid = Grid::new(WorldShape::new(8, 4).unwrap(), 8, 4);
+        let grid = Grid::new(WorldShape::new(8, 4).unwrap(), 32).unwrap();
         let corner = grid.index(0, 0);
         let n: Vec<_> = grid.neighbours(corner).map(|(_, n)| grid.xy(n)).collect();
         assert_eq!(n, vec![(1, 0), (1, 1), (0, 1), (7, 1), (7, 0)]);
@@ -200,8 +267,8 @@ mod tests {
         let g = grid.grow([(grid.index(0, 1), 0), (grid.index(4, 1), 1)], f32::INFINITY, usize::MAX, |_, _| 1.0);
         assert_eq!(g.region[grid.index(7, 1)], 0);
         assert_eq!(g.region[grid.index(5, 3)], 1);
-        assert_eq!(g.cost[grid.index(2, 1)], 2.0 * CELL_SIZE as f32);
-        let limited = grid.grow([(0, 0)], 1.5 * CELL_SIZE as f32, usize::MAX, |_, _| 1.0);
+        assert_eq!(g.cost[grid.index(2, 1)], 2.0 * 32.0);
+        let limited = grid.grow([(0, 0)], 1.5 * 32.0, usize::MAX, |_, _| 1.0);
         assert_eq!(limited.region.iter().filter(|&&r| r == 0).count(), 6, "the seed, three sides and two diagonals");
     }
 }

@@ -19,8 +19,9 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
 - Changes to the network messages require a new `PROTOCOL_VERSION` in the development range
   (see `crates/net/src/protocol.rs`); a release sets the next released number.
 - World generation passes must be pure, order-independent functions of seed + stored planet
-  data + position. Any change to their output bumps `GENERATOR_VERSION`; a change to terrain
-  or the planet simulation also sets `OLDEST_COMPATIBLE` (design doc §7).
+  data + position. Any change to their output bumps `GENERATOR_VERSION`; a change to the planet
+  simulation, or to terrain beyond a few blocks where nobody is likely to have built, also
+  sets `OLDEST_COMPATIBLE` (design doc §7).
 - Engine maths must give bit-identical results on every platform (predictions are compared
   exactly): use `libm` for transcendental functions, never `f64::exp`, `sin_cos` etc.
   (enforced by `crates/engine/clippy.toml`).
@@ -38,8 +39,7 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
   fixed by giving the light engine fractional levels and physical water absorption, not by
   recomputing brightness in the shader.)
 - Give tunable values named constants (with a doc comment and units) instead of inline
-  literals, especially gameplay-relevant ones, in Rust and in shaders. After a change that adds
-  constants, list each new constant and its value for the user to check.
+  literals, especially gameplay-relevant ones, in Rust and in shaders.
 - Keep items private unless another module needs them; don't make helpers `pub` just because
   a public function uses them.
 - Modularity applies at every level: crates, modules, submodules. Each should be modifiable

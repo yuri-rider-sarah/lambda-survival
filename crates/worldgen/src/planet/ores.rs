@@ -20,7 +20,7 @@ const PATCH_THRESHOLD: f32 = 0.05;
 /// How far (in cells) a tin province reaches beyond its batholith.
 const TIN_REACH: i32 = 3;
 /// Gold placers need at least this discharge (m³/s) to concentrate in the river's gravel.
-const PLACER_DISCHARGE: f32 = 0.05;
+const PLACER_DISCHARGE: f32 = 2.0;
 /// Gold placers need at least this much sediment, in metres.
 const PLACER_SEDIMENT: f32 = 0.5;
 

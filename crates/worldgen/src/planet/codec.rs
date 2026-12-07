@@ -6,12 +6,12 @@
 //! simulation stores is a terrain change, which makes older worlds incompatible anyway
 //! (`OLDEST_COMPATIBLE`).
 
-use super::{Layers, Planet, grid_size};
+use super::{Layers, Planet, planet_grid};
 use lambda_world::WorldShape;
 use serde::{Deserialize, Serialize};
 
 /// Current planet format version written by [`Planet::encode`].
-pub const PLANET_FORMAT_VERSION: u16 = 2;
+pub const PLANET_FORMAT_VERSION: u16 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct PlanetRecord {
@@ -37,8 +37,8 @@ impl Planet {
     pub fn encode(&self) -> Vec<u8> {
         let record = PlanetRecord {
             shape: self.shape,
-            width: self.width as u32,
-            height: self.height as u32,
+            width: self.grid.w as u32,
+            height: self.grid.h as u32,
             layers: self.layers.clone(),
         };
         let payload = postcard::to_stdvec(&record).expect("serialising to a Vec cannot fail");
@@ -60,11 +60,11 @@ impl Planet {
         if r.shape != shape {
             return Err(PlanetError::ShapeMismatch);
         }
-        let (width, height) = grid_size(shape)?;
-        if (r.width as usize, r.height as usize) != (width, height) || !r.layers.have_len(width * height) {
+        let grid = planet_grid(shape)?;
+        if (r.width as usize, r.height as usize) != (grid.w, grid.h) {
             return Err(corrupt("wrong grid size".into()));
         }
-        Ok(Planet { shape, width, height, layers: r.layers })
+        Planet::from_layers(shape, r.layers)
     }
 }
 

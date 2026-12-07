@@ -10,17 +10,19 @@ pub(super) fn simulate(params: GenParams, grid: Grid) -> Planet {
     let tect = tectonics::simulate(params, &grid);
     log::debug!("tectonics: {:.2} s", t.elapsed().as_secs_f64());
     let t = std::time::Instant::now();
-    let climate = climate::simulate(&grid, &tect.elevation);
+    let first = climate::simulate(&grid, &tect.level);
     log::debug!("climate: {:.2} s", t.elapsed().as_secs_f64());
     let t = std::time::Instant::now();
-    let eroded = erosion::erode(&grid, params, &tect.elevation, &climate.precipitation);
+    let rain = grid.resample(&first.grid, &first.precipitation);
+    let eroded = erosion::erode(&grid, params, &tect.level, &tect.uplift, &rain, &tect.rock);
     log::debug!("erosion: {:.2} s", t.elapsed().as_secs_f64());
     let t = std::time::Instant::now();
-    let climate = climate::simulate(&grid, &eroded.elevation);
+    let global = climate::simulate(&grid, &eroded.elevation);
+    let climate = global.local(&grid, &eroded.elevation);
+    climate.log_land_precipitation(&eroded.elevation);
     log::debug!("climate: {:.2} s", t.elapsed().as_secs_f64());
     let t = std::time::Instant::now();
-    let drained = drainage::simulate(params, &grid, &eroded.elevation, &climate);
-    let sediment: Vec<f32> = eroded.sediment.iter().zip(&drained.silt).map(|(a, b)| a + b).collect();
+    let drained = drainage::simulate(params, &grid, &eroded.elevation, &eroded.erosion_rate, &climate);
     log::debug!("drainage: {:.2} s", t.elapsed().as_secs_f64());
     let t = std::time::Instant::now();
     let soil = soils::simulate(
@@ -28,7 +30,7 @@ pub(super) fn simulate(params: GenParams, grid: Grid) -> Planet {
         &soils::SoilInput {
             elevation: &drained.ground,
             water: &drained.water,
-            sediment: &sediment,
+            sediment: &drained.sediment,
             temperature: &climate.temperature,
             swing: &climate.swing,
             precipitation: &climate.precipitation,
@@ -40,7 +42,7 @@ pub(super) fn simulate(params: GenParams, grid: Grid) -> Planet {
         &ores::OreInput {
             rock: &tect.rock,
             soil: &soil,
-            sediment: &sediment,
+            sediment: &drained.sediment,
             salt: &drained.salt,
             discharge: &drained.discharge,
             order: &drained.order,
@@ -53,18 +55,17 @@ pub(super) fn simulate(params: GenParams, grid: Grid) -> Planet {
         elevation: drained.ground,
         rock: tect.rock,
         plate: tect.plate.iter().map(|&p| p as u16).collect(),
-        sediment,
-        temperature: climate.temperature,
-        swing: climate.swing,
-        precipitation: climate.precipitation,
+        sediment: drained.sediment,
+        climate: global,
         sea: drained.sea,
         water: drained.water,
         flow: drained.flow,
+        source: drained.source,
         discharge: drained.discharge,
         course: drained.course,
         salt: drained.salt,
         soil,
         ores,
     });
-    Planet { shape: params.shape, width: grid.w, height: grid.h, layers }
+    Planet::from_layers(params.shape, layers).expect("the simulation fills every layer")
 }
