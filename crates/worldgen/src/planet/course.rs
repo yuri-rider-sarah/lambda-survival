@@ -27,7 +27,12 @@ const MIN_WIDTH: f64 = 2.0;
 /// Widest channel, in blocks (chunk generation looks for channels this wide nearby).
 pub const MAX_CHANNEL_WIDTH: f64 = 32.0;
 /// Shallowest channel, in blocks.
-const MIN_DEPTH: f64 = 1.5;
+const MIN_DEPTH: f64 = 2.0;
+/// A channel's banks stand this share of its depth above the water: rivers fill their
+/// channels to the brim only in floods (bankfull depth is about 1.5 to 2 times the usual).
+const BANK_SHARE: f64 = 0.6;
+/// The lowest banks, in blocks.
+const MIN_BANK: f64 = 1.0;
 
 /// A river's course through a cell.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -151,6 +156,16 @@ impl Course {
     /// Depth of the channel, in blocks (depth ∝ Q^0.4).
     pub fn depth(&self) -> f64 {
         (DEPTH_PER_DISCHARGE * libm::pow(self.discharge, 0.4)).max(MIN_DEPTH)
+    }
+
+    /// Height of the channel's banks above the water, `along` the curve (0–1), in blocks. The
+    /// water never lies lower than where the curve ends (the next cell's, or the sea or lake
+    /// the river ends in), so the banks are no higher than the river falls on the way there:
+    /// rivers meet the water they flow into at its level, and the banks of slow lowland rivers
+    /// are low.
+    pub fn bank(&self, along: f64) -> f64 {
+        let fall = (self.surface[0] - self.surface[1]).max(0.0) * (1.0 - along);
+        (BANK_SHARE * self.depth()).max(MIN_BANK).min(fall)
     }
 }
 

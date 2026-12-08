@@ -21,10 +21,11 @@
 //! The plates and boundaries are worked out on a coarse grid of their own; the result is
 //! interpolated to the planet's grid, where the volcanoes are added.
 //!
-//! Sizes are for the default world (65.5 × 32.8 km), whose proportions are about Earth's: it
-//! has about as many plates and continents. Landforms are wider than Earth's shrunk by the
-//! same factor would be, and lower, so that they fit the world's height range and erosion at
-//! real scale can shape them.
+//! Sizes are for the default world (65.5 × 32.8 km). It has about four times as many plates
+//! and continents as Earth (about 60 and 25), each a quarter of the area Earth's shrunk with
+//! the planet would cover, so that a player finds variety within reach. Landforms are wider
+//! than Earth's shrunk by the same factor would be, and lower, so that they fit the world's
+//! height range and erosion at real scale can shape them.
 
 mod crust;
 mod plates;
@@ -41,27 +42,27 @@ use plates::Plates;
 /// Edge length of the tectonic grid's cells, in blocks.
 const TECTONIC_CELL: i32 = 64;
 /// Wavelength of the largest irregularities of continents' edges, in blocks.
-const COAST_WAVELENGTH: f64 = 4096.0;
+const COAST_WAVELENGTH: f64 = 2048.0;
 /// Octaves of continents' edges' irregularity, down to a few cells.
 const COAST_OCTAVES: u32 = 5;
 /// Wavelength of the irregularities of plate boundaries, in blocks.
-const PLATE_WAVELENGTH: f64 = 6144.0;
+const PLATE_WAVELENGTH: f64 = 3072.0;
 /// Octaves of plate boundary irregularity.
 const PLATE_OCTAVES: u32 = 4;
 
 /// Half-width of a collision belt, on each side of the boundary, in blocks.
-const COLLISION_WIDTH: f32 = 3000.0;
+const COLLISION_WIDTH: f32 = 1500.0;
 /// Rate at which a collision belt rises at its crest, at the fastest convergence, in m/yr
 /// (Earth's young belts: about 1 to 10 mm/yr).
 const COLLISION_UPLIFT: f32 = 0.32e-3;
 /// Uplift varies along mountain belts (segments rising faster and slower) by this share,
 /// either way, at about [`UPLIFT_WAVELENGTH`] (blocks): the crest has massifs and passes.
 const UPLIFT_VARIATION: f64 = 0.6;
-const UPLIFT_WAVELENGTH: f64 = 3000.0;
+const UPLIFT_WAVELENGTH: f64 = 1500.0;
 /// Distance of a volcanic arc from its trench, in blocks.
-const ARC_DISTANCE: f32 = 1600.0;
+const ARC_DISTANCE: f32 = 800.0;
 /// Width (standard deviation) of a volcanic arc, in blocks.
-const ARC_WIDTH: f32 = 600.0;
+const ARC_WIDTH: f32 = 300.0;
 /// Rate at which an arc on continental crust rises at its crest (a cordillera), at the
 /// fastest subduction, in m/yr.
 const ARC_UPLIFT: f32 = 0.25e-3;
@@ -70,23 +71,23 @@ const ARC_UPLIFT: f32 = 0.25e-3;
 /// between them. Segments above the mean also rise (at [`ARC_UPLIFT`]).
 const ARC_CREST: f32 = -25.0;
 const ARC_CREST_VARIATION: f32 = 90.0;
-const ARC_SEGMENT_WAVELENGTH: f64 = 4000.0;
+const ARC_SEGMENT_WAVELENGTH: f64 = 2000.0;
 /// Width (standard deviation) of an oceanic arc's crest, in blocks: the islands' breadth.
-const ARC_ISLAND_WIDTH: f32 = 1000.0;
+const ARC_ISLAND_WIDTH: f32 = 500.0;
 /// A back-arc basin lies this far behind the trench (blocks), this wide, and its floor stands
 /// at this level (m).
-const BACKARC_DISTANCE: f32 = 2600.0;
-const BACKARC_WIDTH: f32 = 2400.0;
+const BACKARC_DISTANCE: f32 = 1300.0;
+const BACKARC_WIDTH: f32 = 1200.0;
 const BACKARC_LEVEL: f32 = -180.0;
 /// Width of a trench (e-folding from the boundary), on the subducting plate, in blocks.
-const TRENCH_WIDTH: f32 = 500.0;
+const TRENCH_WIDTH: f32 = 250.0;
 /// Width of the forearc slope down to the trench (e-folding), on the overriding plate, in
 /// blocks.
-const FOREARC_WIDTH: f32 = 250.0;
+const FOREARC_WIDTH: f32 = 125.0;
 /// Depth a trench adds at the boundary, in metres.
 const TRENCH_DEPTH: f32 = 140.0;
 /// Half-width of a continental rift's graben, in blocks.
-const RIFT_WIDTH: f32 = 700.0;
+const RIFT_WIDTH: f32 = 350.0;
 /// Depth of a rift's graben, in metres.
 const RIFT_DEPTH: f32 = 120.0;
 /// Height of a rift's uplifted shoulders, in metres.
@@ -94,7 +95,7 @@ const RIFT_SHOULDER: f32 = 120.0;
 /// Distance of a rift's shoulders from its axis, in graben half-widths.
 const RIFT_SHOULDER_DISTANCE: f32 = 1.5;
 /// Half-width of an old (sutured) mountain belt, in blocks.
-const OLD_OROGEN_WIDTH: f32 = 1800.0;
+const OLD_OROGEN_WIDTH: f32 = 900.0;
 
 /// A mountain belt's core (metamorphic rock) is where its relief profile is above this share of
 /// its crest's; its flanks (fold belts) down to [`BELT_FLANK`], and beyond, its foreland basins.
@@ -106,35 +107,36 @@ const ARC_VOLCANIC: f32 = 0.25;
 /// below this, and under platform sediments elsewhere.
 const SHIELD_COVER: f32 = -0.1;
 /// Wavelength of the pattern of granite batholiths, in blocks.
-const PLUTON_WAVELENGTH: f64 = 2500.0;
+const PLUTON_WAVELENGTH: f64 = 1250.0;
 /// Batholiths are where their noise pattern exceeds this (-1 to 1: higher is rarer).
 const PLUTON_THRESHOLD: f32 = 0.3;
 
 /// Depth of the continental shelf's edge, in metres.
 const SHELF_BREAK_DEPTH: f32 = 100.0;
 /// Average width of the continental shelf, in blocks.
-const SHELF_WIDTH: f32 = 1200.0;
+const SHELF_WIDTH: f32 = 600.0;
 /// The shelf's width varies by this factor, either way.
 const SHELF_VARIATION: f64 = 0.8;
 /// Width of the continental slope, from the shelf's edge down to the ocean floor, in blocks.
-const SLOPE_WIDTH: f32 = 900.0;
+const SLOPE_WIDTH: f32 = 450.0;
 /// Height of continents' interiors, far from the sea, in metres.
 const INTERIOR_HEIGHT: f32 = 150.0;
 /// Level of a microcontinent's interior, in metres: most of it is a bank just under the sea,
 /// with islands where its relief rises above it.
 const MICROCONTINENT_HEIGHT: f32 = -12.0;
 /// Distance inland over which the land rises to the interior's height (e-folding), in blocks.
-const INTERIOR_RISE: f32 = 3500.0;
+const INTERIOR_RISE: f32 = 1750.0;
 /// Wavelength of broad swells and basins of the continents (mantle flow), in blocks.
-const SWELL_WAVELENGTH: f64 = 10_000.0;
+const SWELL_WAVELENGTH: f64 = 5_000.0;
 /// Height of the swells, either way, in metres.
 const SWELL_HEIGHT: f64 = 100.0;
 
 /// Depth of the ocean floor at a ridge, in metres.
 const RIDGE_DEPTH: f32 = -140.0;
-/// Real metres per block of planet-wide distance: Earth's circumference over the default
-/// world's. Converts distances from ridges into the ocean floor's age.
-const GEO_SCALE: f64 = 40_075_000.0 / 65_536.0;
+/// Real metres per block of planet-wide distance: Earth's lengths shrunk to the default
+/// world's plates (twice Earth's circumference over the world's: its plates cover a quarter
+/// of the area Earth's would). Converts distances from ridges into the ocean floor's age.
+const GEO_SCALE: f64 = 2.0 * 40_075_000.0 / 65_536.0;
 /// The ocean floor subsides as it cools, on Earth by this many metres × √(age in Myr).
 const SUBSIDENCE: f64 = 345.0;
 /// The world's oceans are shallower than Earth's by this factor.
@@ -144,7 +146,10 @@ const OCEAN_MAX_AGE: f64 = 100.0;
 /// The ocean floor's depth is smoothed over about this distance, in blocks: the floor's age
 /// is worked out per plate, and differs across boundaries where the floor itself, buried in
 /// sediment, has no steps.
-const OCEAN_SMOOTHING: f64 = 500.0;
+const OCEAN_SMOOTHING: f64 = 250.0;
+/// The deep ocean floor is smoothed over about this distance (blocks) once every landform is
+/// built, so that it has no steps where landforms of either side of a boundary meet.
+const BOUNDARY_SMOOTHING: f64 = 150.0;
 
 /// What the tectonic stages give the rest of the simulation, per cell of the planet's grid.
 pub(super) struct Tectonics {
@@ -293,8 +298,10 @@ pub(super) fn simulate(params: GenParams, fine: &Grid) -> Tectonics {
             // along its length, and its high segments keep rising.
             let segment = arc_noise[i];
             if !continental {
+                // (Fading out towards the trench, so the floor has no step at the boundary.)
                 let x = (d - ARC_DISTANCE) / ARC_ISLAND_WIDTH;
-                e += (ARC_CREST + ARC_CREST_VARIATION * segment - e) * libm::expf(-0.5 * x * x);
+                let pull = libm::expf(-0.5 * x * x) * smoothstep(d / ARC_DISTANCE);
+                e += (ARC_CREST + ARC_CREST_VARIATION * segment - e) * pull;
             }
             u += ARC_UPLIFT * rate * p * (if continental { 1.0 } else { segment.max(0.0) });
             arc_profile[i] = (p, rate);
@@ -321,6 +328,11 @@ pub(super) fn simulate(params: GenParams, fine: &Grid) -> Tectonics {
         uplift[i] = u * (1.0 + UPLIFT_VARIATION as f32 * uplift_noise[i]).max(0.0);
         rock[i] = r;
     }
+
+    // Each side of a boundary builds its own landforms, which needn't meet exactly: the deep
+    // ocean floor, buried in sediment, is smoothed across.
+    let deep: Vec<bool> = (0..grid.len()).map(|i| !crust.continental[i] && level[i] < -SHELF_BREAK_DEPTH).collect();
+    let level = smooth(grid, &level, BOUNDARY_SMOOTHING, |i| deep[i]);
 
     // On the planet's grid, with the volcanoes.
     let mut out = Tectonics {
@@ -392,11 +404,9 @@ fn ocean_depth(age_myr: f64) -> f32 {
 
 /// A smooth bump: 1 at 0, falling to 0 at 1 (and beyond).
 fn bump(x: f32) -> f32 {
-    let t = (1.0 - x).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    smoothstep(1.0 - x)
 }
 
 fn smoothstep(x: f32) -> f32 {
-    let t = x.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    crate::math::smoothstep(x as f64) as f32
 }

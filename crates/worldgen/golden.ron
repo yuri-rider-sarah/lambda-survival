@@ -26,4 +26,10 @@
     // beside river channels change: upgradable). From here on the golden world has seed 2
     // (seed 1's has no lakes), and its chunks include rivers entering lakes.
     (version: 6, terrain: 0x8938a2e912479f97, full: 0x015b809398f63979, upgradable: true),
+    // Planet-wide geometry halved (four times the plates and continents), rock-dependent
+    // landslides, slower uplift, drier subtropics, bare rock where erosion outpaces soil,
+    // mountains' climate scaled (treeline); rugged steep ground with outcrops, ground cover from
+    // steepness, rivers that only cut down, shores following the smooth relief. The golden chunks with rivers changed with it (one has a river entering a
+    // lake).
+    (version: 7, terrain: 0x1774c708c9ee7cb4, full: 0xa51ccd358fd5afee),
 ]

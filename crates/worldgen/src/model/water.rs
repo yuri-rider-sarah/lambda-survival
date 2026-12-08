@@ -4,12 +4,18 @@
 //! to the course point of the cell it drains to. Its surface falls linearly between the cells'
 //! water levels, so it meets the next segment, a lake or the sea exactly, across chunk
 //! borders too. Its channel's width and depth follow the discharge as natural rivers' do
-//! (hydraulic geometry), and the ground beside it comes down (or up) to its surface over a
-//! valley floor and walls as wide as the height they have to cover needs, so water never
-//! stands against open air and banks never wall the river in. Lakes fill the ground below
-//! their level near their cells, or it is raised to their level as a shore; the sea fills the
-//! ground below 0 near sea cells.
+//! (hydraulic geometry).
+//!
+//! **A river only cuts down.** Its valley is a trough (a floor at the river's surface, walls
+//! rising from it, steepening until they meet the ground), and the ground is the lower of the
+//! two: the ground beside a river is never raised into a ridge, whatever the relief around
+//! does. Its water lies below the valley floor by the banks' height (rivers fill their
+//! channels only in floods), but where it meets standing water. The one exception: the
+//! ground right at the channel's edge stands at least as high as the water, so water never
+//! stands against open air. Lakes fill the ground below their level near their cells, or it
+//! is raised to their level as a shore; the sea fills the ground below 0 near sea cells.
 
+use crate::math::smoothstep;
 use crate::planet::{CELL_SIZE, COURSE_PIECES, COURSE_READS, Cell, Course, MAX_CHANNEL_WIDTH};
 
 /// The river courses through a cell (cell coordinates, unwrapped).
@@ -17,11 +23,23 @@ pub(super) type Courses<'a> = dyn Fn(i64, i64) -> [Option<Course>; 2] + 'a;
 
 /// Height of the sea's surface: water fills the blocks below it, down to the ground.
 const SEA_LEVEL: i32 = 0;
-/// The narrowest valley beside a channel (its floor and walls), on each side, in blocks.
+/// How far (metres) a dry shore comes down from the level of standing water beside it, at most,
+/// where the water's cells give way to land's.
+const SHORE_DROP: f64 = 1.5;
+/// Width of a river valley's floor beside the channel, on each side, in blocks.
 const VALLEY_FLOOR: f64 = 6.0;
-/// Steepest that valley walls coming down to a river are (rise over run).
+/// Slope of a valley's walls rising from its floor (rise over run); they steepen further out,
+/// to meet the ground before [`VALLEY_REACH`] however high it stands.
 const VALLEY_SLOPE: f64 = 0.6;
-/// The widest valley beside a channel, on each side, in blocks.
+/// Width of the bank at a channel's edge that holds the water in, in blocks: ground lower than
+/// the water there is raised to it.
+const BANK_WIDTH: f64 = 2.0;
+/// The relief's detail (and outcrops) is gone this close to a channel's edge (blocks), and comes
+/// back fully over the distance after: a river's banks are as rough as the ground around.
+const DETAIL_CLEAR: f64 = 2.0;
+const DETAIL_FADE: f64 = 10.0;
+/// The widest valley beside a channel, on each side, in blocks (where its walls would be
+/// vertical).
 const VALLEY_REACH: f64 = 40.0;
 /// Cells around a column whose river courses can reach it (each way).
 const RIVER_REACH_CELLS: i64 =
@@ -44,19 +62,24 @@ pub(super) struct WaterAt {
     pub body: Water,
     /// The share of sea among the cells around (interpolated: 0 inland, 1 at sea).
     pub seaward: f64,
+    /// Steepness of the ground (rise over run), as reshaped.
+    pub steepness: f64,
+    /// Whether the ground was brought to a river, in its valley.
+    pub riverside: bool,
 }
 
-/// The water at `(fx, fy)` (blocks, from cell (0, 0)'s corner), over ground of height `ground`
-/// (metres).
+/// The water at `(fx, fy)` (blocks, from cell (0, 0)'s corner), over ground of height and
+/// steepness `ground` (metres, and rise over run).
 ///
 /// `threshold` (0–1, varying smoothly) decides between the cells where standing water meets
 /// land.
 pub(super) fn at(
     fx: f64,
     fy: f64,
-    mut ground: f64,
+    (mut ground, mut steepness): (f64, f64),
     threshold: f64,
     cells: &dyn Fn(i64, i64) -> Cell,
+    standing_near: Standing,
     river: Option<&River>,
 ) -> WaterAt {
     let size = CELL_SIZE as f64;
@@ -69,42 +92,44 @@ pub(super) fn at(
         (share(0, f) * (1.0 - tx) + share(1, f) * tx) * (1.0 - ty) + (share(2, f) * (1.0 - tx) + share(3, f) * tx) * ty
     };
     let seaward = bilinear(&|c| c.sea);
-    // Near a lake (the cells the ground is interpolated from include one), ground below its
-    // level is either under it or a flat shore at its level, as the share of lake cells around
-    // compares with the random threshold: shores meander, and no dry pit lies below the
-    // water's surface beside it.
-    let around = || (-1..3).flat_map(|dy| (-1..3).map(move |dx| cells(x0 + dx, y0 + dy)));
-    let lake_level = around().filter(|c| c.has_lake()).map(|c| c.water as f64).fold(f64::NEG_INFINITY, f64::max);
+    // Near a lake or the sea (the cells the ground is interpolated from include one), ground
+    // below its level is either under it or a dry shore, as the share of its cells around
+    // compares with the random threshold: shores meander (rather than follow the cells
+    // around). The shore stands at the water's level at its edge and comes down away from it
+    // as the share falls, so no dry pit lies below the water's surface beside it.
+    let Standing { lake: lake_level, sea: near_sea } = standing_near;
     let mut standing = |level: f64, share: f64| {
         let under = ground < level && share > threshold;
         if ground < level && !under {
-            ground = level;
+            let away = (1.0 - share / threshold).clamp(0.0, 1.0);
+            let shore = level - SHORE_DROP * away;
+            if shore > ground {
+                (ground, steepness) = (shore, 0.0);
+            }
         }
         under
     };
     let lake = standing(lake_level, bilinear(&|c| c.has_lake()));
-    // The sea fills all ground below its level near sea cells (the cells around don't dip
-    // below it: the interpolation doesn't overshoot).
-    let sea = ground < SEA_LEVEL as f64 && around().any(|c| c.sea);
+    let sea = near_sea && standing(SEA_LEVEL as f64, seaward);
 
     let mut level = i32::MIN;
     let mut body = Water::None;
+    let mut riverside = false;
     if let Some(r) = river {
+        // The water lies the banks' height below the valley floor.
+        let water = (r.surface - r.bank).round();
         let excess = r.distance - r.half_width;
         if excess < 0.0 {
+            // A flat bed, shelving up near the banks, its depth below the blocks' water.
             let t = r.distance / r.half_width;
-            let bed = r.surface - (r.depth * (1.0 - t * t)).max(1.0);
-            ground = ground.min(bed);
-            level = r.surface.round() as i32;
-            body = Water::River;
-        } else {
-            // The valley: the ground comes to the river's surface, as steeply as walls stand.
-            // (Under a lake or the sea, ground below the river's surface stays: the water
-            // around holds the river, where on land banks must.)
-            let rise = ground - r.surface;
-            let reach = (VALLEY_FLOOR + rise.abs() / VALLEY_SLOPE).min(VALLEY_REACH);
-            if excess < reach && (rise > 0.0 || !(lake || sea)) {
-                ground = r.surface + rise * smoothstep(excess / reach);
+            ground = ground.min(water - (r.depth * (1.0 - t * t * t * t)).max(1.0));
+            (level, body) = (water as i32, Water::River);
+        } else if let Some((valley, slope)) = valley(excess) {
+            if ground > r.surface + valley {
+                (ground, steepness, riverside) = (r.surface + valley, slope, true);
+            }
+            if excess < BANK_WIDTH && ground < water && !(lake || sea) {
+                (ground, steepness, riverside) = (water, 0.0, true);
             }
         }
     }
@@ -121,24 +146,76 @@ pub(super) fn at(
     if matches!(body, Water::Sea | Water::Lake) {
         ground = ground.min(level as f64 - 1.0);
     }
-    WaterAt { ground, level, body, seaward }
+    WaterAt { ground, level, body, seaward, steepness, riverside }
+}
+
+/// The height (m) of a river valley's trough above the river's surface at `excess` blocks
+/// beyond its channel's edge, and its slope; `None` beyond the valley's reach.
+fn valley(excess: f64) -> Option<(f64, f64)> {
+    let q = excess / VALLEY_REACH;
+    if q >= 1.0 {
+        return None;
+    }
+    let u = excess - VALLEY_FLOOR;
+    if u <= 0.0 {
+        return Some((0.0, 0.0));
+    }
+    // A wall of the valley's slope, steepening to vertical at its reach.
+    let k = 1.0 - q * q;
+    Some((VALLEY_SLOPE * u / k, VALLEY_SLOPE / k + VALLEY_SLOPE * u * 2.0 * q / (VALLEY_REACH * k * k)))
+}
+
+/// The standing water near a point: among the 4 × 4 cells the ground there is interpolated
+/// from.
+#[derive(Copy, Clone)]
+pub(super) struct Standing {
+    /// The highest lake's level (−∞ if none).
+    lake: f64,
+    /// Whether the sea is among them.
+    sea: bool,
+}
+
+impl Standing {
+    /// The standing water near `(fx, fy)` (blocks, from cell (0, 0)'s corner).
+    pub fn near(fx: f64, fy: f64, cells: &dyn Fn(i64, i64) -> Cell) -> Self {
+        let size = CELL_SIZE as f64;
+        let (x0, y0) = ((fx / size - 0.5).floor() as i64, (fy / size - 0.5).floor() as i64);
+        let mut s = Standing { lake: f64::NEG_INFINITY, sea: false };
+        for c in (-1..3).flat_map(|dy| (-1..3).map(move |dx| cells(x0 + dx, y0 + dy))) {
+            s.sea |= c.sea;
+            if c.has_lake() {
+                s.lake = s.lake.max(c.water as f64);
+            }
+        }
+        s
+    }
+
+    /// The highest standing water's surface, if any. Shaping the ground (its detail, cliffs)
+    /// never takes it from above this level to below, which would leave a pit by the water.
+    pub fn waterline(&self) -> Option<f64> {
+        let level = self.lake.max(if self.sea { SEA_LEVEL as f64 } else { f64::NEG_INFINITY });
+        level.is_finite().then_some(level)
+    }
 }
 
 /// The river channel nearest a point.
+#[derive(Copy, Clone)]
 pub(super) struct River {
     /// Distance from the course, in blocks.
     distance: f64,
     half_width: f64,
     depth: f64,
+    /// Height of the banks above the water's surface, in metres.
+    bank: f64,
     /// Height of the water's surface, in metres.
     surface: f64,
 }
 
 impl River {
-    /// How much of the relief's detail shows at the point (0–1): none at the river and on its
-    /// valley floor, all of it beyond its valley.
+    /// How much of the relief's detail shows at the point (0–1): none at the river's edge, all
+    /// of it a little way beyond.
     pub fn detail(&self) -> f64 {
-        smoothstep((self.distance - self.half_width - VALLEY_FLOOR) / VALLEY_REACH)
+        smoothstep((self.distance - self.half_width - DETAIL_CLEAR) / DETAIL_FADE)
     }
 }
 
@@ -159,8 +236,27 @@ pub(super) fn cells_read(lo: i64, hi: i64) -> (i64, i64) {
 
 /// The river courses near an area (not under lakes, whose water covers them), each with the
 /// bounds within which its channel or valley can reach.
-#[derive(Default)]
-pub(super) struct Nearby(Vec<(Course, [f64; 4])>);
+pub(super) struct Nearby {
+    /// The courses, with the bounds within which their channels or valleys can reach.
+    courses: Vec<(Course, [f64; 4])>,
+    /// The first column's centre of the area, and its size in buckets.
+    origin: (f64, f64),
+    size: (usize, usize),
+    /// For each bucket (square of [`BUCKET`] blocks) of the area, row by row, the courses that
+    /// can reach it, in order.
+    buckets: Vec<Vec<u32>>,
+}
+
+impl Default for Nearby {
+    /// No courses at all.
+    fn default() -> Self {
+        Nearby { courses: Vec::new(), origin: (0.0, 0.0), size: (0, 0), buckets: Vec::new() }
+    }
+}
+
+/// Edge length of [`Nearby`]'s buckets, in blocks: a column looks only at the courses that can
+/// reach its bucket.
+const BUCKET: f64 = 16.0;
 
 impl Nearby {
     /// The courses that can reach the columns from `(x0, y0)` to `(x1, y1)` (blocks, from cell
@@ -171,7 +267,9 @@ impl Nearby {
         let ((cx0, cx1), (cy0, cy1)) = (searched(x0, x1), searched(y0, y1));
         // The columns' centres.
         let (x0, y0, x1, y1) = (x0 as f64 + 0.5, y0 as f64 + 0.5, x1 as f64 + 0.5, y1 as f64 + 0.5);
-        let mut out = Vec::new();
+        let size = (((x1 - x0) / BUCKET) as usize + 1, ((y1 - y0) / BUCKET) as usize + 1);
+        let mut out =
+            Nearby { courses: Vec::new(), origin: (x0, y0), size, buckets: vec![Vec::new(); size.0 * size.1] };
         for y in cy0..=cy1 {
             for x in cx0..=cx1 {
                 for c in courses(x, y).into_iter().flatten().filter(|c| !c.in_lake) {
@@ -183,19 +281,38 @@ impl Nearby {
                         });
                     let b = [b[0] - reach, b[1] - reach, b[2] + reach, b[3] + reach];
                     if b[0] <= x1 && b[2] >= x0 && b[1] <= y1 && b[3] >= y0 {
-                        out.push((c, b));
+                        let k = out.courses.len() as u32;
+                        let (bx0, by0) = out.bucket(b[0].max(x0), b[1].max(y0));
+                        let (bx1, by1) = out.bucket(b[2].min(x1), b[3].min(y1));
+                        for by in by0..=by1 {
+                            for bx in bx0..=bx1 {
+                                out.buckets[by * size.0 + bx].push(k);
+                            }
+                        }
+                        out.courses.push((c, b));
                     }
                 }
             }
         }
-        Nearby(out)
+        out
+    }
+
+    /// The bucket holding a point of the area.
+    fn bucket(&self, fx: f64, fy: f64) -> (usize, usize) {
+        let at = |v: f64, o: f64, n: usize| (((v - o) / BUCKET).max(0.0) as usize).min(n - 1);
+        (at(fx, self.origin.0, self.size.0), at(fy, self.origin.1, self.size.1))
     }
 
     /// The river whose channel edge is nearest `(fx, fy)` (blocks, from cell (0, 0)'s corner),
     /// if one is near enough to matter.
     pub fn nearest(&self, fx: f64, fy: f64) -> Option<River> {
         let mut best: Option<River> = None;
-        for (c, b) in &self.0 {
+        if self.buckets.is_empty() {
+            return None;
+        }
+        let (bx, by) = self.bucket(fx, fy);
+        for &k in &self.buckets[by * self.size.0 + bx] {
+            let (c, b) = &self.courses[k as usize];
             if fx < b[0] || fx > b[2] || fy < b[1] || fy > b[3] {
                 continue;
             }
@@ -216,6 +333,7 @@ impl Nearby {
                 distance,
                 half_width: c.width() / 2.0,
                 depth: c.depth(),
+                bank: c.bank(along),
                 surface: c.surface[0] + (c.surface[1] - c.surface[0]) * along,
             };
             if best.as_ref().is_none_or(|b| river.distance - river.half_width < b.distance - b.half_width) {
@@ -224,9 +342,4 @@ impl Nearby {
         }
         best
     }
-}
-
-fn smoothstep(x: f64) -> f64 {
-    let t = x.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }

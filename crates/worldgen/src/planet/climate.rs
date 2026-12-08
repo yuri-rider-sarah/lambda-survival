@@ -13,13 +13,14 @@
 //!   descends: windward slopes are wet and their lee lies in a rain shadow. Part of the rain on
 //!   land evaporates again and feeds the air.
 //!
-//! Distances moisture travels are Earth's, shrunk with the planet (by about 600). The winds
-//! vary smoothly with latitude, so the fields have no seams.
+//! Distances moisture travels are Earth's, shrunk as the continents are (by about 1200). The
+//! winds vary smoothly with latitude, so the fields have no seams.
 
+use super::RELIEF_SCALE;
 use super::grid::Grid;
 
 /// Edge length of the climate's cells, in blocks.
-pub(super) const CLIMATE_CELL: i32 = 256;
+pub(super) const CLIMATE_CELL: i32 = 128;
 
 /// Mean sea-level temperature at the equator, in °C.
 const EQUATOR_TEMPERATURE: f64 = 27.0;
@@ -28,8 +29,12 @@ const POLE_TEMPERATURE: f64 = -20.0;
 /// Shape of the fall from the equator to the poles: temperature falls with the latitude to
 /// this power (fitted to Earth's zonal means).
 const LATITUDE_EXPONENT: f64 = 1.8;
-/// Fall of temperature with height (the standard atmosphere's), in °C per metre.
-pub(crate) const LAPSE_RATE: f64 = 0.0065;
+/// Fall of temperature with height (the standard atmosphere's), in °C per metre of the height
+/// mountains stand for ([`RELIEF_SCALE`]).
+const LAPSE_RATE: f64 = 0.0065;
+/// Ground whose warmest month is colder than this (°C) is above the treeline: no trees grow,
+/// and soils are tundra's (the treeline's warmest month: about 10 °C on Earth).
+pub(crate) const TREELINE_SUMMER: f64 = 10.0;
 /// Seasonal swing (half the yearly range) over the sea: at the equator, and added at the
 /// poles (× sin² latitude), in °C.
 const SEA_SWING: (f64, f64) = (1.0, 7.0);
@@ -47,30 +52,33 @@ const MOISTURE_15C: f64 = 1500.0;
 const MOISTURE_PER_DEGREE: f64 = 0.07;
 /// Distance over which air at the strongest wind rains out its moisture at the base rate
 /// (e-folding), in blocks (Earth's ~5000 km, shrunk).
-const MOISTURE_LENGTH: f64 = 8000.0;
+const MOISTURE_LENGTH: f64 = 4000.0;
 /// Distance over which air over the sea at the strongest wind takes up moisture, in blocks.
-const EVAPORATION_LENGTH: f64 = 2500.0;
+const EVAPORATION_LENGTH: f64 = 1250.0;
 /// Share of the rain on land that evaporates again and feeds the air.
-const RECYCLING: f64 = 0.5;
+const RECYCLING: f64 = 0.35;
 /// Eddy diffusivity of the air, in blocks² per block travelled at the strongest wind: mixing
 /// spreads moisture about √(this × distance) across the wind.
-const EDDY_DIFFUSIVITY: f64 = 300.0;
+const EDDY_DIFFUSIVITY: f64 = 150.0;
 /// Latitudes (degrees) and widths of the bands where large-scale air rises: the tropical
 /// convergence zone and the storm tracks; and their strengths.
 const RISING_BANDS: [(f64, f64, f64); 2] = [(0.0, 10.0, 1.0), (52.0, 12.0, 0.9)];
-/// Rain factor where air neither rises nor sinks much (subtropical highs, poles).
+/// Rain factor where air neither rises nor sinks much (the poles).
 const BASE_RAIN: f64 = 0.25;
+/// Latitude (degrees) and width of the band where air sinks under the subtropical highs, and
+/// how much it takes from the rain factor there: the subtropical deserts.
+const SINKING_BAND: (f64, f64, f64) = (26.0, 9.0, 0.22);
 /// Strength of the northward or southward part of the winds, relative to the east–west part.
 const MERIDIONAL_WIND: f64 = 0.5;
 /// Extra rain per unit of slope the wind climbs (forced ascent), or less where it descends.
-const OROGRAPHIC: f64 = 12.0;
+const OROGRAPHIC: f64 = 8.0;
 /// Most and least that the terrain multiplies the rain by.
 const OROGRAPHIC_RANGE: (f64, f64) = (0.35, 4.0);
 /// Distance over which the sea's influence on seasons fades downwind over land (e-folding),
 /// in blocks.
-const MARINE_LENGTH: f64 = 2000.0;
+const MARINE_LENGTH: f64 = 1000.0;
 /// Distance over which air over the sea takes on its influence, in blocks.
-const MARINE_RECOVERY: f64 = 500.0;
+const MARINE_RECOVERY: f64 = 250.0;
 /// The transport solver stops when no cell changes by more than this share.
 const TOLERANCE: f64 = 1.0e-5;
 /// Most sweeps of the transport solver.
@@ -136,6 +144,11 @@ pub(super) fn simulate(terrain: &Grid, elevation: &[f32]) -> Climate {
     }
 }
 
+/// How much colder the air is this much higher (m), in °C.
+pub(crate) fn cooling(height: f64) -> f64 {
+    LAPSE_RATE * RELIEF_SCALE * height
+}
+
 /// The climate of each cell of a finer grid.
 pub(super) struct Local {
     /// Mean temperature, in °C (at the cell's height).
@@ -151,7 +164,7 @@ impl Climate {
     /// the mean temperature (°C), its seasonal swing (°C) and the yearly precipitation (mm).
     pub fn at(&self, x: f64, y: f64, elevation: f32) -> (f32, f32, f32) {
         (
-            self.grid.sample(&self.temperature, x, y) - (LAPSE_RATE * elevation.max(0.0) as f64) as f32,
+            self.grid.sample(&self.temperature, x, y) - cooling(elevation.max(0.0) as f64) as f32,
             self.grid.sample(&self.swing, x, y),
             self.grid.sample(&self.precipitation, x, y),
         )
@@ -286,7 +299,7 @@ struct Band {
     land_swing: f64,
     /// Surface wind (east, north), in units of the strongest.
     wind: (f64, f64),
-    /// How readily the air rains: more where it rises on a large scale.
+    /// How readily the air rains: more where it rises on a large scale, less where it sinks.
     rising: f64,
 }
 
@@ -306,14 +319,13 @@ impl Band {
             sea_swing: SEA_SWING.0 + SEA_SWING.1 * sin2,
             land_swing: LAND_SWING.0 + LAND_SWING.1 * sin2,
             wind: (u, v),
-            rising: BASE_RAIN
-                + RISING_BANDS
-                    .iter()
-                    .map(|&(at, width, s)| {
-                        let z = (deg - at) / width;
-                        s * libm::exp(-0.5 * z * z)
-                    })
-                    .sum::<f64>(),
+            rising: {
+                let band = |(at, width, s): (f64, f64, f64)| {
+                    let z = (deg - at) / width;
+                    s * libm::exp(-0.5 * z * z)
+                };
+                BASE_RAIN + RISING_BANDS.into_iter().map(band).sum::<f64>() - band(SINKING_BAND)
+            },
         }
     }
 }

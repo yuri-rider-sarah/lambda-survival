@@ -7,7 +7,7 @@ use crate::rng::{Rng, Stream};
 /// Share of the surface on continental crust, shelves included (Earth: about 40 %).
 const CONTINENTAL_FRACTION: f64 = 0.4;
 /// Average area of a continent, in blocks².
-const CONTINENT_AREA: f64 = 12_000.0 * 12_000.0;
+const CONTINENT_AREA: f64 = 6_000.0 * 6_000.0;
 /// Range of a continent's size, as a factor on the radius of [`CONTINENT_AREA`]'s circle.
 const CONTINENT_SIZE: (f64, f64) = (0.7, 1.3);
 /// Microcontinents per continent, on average (Earth has a few dozen fragments: Madagascar,

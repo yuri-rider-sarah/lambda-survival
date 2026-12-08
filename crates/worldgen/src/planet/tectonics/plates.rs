@@ -4,8 +4,8 @@ use super::super::grid::Grid;
 use super::crust::{Crust, GROWTH_SPEED, seed_cell};
 use crate::rng::Stream;
 
-/// Average area of a plate, in blocks². The default world has about 15, like Earth.
-const PLATE_AREA: f64 = 12_000.0 * 12_000.0;
+/// Average area of a plate, in blocks². The default world has about 60 (Earth has about 15).
+const PLATE_AREA: f64 = 6_000.0 * 6_000.0;
 /// Attempts to seed an oceanic plate in the ocean.
 const PLATE_SEED_TRIES: u32 = 20;
 /// How much irregularity bends plate boundaries.
@@ -16,7 +16,7 @@ const PLATE_SPEED: (f64, f64) = (1.0, 8.0);
 /// continental fraction.
 const CONTINENTAL_DRAG: f64 = 0.6;
 /// Radius over which a boundary's direction is measured, in blocks.
-const NORMAL_RADIUS: f64 = 320.0;
+const NORMAL_RADIUS: f64 = 200.0;
 /// Plates closing or opening slower than this (cm/yr) slide past each other (transform).
 const TRANSFORM_RATE: f64 = 0.8;
 /// Share of subduction zones whose trench retreats (rolls back), stretching the overriding

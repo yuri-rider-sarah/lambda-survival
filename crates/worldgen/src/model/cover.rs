@@ -1,0 +1,100 @@
+//! What covers a column's ground: soil, loose sand or gravel, the floor of standing water, or
+//! bare rock. The terrain pass turns it into blocks; features ask it where plants can root.
+
+use super::{Column, Water};
+use crate::planet::Soil;
+
+/// Ground steeper than this (rise over run, at block scale) is a rock face: no soil or loose
+/// sediment holds.
+pub(crate) const BARE_SLOPE: f64 = 1.0;
+/// Talus (loose rock) lies no steeper than this: its angle of repose, about 37°.
+const REPOSE_SLOPE: f32 = 0.75;
+/// Thickness of the sea or lake floor's sediment, in blocks.
+const FLOOR_DEPTH: i32 = 3;
+/// Sea deeper than this (metres) has a floor of clay rather than sand.
+const SAND_FLOOR_DEPTH: i32 = 15;
+
+/// The material covering the ground.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Material {
+    /// Soil plants can root in.
+    Soil,
+    Sand,
+    Gravel,
+    Clay,
+    /// None: the rock shows.
+    Rock,
+}
+
+/// What covers a column's ground, and how thick it is (blocks).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Cover {
+    pub material: Material,
+    pub depth: i32,
+}
+
+/// How the ground's covering changes with steepness where soil forms in a way: each material
+/// holds up to a steepness (rise over run, at block scale), and ground steeper than the last
+/// holds is bare rock.
+type Mantle = &'static [(Material, f32)];
+
+/// Above the treeline frost shatters the rock: turf on gentle ground, scree (frost-shattered
+/// rock) up to its angle of repose.
+const ALPINE: Mantle = &[(Material::Soil, 0.3), (Material::Gravel, REPOSE_SLOPE)];
+/// Where the ground erodes faster than soil forms, thin soil holds only on ledges.
+const ERODING: Mantle = &[(Material::Soil, 0.55)];
+/// Deserts: dunes on gentle ground, gravel (desert pavement and scree) on steeper.
+const DESERT: Mantle = &[(Material::Sand, 0.45), (Material::Gravel, 0.85)];
+/// Soil holds up to rock faces.
+const SOIL: Mantle = &[(Material::Soil, BARE_SLOPE as f32)];
+/// The dry edge of the sea or a lake (whose cells have no soil): its shore.
+const SHORE: Mantle = &[(Material::Sand, BARE_SLOPE as f32)];
+/// Depth of loose sand and gravel, in blocks.
+const SAND_DEPTH: i32 = 4;
+const GRAVEL_DEPTH: i32 = 2;
+
+impl Column {
+    /// What covers the column's ground.
+    pub fn cover(&self) -> Cover {
+        use Material as M;
+        let cover = |material| Cover { material, depth: self.depth(material) };
+        match self.body {
+            Water::Sea if self.water - self.ground > SAND_FLOOR_DEPTH => return cover(M::Clay),
+            Water::Sea => return cover(M::Sand),
+            Water::Lake => return cover(M::Clay),
+            Water::River => return cover(M::Gravel),
+            Water::None if self.beach => return cover(M::Sand),
+            Water::None => {}
+        }
+        let mantle = match self.soil {
+            _ if self.alpine => ALPINE,
+            Soil::None => SHORE,
+            // River gravel on the floors of valleys where the ground erodes fast.
+            Soil::Rocky if self.riverside && self.steepness <= ERODING[0].1 => return cover(M::Gravel),
+            Soil::Rocky => ERODING,
+            Soil::Desert => DESERT,
+            _ => SOIL,
+        };
+        let material = mantle.iter().find(|&&(_, steepest)| self.steepness <= steepest).map_or(M::Rock, |&(m, _)| m);
+        cover(material)
+    }
+
+    /// How deep a material covers the ground, in blocks.
+    fn depth(&self, material: Material) -> i32 {
+        match material {
+            Material::Rock => 0,
+            _ if self.body != Water::None => FLOOR_DEPTH,
+            Material::Sand => SAND_DEPTH,
+            Material::Gravel | Material::Clay => GRAVEL_DEPTH,
+            // Thin where frost or erosion keeps it from forming.
+            Material::Soil if self.alpine => 1,
+            Material::Soil => match self.soil {
+                Soil::Rocky => 1,
+                Soil::Tundra | Soil::Alluvial => 2,
+                Soil::Chernozem => 4,
+                Soil::Laterite => 5,
+                _ => 3,
+            },
+        }
+    }
+}

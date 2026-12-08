@@ -6,7 +6,7 @@
 //! floor. Its size is what the river brought (the erosion upstream, over the time since the
 //! sea's rise), and it grows into lobes rather than a circle. Drowned valleys fill first.
 
-use super::drainage::{NO_FLOW, RIVER_SCALE};
+use super::drainage::NO_FLOW;
 use super::flow::Flow;
 use super::grid::Grid;
 use crate::GenParams;
@@ -14,6 +14,10 @@ use crate::noise::Fbm2;
 use crate::rng::Stream;
 use std::collections::VecDeque;
 
+/// Rivers carry the sediment of catchments this many times larger than their own. Less than
+/// the water they carry is scaled by (`RIVER_SCALE`): a delta covers a small share of its
+/// catchment (the Mississippi's, 1 %), and the land it would come from isn't larger.
+const SEDIMENT_SCALE: f64 = 100.0;
 /// Years since the sea reached today's level (the end of the last ice age).
 const HOLOCENE: f64 = 7000.0;
 /// Share of a river's sediment that stays in its delta (the rest is carried out to sea).
@@ -25,7 +29,7 @@ const PLAIN_HEIGHT: f64 = 1.5;
 const FRONT_SLOPE: f64 = 0.03;
 /// Furthest a delta's shore reaches from its river's mouth (as its shape counts distance), in
 /// blocks.
-const REACH: f64 = 1200.0;
+const REACH: f64 = 600.0;
 /// Its front reaches this much further (as a share of [`REACH`]).
 const FRONT_REACH: f64 = 0.5;
 /// The thinnest a delta lies over the sea floor, in metres (bounds how far a delta can reach).
@@ -35,7 +39,7 @@ const MIN_VOLUME: f64 = 1.0e4;
 /// How much a delta's edge wanders in and out, as a share of its radius.
 const LOBES: f64 = 0.5;
 /// Wavelength of a delta's lobes, in blocks.
-const LOBE_WAVELENGTH: f64 = 300.0;
+const LOBE_WAVELENGTH: f64 = 200.0;
 /// Deltas reach further ahead (along the river) than to the side, by this share.
 const AHEAD: f64 = 0.3;
 /// Rivers with at least this discharge (m³/s) split into distributaries on their deltas.
@@ -52,9 +56,9 @@ const SEARCH_STEPS: usize = 24;
 /// `sediment` (m). `flow` is the drainage tree of the ground; `erosion` the rate at which each
 /// cell's ground erodes (m/yr), whose sediment goes down the tree.
 pub(super) fn build(params: GenParams, grid: &Grid, flow: &Flow, erosion: &[f32], h: &mut [f64], sediment: &mut [f64]) {
-    // Sediment load leaving each cell, in m³/yr: rivers carry the sediment of the larger
-    // catchments whose water they carry.
-    let mut load: Vec<f64> = erosion.iter().map(|&e| e as f64 * grid.area() * RIVER_SCALE).collect();
+    // Sediment load leaving each cell, in m³/yr: rivers carry the sediment of larger
+    // catchments.
+    let mut load: Vec<f64> = erosion.iter().map(|&e| e as f64 * grid.area() * SEDIMENT_SCALE).collect();
     let mut mouths = Vec::new();
     for &i in flow.order.iter().rev() {
         let i = i as usize;

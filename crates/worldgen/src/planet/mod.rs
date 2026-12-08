@@ -40,6 +40,12 @@ use grid::Grid;
 use lambda_world::WorldShape;
 use layers::Layers;
 
+/// Mountains stand for ones this many times higher (design doc §7, Scale): their peaks of
+/// 600–750 m for Earth's high ranges. What height does through the atmosphere (it cools the air)
+/// acts on heights scaled by it, so mountains have the climate, and the alpine zones, of the
+/// mountains they stand for.
+pub(crate) const RELIEF_SCALE: f64 = 5.0;
+
 /// Edge length of a planet cell, in blocks. The planet grid of the default world is
 /// 4096 × 2048 cells.
 pub const CELL_SIZE: i32 = 16;

@@ -4,20 +4,10 @@
 mod strata;
 
 use crate::generator::Palette;
-use crate::model::{Column, Model, Water};
-use crate::planet::Soil;
+use crate::model::{Column, Cover, Material, Model};
 use lambda_world::coords::{CHUNK_SIZE, MAX_Z, MIN_Z};
 use lambda_world::{BlockState, ChunkColumn, LocalPos};
 pub(crate) use strata::Strata;
-
-/// Desert ground gentler than this (rise over run) is sand; steeper, gravel.
-const DUNE_SLOPE: f32 = 0.3;
-/// Desert ground steeper than this is bare rock.
-const DESERT_ROCK_SLOPE: f32 = 0.6;
-/// Thickness of the sea or lake floor's sediment, in blocks.
-const FLOOR_DEPTH: i32 = 3;
-/// Sea deeper than this (metres) has a floor of clay rather than sand.
-const SAND_FLOOR_DEPTH: i32 = 15;
 
 pub(crate) fn generate(col: &mut ChunkColumn, model: &Model, strata: &Strata, b: &Palette) {
     let columns = model.columns(col.pos());
@@ -126,29 +116,16 @@ impl Profile {
 
 /// The column's top block, the blocks under it and their depth.
 fn surface(c: &Column, b: &Palette) -> (BlockState, BlockState, i32) {
-    match c.body {
-        Water::Sea if c.water - c.ground > SAND_FLOOR_DEPTH => return (b.clay, b.clay, FLOOR_DEPTH),
-        Water::Sea => return (b.sand, b.sand, FLOOR_DEPTH),
-        Water::Lake => return (b.clay, b.clay, FLOOR_DEPTH),
-        Water::River => return (b.gravel, b.gravel, FLOOR_DEPTH),
-        Water::None => {}
-    }
-    if c.beach {
-        return (b.sand, b.sand, 4);
-    }
-    match c.soil {
-        // The dry edge of the sea or a lake (whose cells have no soil): its shore.
-        Soil::None => (b.sand, b.sand, 4),
-        // No soil: the rock shows.
-        Soil::Rocky => (b.rock, b.rock, 0),
-        Soil::Desert if c.slope < DUNE_SLOPE => (b.sand, b.sand, 4),
-        Soil::Desert if c.slope < DESERT_ROCK_SLOPE => (b.gravel, b.gravel, 1),
-        Soil::Desert => (b.rock, b.rock, 0),
-        Soil::Tundra | Soil::Alluvial => (b.grass, b.dirt, 2),
-        Soil::Peat | Soil::Savanna | Soil::Podzol | Soil::BrownEarth => (b.grass, b.dirt, 3),
-        Soil::Chernozem => (b.grass, b.dirt, 4),
-        Soil::Laterite => (b.grass, b.dirt, 5),
-    }
+    let Cover { material, depth } = c.cover();
+    let (top, under) = match material {
+        Material::Soil => (b.grass, b.dirt),
+        Material::Sand => (b.sand, b.sand),
+        Material::Gravel => (b.gravel, b.gravel),
+        Material::Clay => (b.clay, b.clay),
+        // (No depth: the rock below shows.)
+        Material::Rock => (b.rock, b.rock),
+    };
+    (top, under, depth)
 }
 
 /// Alluvium: beds of gravel, sand and clay.

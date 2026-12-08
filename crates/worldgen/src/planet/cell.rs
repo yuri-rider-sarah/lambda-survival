@@ -49,6 +49,17 @@ impl Cell {
     pub fn has_lake(&self) -> bool {
         !self.sea && self.water > self.elevation
     }
+
+    /// The mean temperature of the warmest month (°C) of ground at `height` (m) in the cell.
+    pub(crate) fn summer_at(&self, height: f64) -> f64 {
+        (self.temperature + self.swing) as f64
+            - super::climate::cooling(height.max(0.0) - self.elevation.max(0.0) as f64)
+    }
+
+    /// Whether ground at `height` (m) in the cell is above the treeline.
+    pub(crate) fn above_treeline(&self, height: f64) -> bool {
+        self.summer_at(height) < super::climate::TREELINE_SUMMER
+    }
 }
 
 /// Rock provinces: the geological setting of the upper crust, which decides its rocks (chunk
@@ -92,6 +103,19 @@ impl Rock {
             Rock::OldOrogen | Rock::FoldBelt => 1.0,
             Rock::Rift => 1.2,
             Rock::Platform | Rock::Basin => 1.6,
+        }
+    }
+
+    /// The steepest slope (rise over run) the rock's hillsides stand at over a planet cell before
+    /// they fail in landslides: strong, massive rock stands steeper than weak, bedded rock
+    /// (Earth's threshold hillslopes: about 0.6 for weak sediments to over 1 for granite).
+    pub(crate) fn critical_slope(self) -> f64 {
+        match self {
+            Rock::Granite | Rock::Shield | Rock::Metamorphic => 1.1,
+            Rock::Basalt | Rock::Volcanic | Rock::OceanCrust => 0.95,
+            Rock::OldOrogen | Rock::FoldBelt => 0.85,
+            Rock::Rift => 0.75,
+            Rock::Platform | Rock::Basin => 0.65,
         }
     }
 }

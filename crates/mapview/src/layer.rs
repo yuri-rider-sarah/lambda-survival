@@ -2,17 +2,18 @@
 
 use lambda_worldgen::planet::{CELL_SIZE, Ores, Planet, Rock, Soil};
 
-/// Hypsometric tints of the elevation layer: (metres, colour), interpolated between.
+/// Hypsometric tints of the elevation layer: (metres, colour), interpolated between. The
+/// highest peaks are white (they reach about 700 m).
 const ELEVATION_TINTS: [(f64, [u8; 3]); 9] = [
     (-400.0, [8, 24, 72]),
     (-100.0, [24, 72, 140]),
     (-1.0, [70, 140, 200]),
     (0.0, [222, 208, 150]),
     (10.0, [96, 160, 72]),
-    (150.0, [150, 180, 90]),
-    (350.0, [170, 140, 90]),
-    (600.0, [130, 110, 100]),
-    (900.0, [245, 245, 245]),
+    (100.0, [150, 180, 90]),
+    (250.0, [170, 140, 90]),
+    (420.0, [130, 110, 100]),
+    (650.0, [245, 245, 245]),
 ];
 
 /// The rock provinces' names and colours.

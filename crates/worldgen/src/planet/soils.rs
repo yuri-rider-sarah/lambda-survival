@@ -5,17 +5,20 @@
 //! where evaporation far outstrips rain, peat in cool waterlogged lowlands, podzols under cool
 //! humid forests, laterite in the wet tropics, black steppe soils (chernozem) in the
 //! semi-arid grasslands and red savanna soils in the dry tropics, alluvium on river plains,
-//! thin rocky soils on steep slopes, and brown earths elsewhere.
+//! and brown earths elsewhere. Where the ground wears away faster than rock weathers into soil
+//! (rising mountains, steep slopes), the rock lies bare.
 
 use super::grid::Grid;
 use super::{Soil, climate};
 
 /// Slopes steeper than this (rise over run) hold only thin, rocky soil.
-const STEEP: f64 = 0.7;
-/// Ground whose warmest month is colder than this (°C) is tundra.
-const TUNDRA_SUMMER: f64 = 10.0;
-/// Below this aridity index (precipitation over potential evapotranspiration) is desert.
-const DESERT_ARIDITY: f64 = 0.2;
+const STEEP: f64 = 0.6;
+/// Ground eroding faster than this (m/yr) is bare rock: soil can't form faster (Earth's soil
+/// production on bare rock: about 0.05 to 0.3 mm/yr).
+const SOIL_PRODUCTION: f64 = 0.25e-3;
+/// Below this aridity index (precipitation over potential evapotranspiration) is desert
+/// (Köppen's deserts: rain under about half the dry limit, an aridity of about 0.25 to 0.3).
+const DESERT_ARIDITY: f64 = 0.28;
 /// Below this aridity index is semi-arid (steppe or savanna).
 const SEMI_ARID: f64 = 0.65;
 /// Above this aridity index is humid.
@@ -35,6 +38,8 @@ const PLAIN: f64 = 0.05;
 
 pub(super) struct SoilInput<'a> {
     pub elevation: &'a [f32],
+    /// Rate at which the ground erodes (m/yr).
+    pub erosion: &'a [f32],
     pub water: &'a [f32],
     pub sediment: &'a [f32],
     pub temperature: &'a [f32],
@@ -43,6 +48,31 @@ pub(super) struct SoilInput<'a> {
 }
 
 pub(super) fn simulate(grid: &Grid, input: &SoilInput) -> Vec<Soil> {
+    let soil = rules(grid, input);
+    if log::log_enabled!(log::Level::Debug) {
+        let mut count = [0usize; 16];
+        for &s in &soil {
+            count[s as usize] += 1;
+        }
+        let land = (soil.len() - count[Soil::None as usize]).max(1);
+        let share = |s: Soil| 100.0 * count[s as usize] as f64 / land as f64;
+        let alpine = (0..soil.len())
+            .filter(|&i| soil[i] != Soil::None)
+            .filter(|&i| ((input.temperature[i] + input.swing[i]) as f64) < climate::TREELINE_SUMMER)
+            .count();
+        log::debug!(
+            "soils: rocky {:.1} %, desert {:.1} %, tundra {:.1} %, alluvial {:.1} %; above the treeline {:.1} %",
+            share(Soil::Rocky),
+            share(Soil::Desert),
+            share(Soil::Tundra),
+            share(Soil::Alluvial),
+            100.0 * alpine as f64 / land as f64
+        );
+    }
+    soil
+}
+
+fn rules(grid: &Grid, input: &SoilInput) -> Vec<Soil> {
     grid.field(|i| {
         let e = input.elevation[i] as f64;
         if e < 0.0 && input.water[i] >= 0.0 || input.water[i] > input.elevation[i] {
@@ -58,9 +88,9 @@ pub(super) fn simulate(grid: &Grid, input: &SoilInput) -> Vec<Soil> {
         let summer = t + input.swing[i] as f64;
         let pet = climate::evapotranspiration(t);
         let aridity = if pet > 0.0 { input.precipitation[i] as f64 / pet } else { f64::INFINITY };
-        if slope > STEEP {
+        if slope > STEEP || input.erosion[i] as f64 > SOIL_PRODUCTION {
             Soil::Rocky
-        } else if summer < TUNDRA_SUMMER {
+        } else if summer < climate::TREELINE_SUMMER {
             Soil::Tundra
         } else if aridity < DESERT_ARIDITY {
             Soil::Desert

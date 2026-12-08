@@ -29,6 +29,7 @@ pub(super) fn simulate(params: GenParams, grid: Grid) -> Planet {
         &grid,
         &soils::SoilInput {
             elevation: &drained.ground,
+            erosion: &eroded.erosion_rate,
             water: &drained.water,
             sediment: &drained.sediment,
             temperature: &climate.temperature,

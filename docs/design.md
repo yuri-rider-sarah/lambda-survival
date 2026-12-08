@@ -160,21 +160,29 @@ are first needed.
 ### Scale
 
 - Locally, 1 block = 1 m, horizontally and vertically. Local processes (erosion, rivers,
-  temperature lapse rate, evaporation) are simulated at that real scale with real constants.
-- The planet is tiny (65 km around by default). Planet-wide geometry is sized so that the
-  default world has about Earth's proportions: about as many plates (~15) and continents, and
-  climate bands by latitude. Distances that belong to that geometry are Earth's shrunk by the
-  ratio of the circumferences (about 1/611): the age of the ocean floor from its distance to
-  a ridge, how far wind carries moisture.
+  evaporation) are simulated at that real scale with real constants. (Height's effect on the
+  climate is the exception: it is scaled, see below.)
+- The planet is tiny (65 km around by default). Planet-wide geometry is sized so that a player
+  finds variety within reach: the default world has about four times Earth's count of plates
+  (~60) and continents (~25), each a quarter of the area Earth's shrunk with the planet would
+  cover, with climate bands by latitude as on Earth. Distances that belong to that geometry
+  are Earth's shrunk by twice the ratio of the circumferences (about 1/1200): the age of the
+  ocean floor from its distance to a ridge, how far wind carries moisture.
 - Tectonic landforms (mountain belts, arcs, rifts, shelves, volcanoes) are not shrunk that
-  far: they are a few kilometres wide and some hundreds of metres high, so that erosion at real
-  scale can shape them and they fit the height range. Their sizes are their own constants.
-  Ocean depths are Earth's compressed (to −150 … −350 m).
-- **Rivers carry the flow of catchments 100 times their own** (`RIVER_SCALE`). Real runoff
+  far: they are one to three kilometres wide and some hundreds of metres high, so that erosion
+  at real scale can shape them and they fit the height range. Their sizes are their own
+  constants. Ocean depths are Earth's compressed (to −150 … −350 m).
+- **Rivers carry the flow of catchments 400 times their own** (`RIVER_SCALE`). Real runoff
   from the tiny planet's catchments would make creeks of all its rivers: its whole land gives
   off a few m³/s. Rivers stand for those of larger catchments, as mountains stand for larger
   mountains. Every gain and loss of water is scaled alike (lakes' evaporation too, so lakes
-  balance as unscaled), and so is the sediment rivers carry to their deltas.
+  balance as unscaled). The sediment they carry to their deltas is scaled less (100 times):
+  a delta covers a small share of its catchment, and the land it comes from isn't larger.
+- **Mountains stand for mountains 5 times higher** (`RELIEF_SCALE`): their 600–750 m peaks
+  for Earth's high ranges'. What height does through the atmosphere acts on heights scaled by
+  it (the air cools 5 × 6.5 °C per km), so mountains have the climate of those they stand
+  for: a treeline (where the warmest month is under 10 °C, which trees and the tundra soil
+  rule share), and frost-shattered alpine ground above it.
 - Sea level is z = 0.
 
 ### Planet simulation
@@ -191,7 +199,7 @@ world, on 4 cores) and **stored in the world** (`planet.bin`, §6). Code:
   heights alone take 4 GB, and erosion at that size would need tens of GB of memory;
 - a **tectonic grid** of 64-block cells: plates and boundaries, whose landforms are
   kilometres wide;
-- a **climate grid** of 256-block cells: climate varies over kilometres.
+- a **climate grid** of 128-block cells: climate varies over kilometres.
 
 - **Everything it produces is stored and frozen.** Nothing is recomputed from it later, so
   biomes and ore regions never shift under existing worlds. The layers are stored as
@@ -228,19 +236,22 @@ world, on 4 cores) and **stored in the world** (`planet.bin`, §6). Code:
   2. **Crust → level**: shelves, slopes and the rise of continents' interiors give the level
      each cell's crust stands at.
   3. **Climate, first pass**: sea-level temperature by latitude (fitted to Earth's zonal
-     means), with the standard lapse rate. Precipitation is the steady state of moisture
+     means), with the standard lapse rate over heights scaled by `RELIEF_SCALE`. Precipitation is the steady state of moisture
      transport: prevailing winds by latitude band (trades, westerlies, polar easterlies, with
      their north–south parts, varying smoothly with latitude), eddy diffusion, uptake over
      the sea (Clausius–Clapeyron), rain-out, more where air rises on a large scale (tropics,
-     storm tracks) and up to 4 times more where the wind climbs the terrain (less where it
-     descends), and part of the rain on land recycled. Solved by Gauss–Seidel sweeps of an
+     storm tracks), far less where it sinks under the subtropical highs (the deserts' belt),
+     up to 4 times more where the wind climbs the terrain (less where it descends), and part
+     of the rain on land recycled. Solved by Gauss–Seidel sweeps of an
      upwind scheme. Seasonal swing grows with latitude and downwind of land.
-  4. **Erosion**: the land rises as a block (0.5 mm/yr) up to its crust's level (which is
+  4. **Erosion**: the land rises as a block (0.1 mm/yr: slowly enough that rivers dissect
+     uplands as they rise, rather than leaving flat tops between gorges) up to its crust's level (which is
      given roughness, more near sea level, so coasts wind), active belts keep rising, and
      rivers cut it down (stream-power law, implicit O(n) solver over a drainage tree from
      priority flood, erodibility by rock: hard crystalline rock stands as peaks, soft
-     sediments wear down), slopes creep (diffusion) and fail in landslides beyond a critical
-     slope, for 5 Myr: 4 Myr on 32-block cells, where the large networks organise cheaply,
+     sediments wear down), slopes creep (diffusion) and fail in landslides beyond their rock's
+     critical slope (0.65 for weak sediments to 1.1 for granite: hard rock stands steep), for
+     5 Myr: 4 Myr on 32-block cells, where the large networks organise cheaply,
      then 1 Myr on the planet's grid, which carves the small valleys. The drainage area
      spreads over every way downhill in proportion to the slope (multiple flow directions),
      and each cell's receiver is chosen among the ways downhill at random, weighted by slope
@@ -258,8 +269,10 @@ world, on 4 cores) and **stored in the world** (`planet.bin`, §6). Code:
      larger rivers split into **distributaries** across their deltas (each down the steepest
      way, cut into the plain, with a share of the discharge); river courses smoothed through
      the cells, wandering from their centres so they wind.
-  7. **Soils** by rules from climate, slope and sediment (tundra, desert, alluvium, peat,
-     laterite, chernozem, savanna, podzol, brown earth, thin rocky soil), and **ore
+  7. **Soils** by rules from climate, slope and sediment (tundra, desert below Köppen's
+     aridity, alluvium, peat, laterite, chernozem, savanna, podzol, brown earth), bare rock
+     where the ground erodes faster than rock weathers into soil (0.25 mm/yr: rising
+     mountains) or is steep, and **ore
      provinces** from geology (tin around batholiths, porphyry copper in arcs, banded iron in
      shields, bog iron in peat, coal in foreland basins, placer gold downstream of mountain
      rock, salt in dry closed basins).
@@ -273,25 +286,50 @@ world, on 4 cores) and **stored in the world** (`planet.bin`, §6). Code:
 
 Generation is a sequence of passes over a column:
 
-1. `terrain`: the ground's height interpolated smoothly between cell centres (Catmull–Rom),
-   with a few metres of detail that grows with the slope and sharpens into ridges and gullies
-   on steep ground, fading out near rivers; river channels cut along the courses
-   (Catmull–Rom curves through the course points, so rivers bend smoothly; a distributary's
-   curve leaves its delta's apex), with hydraulic geometry from the discharge
-   (width ≈ 4·Q^0.5, at most 32 blocks; depth ≈ 0.4·Q^0.4; at least 2 × 1.5 blocks), their
-   surface falling linearly from cell to cell, the ground beside them coming down (or up) to
-   the water over a valley floor and walls as wide as the height to cover needs; a river
-   ending in the sea or a lake carries on a cell into it, so it reaches the water wherever the
-   shore falls; ground under standing water lies at least a block below it, and the dry edge
-   of a water cell is sand; lakes and the
-   sea filling the ground below their level near their cells (around lakes, the ground is
-   either under water or a shore at their level, never a dry pit beside them); rock strata by
-   province (flat beds of sandstone, limestone and shale on platforms and in basins, folded
-   beds in fold belts, steep bands of gneiss, schist, marble and quartzite in metamorphic
-   cores, andesite in arcs, basalt, granite, a basement below); alluvium; soil by type (sand
-   on beaches and gentle desert ground, gravel and bare rock on desert slopes). Rock and soil
-   come from the cells around, blended by a smooth random threshold at a wandering position,
-   so their boundaries meander instead of following the cell grid.
+1. `terrain`: the planet's cells refined to blocks by a few rules, each standing for a real
+   process (code: `model`):
+   - **Relief.** The height is interpolated smoothly between cell centres (Catmull–Rom,
+     within the range of the cells around), with detail below the cell size: a few metres
+     on plains; on steep ground spurs and gullies up to 20 m (streams cutting it), more on
+     crests, so steepness is uneven. How steep "steep" is goes by the relief of the cells
+     around, not the local gradient alone (which vanishes on crests and summits). Anything
+     decided from the cells around is interpolated between cells like their values, so the
+     ground is continuous across cells (a test samples both sides of every cell's lines).
+   - **Outcrops.** Rock doesn't wear back evenly: on steep ground crags stand out at
+     irregular places (higher in granite and gneiss, more on crests, where soil creeps off),
+     and in bedded rock a hard bed here and there holds up a short band of cliff with a
+     ledge above.
+   - **Rivers only cut down.** Channels follow the courses (Catmull–Rom curves through the
+     course points; a distributary's curve leaves its delta's apex), with hydraulic geometry
+     from the discharge (width ≈ 4·Q^0.5, at most 32 blocks; depth ≈ 0.4·Q^0.4, at least 2
+     blocks, over a flat bed), the surface falling linearly from cell to cell. The valley is
+     a trough (a 6-block floor at the river's surface, walls rising at 0.6 and steepening to
+     meet the ground within 40 blocks), and the ground is the lower of trough and relief:
+     never a ridge beside a river. (Earlier designs raised or lowered the ground over a band
+     to meet the river, which made grooves and ridges wherever the two disagreed.) The water
+     lies the banks' height below the floor (0.6 of the depth: rivers fill their channels
+     only in floods), but never below where its cell's curve ends, so it meets the sea or a
+     lake at its level; only the 2 blocks at the channel's edge are raised to the water, so
+     water never stands against air. A river ending in standing water carries on a cell into
+     it.
+   - **Standing water.** Near a lake or the sea, ground below its level is either under it
+     or a dry shore, as the share of its cells around compares with a smooth random
+     threshold (so shores meander); the shore comes down from the water's level away from
+     it (no pit beside the water), and ground under the water lies at least a block below
+     it. Neither detail nor outcrops take ground from above the water's level to below.
+   - **Rock** by province (flat beds of sandstone, limestone and shale on platforms and in
+     basins, folded beds in fold belts, steep bands of gneiss, schist, marble and quartzite
+     in metamorphic cores, andesite in arcs, basalt, granite, a basement below); alluvium.
+     Rock and soil come from the cells around, blended by a smooth random threshold at a
+     wandering position, so their boundaries meander.
+   - **What covers the ground** (`Column::cover`, which features ask where plants can root)
+     goes by the ground's steepness at block scale (the gradient of the relief, outcrops
+     included, worked out analytically with it): each way soil forms has a mantle of
+     materials, each holding up to a steepness, and steeper ground is bare rock. Soil holds
+     up to 45°; where the ground erodes faster than soil forms, only on ledges (river gravel
+     on valley floors); above the treeline frost shatters the rock: turf on gentle ground,
+     scree up to its angle of repose (37°); deserts: dunes, then gravel. Under water, sand,
+     clay or gravel; sand on beaches and dry shores.
 2. `caves`, depending on the rock (karst in limestone, lava tubes in basalt).
 3. `ores`: deposits placed within the stored ore provinces.
 4. `surface` and `vegetation`.
@@ -303,7 +341,7 @@ Rules:
   depends on generation order or on neighbouring chunks' blocks, so features crossing chunk
   borders come out the same on every side.
 - **Passes read the model, not the blocks** of other chunks: a tree asks the terrain model
-  what its column is like (ground, water, soil). Fresh chunks contain no player blocks, so
+  what its column is like (ground, water, what covers the ground). Fresh chunks contain no player blocks, so
   fresh generation reads nothing stored. (Upgrades add player blocks to the checks: see
   below.)
 - **Independent random streams.** Each feature draws from `hash(seed, feature id, cell)`.

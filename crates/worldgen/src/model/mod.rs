@@ -3,12 +3,15 @@
 //! chunks' blocks, which keeps generation independent of order.
 //!
 //! - `relief`: the ground's height, interpolated smoothly between the planet's cells, with
-//!   detail below their size.
+//!   detail below their size; `cliffs`: rock outcrops on steep ground.
+//! - `cover`: what covers the ground (soil, sand, bare rock …).
 //! - `water`: rivers (channels carved along the planet's river courses) and lakes.
 //!
 //! Everything here is a pure function of the planet and the position, computed with exact
 //! arithmetic or `libm`, so chunks generate identically everywhere.
 
+mod cliffs;
+mod cover;
 mod relief;
 mod water;
 
@@ -20,6 +23,7 @@ use lambda_world::ChunkPos;
 use lambda_world::coords::{CHUNK_SIZE, MAX_Z, MIN_Z};
 use std::sync::Arc;
 
+pub(crate) use cover::{BARE_SLOPE, Cover, Material};
 pub use water::Water;
 
 /// Width of the polar ice walls, in blocks.
@@ -53,25 +57,24 @@ pub(crate) struct Column {
     pub soil: Soil,
     /// Thickness of loose sediment (alluvium) under the soil, in blocks.
     pub sediment: i32,
-    /// Steepness of the ground at the planet's scale (rise over run).
-    pub slope: f32,
+    /// Steepness of the ground at block scale (rise over run): its relief's, detail and
+    /// outcrops included, or the valley walls' where a river reshaped it; 0 under water.
+    pub steepness: f32,
+    /// In a river's valley, where the ground was brought down to the river.
+    pub riverside: bool,
+    /// Above the treeline: too cold in summer for trees.
+    pub alpine: bool,
     /// A beach: low ground by the sea.
     pub beach: bool,
     /// In a polar ice wall.
     pub polar: bool,
 }
 
-impl Column {
-    /// Whether water covers the ground.
-    pub fn wet(&self) -> bool {
-        self.water > self.ground
-    }
-}
-
 pub(crate) struct Model {
     params: GenParams,
     planet: Arc<Planet>,
-    detail: Fbm2,
+    detail: relief::Detail,
+    cliffs: cliffs::Cliffs,
     wander: (Fbm2, Fbm2),
     blend: Fbm2,
 }
@@ -82,7 +85,8 @@ impl Model {
         let wander = |name| Fbm2::new(stream.child(name), params.shape, BOUNDARY_WAVELENGTH, BOUNDARY_OCTAVES, 0.5);
         Model {
             params,
-            detail: relief::detail_noise(params, &stream),
+            detail: relief::Detail::new(params, &stream),
+            cliffs: cliffs::Cliffs::new(params, &stream),
             wander: (wander("wander x"), wander("wander y")),
             blend: Fbm2::new(stream.child("blend"), params.shape, BLEND_WAVELENGTH, 3, 0.5),
             planet,
@@ -117,6 +121,12 @@ impl Model {
     /// cells and river courses they need read once: far cheaper per column than
     /// [`column`](Self::column) for many columns.
     pub fn area(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> Area<'_> {
+        Area { model: self, patch: self.patch(x0, y0, x1, y1) }
+    }
+
+    /// The planet's cells and river courses the columns from `(x0, y0)` up to `(x1, y1)`
+    /// (blocks, the end excluded) need.
+    fn patch(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> Patch {
         // The columns, in a frame where cell (0, 0)'s corner is the origin.
         let south = self.params.shape.min_block_y() as i64;
         let (bx0, by0, bx1, by1) = (x0 as i64, y0 as i64 - south, x1 as i64 - 1, y1 as i64 - 1 - south);
@@ -128,10 +138,10 @@ impl Model {
         };
         let ((cx0, cx1), (cy0, cy1)) = (reads(bx0, bx1), reads(by0, by1));
         let (w, h) = (cx1 - cx0 + 1, cy1 - cy0 + 1);
-        let patch = (0..w * h).map(|k| self.cell(cx0 + k % w, cy0 + k / w)).collect();
-        let mut area = Area { model: self, x0: cx0, y0: cy0, w, h, patch, rivers: water::Nearby::default() };
-        area.rivers = water::Nearby::around(bx0, by0, bx1, by1, &|cx, cy| courses(cx, cy, &|x, y| area.cell(x, y)));
-        area
+        let cells = (0..w * h).map(|k| self.cell(cx0 + k % w, cy0 + k / w)).collect();
+        let mut patch = Patch { x0: cx0, y0: cy0, w, h, cells, rivers: water::Nearby::default() };
+        patch.rivers = water::Nearby::around(bx0, by0, bx1, by1, &|cx, cy| courses(cx, cy, &|x, y| patch.cell(x, y)));
+        patch
     }
 
     /// The planet cell at cell coordinates, wrapping in X and clamped at the walls.
@@ -140,70 +150,85 @@ impl Model {
         self.planet.cell(cx.rem_euclid(w as i64) as usize, cy.clamp(0, h as i64 - 1) as usize)
     }
 
-    /// A column, reading cells (by cell coordinates, not wrapped) through `cells`, near the
-    /// river courses `rivers`.
-    fn column_from(&self, x: i32, y: i32, cells: &dyn Fn(i64, i64) -> Cell, rivers: &water::Nearby) -> Column {
+    /// What a column is like, from the planet's cells and river courses around it.
+    fn column_from(&self, x: i32, y: i32, patch: &Patch) -> Column {
+        let cells = &|cx, cy| patch.cell(cx, cy);
         let shape = self.params.shape;
-        let polar = y < shape.min_block_y() + POLAR_WALL_WIDTH || y >= shape.max_block_y() - POLAR_WALL_WIDTH;
         // Block centres, in a frame where cell (0, 0)'s corner is the origin.
         let (fx, fy) = (x as f64 + 0.5, (y - shape.min_block_y()) as f64 + 0.5);
-        let river = rivers.nearest(fx, fy);
-        let detail = river.as_ref().map_or(1.0, |r| r.detail());
-        let relief = relief::Relief::at(fx, fy, cells, &self.detail, detail, (x, y));
         let (wx, wy) = (x as f64 + 0.5, y as f64 + 0.5);
         let threshold = (0.5 + 0.5 * self.blend.get(wx, wy)).clamp(0.0, 1.0);
-        let water = water::at(fx, fy, relief.height, threshold, cells, river.as_ref());
-        let ground = (water.ground.round() as i32).clamp(MIN_Z + HEIGHT_MARGIN, MAX_Z - HEIGHT_MARGIN);
-
         // Rock and soil from the cells around, blended irregularly: at a wandering position,
         // each cell's share of the interpolation against a smooth random threshold, so that
         // boundaries meander instead of following the cell grid.
         let jx = fx + BOUNDARY_WANDER * self.wander.0.get(wx, wy);
         let jy = fy + BOUNDARY_WANDER * self.wander.1.get(wx, wy);
-        let c = blended(jx, jy, threshold, cells);
+        let cell = blended(jx, jy, threshold, cells);
+
+        let river = patch.rivers.nearest(fx, fy);
+        let detail = river.as_ref().map_or(1.0, |r| r.detail());
+        let standing = water::Standing::near(fx, fy, cells);
+        let waterline = standing.waterline();
+        let relief = relief::Relief::at(fx, fy, cells, &self.detail, detail, (x, y), waterline);
+        let (height, gradient) = self.cliffs.apply(&relief, cell.rock, (wx, wy), detail, waterline);
+        let steepness = libm::sqrt(gradient[0] * gradient[0] + gradient[1] * gradient[1]);
+
+        let polar = y < shape.min_block_y() + POLAR_WALL_WIDTH || y >= shape.max_block_y() - POLAR_WALL_WIDTH;
+        let water = water::at(fx, fy, (height, steepness), threshold, cells, standing, river.as_ref());
+        let ground = (water.ground.round() as i32).clamp(MIN_Z + HEIGHT_MARGIN, MAX_Z - HEIGHT_MARGIN);
         let wet = water.level > ground;
+        let steepness = if wet { 0.0 } else { water.steepness };
         let beach =
             !wet && water.seaward > threshold && (ground as f64) <= BEACH_HEIGHT + BEACH_VARIATION * (threshold - 0.5);
         Column {
             ground,
             water: if wet { water.level } else { ground },
             body: if wet { water.body } else { Water::None },
-            rock: c.rock,
-            soil: if wet { Soil::None } else { c.soil },
-            sediment: relief.sediment.round() as i32,
-            slope: relief.slope as f32,
+            rock: cell.rock,
+            soil: if wet { Soil::None } else { cell.soil },
+            sediment: if steepness > BARE_SLOPE { 0 } else { relief.sediment.round() as i32 },
+            steepness: steepness as f32,
+            riverside: !wet && water.riverside,
+            alpine: cell.above_treeline(ground as f64),
             beach,
             polar,
         }
     }
 }
 
-/// The planet's cells and river courses around a rectangle of block columns, read once: all
-/// that the columns in it need (see [`Model::area`]).
+/// Columns read together (see [`Model::area`]).
 pub(crate) struct Area<'a> {
     model: &'a Model,
+    patch: Patch,
+}
+
+impl Area<'_> {
+    /// What a column of the area is like.
+    pub fn column(&self, x: i32, y: i32) -> Column {
+        self.model.column_from(x, y, &self.patch)
+    }
+}
+
+/// The planet's cells and river courses around a rectangle of block columns, read once: all
+/// that the columns in it need.
+struct Patch {
     /// The first cell of the patch (cell coordinates from the south wall, X unwrapped) and the
     /// patch's size, in cells.
     x0: i64,
     y0: i64,
     w: i64,
     h: i64,
-    patch: Vec<Cell>,
+    cells: Vec<Cell>,
     rivers: water::Nearby,
 }
 
-impl Area<'_> {
-    /// What a column of the area is like.
-    pub fn column(&self, x: i32, y: i32) -> Column {
-        self.model.column_from(x, y, &|cx, cy| self.cell(cx, cy), &self.rivers)
-    }
-
+impl Patch {
     fn cell(&self, cx: i64, cy: i64) -> Cell {
         let (dx, dy) = (cx - self.x0, cy - self.y0);
         // A read outside would take another cell's data: the reach of every reader must be
-        // counted in `Model::area`.
-        assert!((0..self.w).contains(&dx) && (0..self.h).contains(&dy), "cell {cx}, {cy} outside the area");
-        self.patch[(dy * self.w + dx) as usize]
+        // counted in `Model::patch`.
+        assert!((0..self.w).contains(&dx) && (0..self.h).contains(&dy), "cell {cx}, {cy} outside the patch");
+        self.cells[(dy * self.w + dx) as usize]
     }
 }
 

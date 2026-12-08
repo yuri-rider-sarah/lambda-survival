@@ -2,7 +2,7 @@
 
 use super::{Feature, Plan, Support};
 use crate::generator::Palette;
-use crate::model::Model;
+use crate::model::{Material, Model};
 use crate::rng::Rng;
 use lambda_world::BlockPos;
 use lambda_world::coords::MAX_Z;
@@ -20,8 +20,6 @@ const CORNER_LEAF_CHANCE: f64 = 0.5;
 /// Shortest trunk, in blocks, and how many more it may have.
 const TRUNK_MIN: i32 = 4;
 const TRUNK_EXTRA: u32 = 3;
-/// Highest ground (metres) trees grow on.
-const TREE_LINE: i32 = 400;
 
 pub(super) struct Tree;
 
@@ -48,7 +46,9 @@ impl Feature for Tree {
         let column = model.column(ax, ay);
         let h = column.ground;
         let trunk = TRUNK_MIN + rng.below(TRUNK_EXTRA) as i32;
-        if column.polar || column.wet() || column.beach || h > TREE_LINE || h + trunk + 2 >= MAX_Z {
+        // (Soil is dry ground's: never under water or on a beach.)
+        let rooted = column.cover().material == Material::Soil;
+        if column.polar || !rooted || column.alpine || h + trunk + 2 >= MAX_Z {
             return None;
         }
         let shape = model.params().shape;

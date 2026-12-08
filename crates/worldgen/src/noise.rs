@@ -5,6 +5,7 @@
 //! the nearest one that fits. Only `+ − × /` and `floor` are used, so the results are the same
 //! on every platform.
 
+use crate::math::lerp;
 use crate::rng::Stream;
 use lambda_world::WorldShape;
 
@@ -55,19 +56,32 @@ impl Noise2 {
     }
 
     pub fn get(&self, x: f64, y: f64) -> f64 {
+        self.sample(x, y).0
+    }
+
+    /// The noise and its gradient (per block, along X and Y).
+    pub fn sample(&self, x: f64, y: f64) -> (f64, [f64; 2]) {
         let (fx, fy) = (self.lattice.x(x), y * self.lattice.scale);
         let (x0, y0) = (fx.floor(), fy.floor());
         let (tx, ty) = (fx - x0, fy - y0);
         let (ix, iy) = (x0 as i64, y0 as i64);
+        // Each corner's gradient and its ramp's value here.
         let corner = |dx: i64, dy: i64| {
             let h = self.stream.hash2(self.lattice.wrap(ix + dx), iy + dy);
             let (gx, gy) = GRADIENTS_2D[(h >> 61) as usize];
-            gx * (tx - dx as f64) + gy * (ty - dy as f64)
+            (gx * (tx - dx as f64) + gy * (ty - dy as f64), gx, gy)
         };
+        let (c00, c10, c01, c11) = (corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1));
         let (u, v) = (fade(tx), fade(ty));
-        let a = lerp(corner(0, 0), corner(1, 0), u);
-        let b = lerp(corner(0, 1), corner(1, 1), u);
-        lerp(a, b, v) * SCALE_2D
+        let (du, dv) = (fade_slope(tx), fade_slope(ty));
+        let a = lerp(c00.0, c10.0, u);
+        let b = lerp(c01.0, c11.0, u);
+        let value = lerp(a, b, v) * SCALE_2D;
+        // d/dtx and d/dty of a and b, then of the whole.
+        let (ax, bx) = (lerp(c00.1, c10.1, u) + (c10.0 - c00.0) * du, lerp(c01.1, c11.1, u) + (c11.0 - c01.0) * du);
+        let (ay, by) = (lerp(c00.2, c10.2, u), lerp(c01.2, c11.2, u));
+        let k = SCALE_2D * self.lattice.scale;
+        (value, [lerp(ax, bx, v) * k, (lerp(ay, by, v) + (b - a) * dv) * k])
     }
 }
 
@@ -98,6 +112,17 @@ impl Fbm2 {
     pub fn get(&self, x: f64, y: f64) -> f64 {
         self.octaves.iter().map(|(n, a)| n.get(x, y) * a).sum::<f64>() * self.norm
     }
+
+    /// The noise and its gradient (per block, along X and Y).
+    pub fn sample(&self, x: f64, y: f64) -> (f64, [f64; 2]) {
+        let (mut v, mut g) = (0.0, [0.0; 2]);
+        for (n, a) in &self.octaves {
+            let (nv, ng) = n.sample(x, y);
+            v += nv * a;
+            g = [g[0] + ng[0] * a, g[1] + ng[1] * a];
+        }
+        (v * self.norm, [g[0] * self.norm, g[1] * self.norm])
+    }
 }
 
 /// Quintic smoothstep: continuous second derivative at lattice cells.
@@ -105,8 +130,9 @@ fn fade(t: f64) -> f64 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
-fn lerp(a: f64, b: f64, t: f64) -> f64 {
-    a + (b - a) * t
+/// The derivative of [`fade`].
+fn fade_slope(t: f64) -> f64 {
+    30.0 * t * t * (t - 1.0) * (t - 1.0)
 }
 
 #[cfg(test)]
@@ -127,6 +153,16 @@ mod tests {
         }
         // Continuous across the seam.
         assert!((n2.get(c - 0.01, 5.0) - n2.get(0.0, 5.0)).abs() < 0.01);
+        // The gradient is the noise's (numerically).
+        for i in 0..20 {
+            let (x, y) = (i as f64 * 7.13 + 0.3, i as f64 * -3.7);
+            let (_, g) = f.sample(x, y);
+            let h = 1e-5;
+            let nx = (f.get(x + h, y) - f.get(x - h, y)) / (2.0 * h);
+            let ny = (f.get(x, y + h) - f.get(x, y - h)) / (2.0 * h);
+            assert!((g[0] - nx).abs() < 1e-6 && (g[1] - ny).abs() < 1e-6, "{g:?} vs {nx}, {ny}");
+            assert_eq!(f.sample(x, y).0, f.get(x, y));
+        }
         // Zero at lattice points, and not constant.
         assert_eq!(n2.get(0.0, 0.0), 0.0);
         assert!((0..50).map(|i| n2.get(i as f64 * 3.3, 1.5)).any(|v| v.abs() > 0.2));

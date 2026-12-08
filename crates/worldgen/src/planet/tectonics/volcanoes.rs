@@ -15,17 +15,17 @@ use super::plates::Plates;
 use crate::rng::Stream;
 
 /// Spacing of arc volcanoes along the arc, on average, in blocks.
-const ARC_SPACING: f64 = 1800.0;
+const ARC_SPACING: f64 = 900.0;
 /// Height of an arc volcano (stratovolcano) above the ground around it, at the fastest
 /// subduction, in metres.
 const ARC_HEIGHT: f32 = 550.0;
 /// Radius of an arc volcano's base, in blocks.
-const ARC_RADIUS: f32 = 1400.0;
+const ARC_RADIUS: f32 = 700.0;
 /// Arc volcanoes rise where the arc's own profile is above this share of its crest's.
 const ARC_BAND: f32 = 0.6;
-/// Average area of the world per hotspot, in blocks² (Earth has about 40, shrunk with the
-/// planet).
-const HOTSPOT_AREA: f64 = 15_000.0 * 15_000.0;
+/// Average area of the world per hotspot, in blocks² (Earth has about 40; the default world,
+/// with four times Earth's plates, about 40 too: hotspots' chains are long).
+const HOTSPOT_AREA: f64 = 7_500.0 * 7_500.0;
 /// Volcanoes in a hotspot chain: the fewest and the most.
 const HOTSPOT_CHAIN: (u32, u32) = (3, 7);
 /// Height of the volcano over a hotspot (a shield volcano) above the ocean floor, in metres.
@@ -33,13 +33,13 @@ const HOTSPOT_HEIGHT: f32 = 600.0;
 /// Each older volcano of a chain is lower by this factor (subsidence and erosion).
 const HOTSPOT_DECAY: f32 = 0.6;
 /// Radius of a shield volcano's base, in blocks.
-const HOTSPOT_RADIUS: f32 = 1700.0;
+const HOTSPOT_RADIUS: f32 = 850.0;
 /// On continental crust a hotspot builds a field of smaller volcanoes: their height and radius
 /// are this share of an oceanic one's.
 const CONTINENTAL_HOTSPOT: f32 = 0.5;
 /// Spacing of the volcanoes of a hotspot chain at a plate speed of 5 cm/yr, in blocks
 /// (closer on slower plates).
-const HOTSPOT_SPACING: f64 = 2400.0;
+const HOTSPOT_SPACING: f64 = 1200.0;
 /// Range of the random factor on volcanoes' heights, and on their radii.
 const HEIGHT_VARIATION: (f32, f32) = (0.6, 1.2);
 const RADIUS_VARIATION: (f32, f32) = (0.8, 1.25);

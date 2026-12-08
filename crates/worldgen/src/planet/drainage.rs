@@ -28,8 +28,9 @@ const YEAR: f64 = 365.25 * 86_400.0;
 /// water a second: real runoff from its catchments would make creeks of all its rivers. They
 /// stand for the rivers of larger catchments, as its mountains stand for larger mountains
 /// (about the geometric mean of its catchments' areas and Earth's). Every gain and loss of
-/// water is scaled alike, lakes' evaporation too, so lakes balance as they would unscaled.
-pub(super) const RIVER_SCALE: f64 = 100.0;
+/// water is scaled alike, lakes' evaporation too, so lakes balance as they would unscaled
+/// (the sediment rivers carry is scaled less: `delta::SEDIMENT_SCALE`).
+const RIVER_SCALE: f64 = 400.0;
 /// Cells with at least this discharge (m³/s) carry a river, whose course is smoothed.
 pub(crate) const RIVER_DISCHARGE: f32 = 0.5;
 /// Passes of smoothing of the rivers' courses.

@@ -30,7 +30,7 @@ struct Entry {
 const SEED: u64 = 2;
 
 /// Chunks of the golden world: the origin, both sides of the X seam, the south wall, open
-/// sea, land with rivers, and rivers entering lakes.
+/// sea, land with rivers, and a river entering a lake.
 const CHUNKS: [(i32, i32); 16] = [
     (0, 0),
     (511, 0),
@@ -39,15 +39,15 @@ const CHUNKS: [(i32, i32); 16] = [
     (200, 0),
     (420, 0),
     (440, -60),
-    (55, -123),
-    (53, -121),
-    (75, -47),
-    (370, 86),
-    (2, 119),
-    (15, -25),
-    (20, -23),
-    (400, -103),
-    (402, -100),
+    (455, -101),
+    (461, -91),
+    (468, -91),
+    (78, -13),
+    (84, -11),
+    (39, -103),
+    (38, -103),
+    (40, -103),
+    (39, -102),
 ];
 
 /// Hashes columns by block names (runtime ids change when content is added).

@@ -7,8 +7,8 @@
 //! implicitly in linear time over the drainage tree (Braun & Willett 2013), so long time steps
 //! are stable. The drainage area spreads over every way downhill (multiple flow directions),
 //! so open slopes erode evenly and channels form where the ground converges. Slopes also creep
-//! (hillslope diffusion), and fail in landslides where rivers have cut them steeper than the
-//! critical slope. Mountain belts come close to a steady state between uplift and erosion:
+//! (hillslope diffusion), and fail in landslides where rivers have cut them steeper than their
+//! rock's critical slope (hard rock stands steeper). Mountain belts come close to a steady state between uplift and erosion:
 //! how high they stand, and their peaks, ridges and valleys, are erosion's.
 //!
 //! Through the ice ages the sea stood lower than today, and rivers cut their valleys down to
@@ -23,6 +23,7 @@ use super::Rock;
 use super::flow::{FLOODED, Flow};
 use super::grid::{Grid, STEP};
 use crate::GenParams;
+use crate::math::smoothstep;
 use crate::noise::Fbm2;
 use crate::rng::Stream;
 
@@ -38,8 +39,6 @@ const TIME_STEP: f64 = 2.0e5;
 /// `m` = 0.5 (of the drainage area) and `n` = 1 (of the slope), in yr⁻¹ (Earth's: 10⁻⁶ for
 /// hard rock to 10⁻⁴ for soft). Each rock's is this times its own factor.
 const ERODIBILITY: f64 = 1.5e-5;
-/// Slopes steeper than this (rise over run) fail in landslides (Earth's: about 0.6 to 0.8).
-const CRITICAL_SLOPE: f64 = 0.7;
 /// Rainfall at which a cell's area counts fully towards drainage, in mm/yr.
 const REFERENCE_RAINFALL: f64 = 1000.0;
 /// Hillslope diffusivity, in m²/yr.
@@ -49,10 +48,13 @@ const DIFFUSION_LIMIT: f64 = 0.2;
 /// The land starts nearly flat, this high (m) plus its roughness, and rises to the crust's
 /// level.
 const INITIAL_HEIGHT: f64 = 1.0;
-/// Rate at which the land rises until it reaches the crust's level, in m/yr. All land rises at
-/// the same rate, as a block, so rivers cut their networks back from the coasts into it,
-/// branching as they go. (Active mountain belts rise on top of this, at their own rate.)
-const UPLIFT_RATE: f64 = 5.0e-4;
+/// Rate at which the land rises until it reaches the crust's level, in m/yr (Earth's broad
+/// uplift away from mountain belts: about 0.01 to 0.1 mm/yr). All land rises at the same
+/// rate, as a block, so rivers cut their networks back from the coasts into it, branching as
+/// they go; slowly enough that they dissect uplands as they rise, rather than cutting gorges
+/// into a block risen faster than they can follow and leaving flat tops between them. (Active
+/// mountain belts rise on top of this, at their own rate.)
+const UPLIFT_RATE: f64 = 1.0e-4;
 /// Roughness of the crust's level and the initial land surface (m, either way): the hills
 /// that the uplift's smooth profile lacks (resistant and weak rock, old landforms). It
 /// decides where the first channels run.
@@ -67,7 +69,7 @@ const COAST_BAND: f64 = 40.0;
 /// this one it has all of it.
 const SMOOTH_FLOOR: (f64, f64) = (-200.0, -100.0);
 /// Wavelength of the largest irregularities of the initial surface, in blocks.
-const ROUGHNESS_WAVELENGTH: f64 = 2048.0;
+const ROUGHNESS_WAVELENGTH: f64 = 1024.0;
 /// Amplitude ratio between successive octaves of the roughness: about a fractal coast's.
 const ROUGHNESS_GAIN: f64 = 0.55;
 /// Sea level through the erosion (an ice age's), in metres.
@@ -114,13 +116,21 @@ pub(super) fn erode(
     });
     let routing = Stream::new(params.seed, "planet/erosion routing");
     let erodibility: Vec<f32> = rock.iter().map(|r| (ERODIBILITY * r.erodibility()) as f32).collect();
-    let fine = Land::new(grid, level, uplift, precipitation, &erodibility, &rough);
+    let critical: Vec<f32> = rock.iter().map(|r| r.critical_slope() as f32).collect();
+    let fine = Land::new(grid, level, uplift, precipitation, &erodibility, &critical, &rough);
     let (mut h, duration) = match Grid::new(grid.shape, grid.cell as i32 * COARSE_FACTOR) {
         Some(coarse) => {
             let at = |field: &[f32]| coarse.resample(grid, field);
             let rough_coarse = at(&rough);
-            let land =
-                Land::new(&coarse, &at(level), &at(uplift), &at(precipitation), &at(&erodibility), &rough_coarse);
+            let land = Land::new(
+                &coarse,
+                &at(level),
+                &at(uplift),
+                &at(precipitation),
+                &at(&erodibility),
+                &at(&critical),
+                &rough_coarse,
+            );
             let mut h = land.initial();
             land.run(&coarse, &mut h, DURATION - FINE_DURATION, routing.child("coarse"));
             let h: Vec<f32> = h.iter().map(|&v| v as f32).collect();
@@ -150,6 +160,19 @@ pub(super) fn erode(
             at(1.0)
         );
     }
+    if log::log_enabled!(log::Level::Debug) {
+        let mut r: Vec<f32> = (0..n).filter(|&i| h[i] > 0.0).map(|i| rate[i]).collect();
+        r.sort_by(f32::total_cmp);
+        let at = |q: f64| r.get(((r.len() as f64 - 1.0) * q) as usize).copied().unwrap_or(0.0) * 1e3;
+        log::debug!(
+            "erosion: rates on land (mm/yr): 25 % {:.3}, median {:.3}, 75 % {:.3}, 90 % {:.3}, 99 % {:.3}",
+            at(0.25),
+            at(0.5),
+            at(0.75),
+            at(0.9),
+            at(0.99)
+        );
+    }
     Eroded { elevation: h.iter().map(|&v| v as f32).collect(), erosion_rate: rate }
 }
 
@@ -163,6 +186,8 @@ struct Land {
     rain_weight: Vec<f64>,
     /// The stream-power law's erodibility of each cell's rock (yr⁻¹).
     erodibility: Vec<f32>,
+    /// The steepest each cell's rock stands before it fails in landslides (rise over run).
+    critical: Vec<f32>,
     /// The roughness of the land when it starts rising (m).
     rough: Vec<f32>,
 }
@@ -174,6 +199,7 @@ impl Land {
         uplift: &[f32],
         precipitation: &[f32],
         erodibility: &[f32],
+        critical: &[f32],
         rough: &[f32],
     ) -> Self {
         Land {
@@ -181,6 +207,7 @@ impl Land {
             uplift: uplift.to_vec(),
             rain_weight: precipitation.iter().map(|&p| p as f64 / REFERENCE_RAINFALL).collect(),
             erodibility: erodibility.to_vec(),
+            critical: critical.to_vec(),
             rough: rough.to_vec(),
         }
     }
@@ -233,7 +260,7 @@ impl Land {
                 let f = self.erodibility[i] as f64 * dt * libm::sqrt(drainage[i]) / flow.distance[i];
                 h[i] = ((h[i] + u + f * base) / (1.0 + f)).max(base.min(h[i] + u));
             }
-            landslide(grid, h, &flow);
+            landslide(grid, h, &flow, &self.critical);
             diffuse(grid, h, &flow.ocean, LOWSTAND, dt);
             if step + 1 == steps {
                 // Erosion is what the land lost against what it was raised by.
@@ -276,14 +303,16 @@ fn spread_drainage(grid: &Grid, flow: &Flow, rain_weight: &[f64]) -> Vec<f64> {
     drainage
 }
 
-/// Slopes steeper than the critical slope fail: each cell (from the lowest up) stands at most
-/// that steeply above its neighbours, so the ground between valleys comes down as they cut.
-fn landslide(grid: &Grid, h: &mut [f64], flow: &Flow) {
+/// Slopes steeper than their rock's critical slope fail: each cell (from the lowest up) stands
+/// at most that steeply above its neighbours, so the ground between valleys comes down as they
+/// cut.
+fn landslide(grid: &Grid, h: &mut [f64], flow: &Flow, critical: &[f32]) {
     for &i in &flow.order {
         let i = i as usize;
+        let run = critical[i] as f64 * grid.cell;
         for (d, n) in grid.neighbours(i) {
             let base = if flow.ocean[n] { flow.sea_level } else { h[n] };
-            let limit = base + CRITICAL_SLOPE * STEP[d] as f64 * grid.cell;
+            let limit = base + run * STEP[d] as f64;
             if h[i] > limit && base < h[i] {
                 h[i] = limit;
             }
@@ -318,9 +347,4 @@ fn diffuse(grid: &Grid, h: &mut Vec<f64>, ocean: &[bool], sea_level: f64, dt: f6
             cur[i] + k * lap
         });
     }
-}
-
-fn smoothstep(x: f64) -> f64 {
-    let t = x.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
