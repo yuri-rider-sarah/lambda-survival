@@ -40,4 +40,7 @@
     // Bedded rock in formations tens of blocks thick, with weak partings, warped broadly; cliffs
     // stand where the rock has a hard bed over a parting.
     (version: 9, terrain: 0x788ecf34948a6b19, full: 0x90110eed19ec844f),
+    // Basalt exposed to the air is weathered (no ground moves: upgradable). From here on the
+    // golden chunks include hills of volcanic, metamorphic and folded rock.
+    (version: 10, terrain: 0x2004d2144806ea80, full: 0x4a403fa86a70795e, upgradable: true),
 ]

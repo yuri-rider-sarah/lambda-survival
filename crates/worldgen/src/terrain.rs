@@ -79,6 +79,8 @@ struct Profile {
     /// The soil's bottom (its lowest block's height).
     soil_bottom: i32,
     sediment_bottom: i32,
+    /// Rock from here up is weathered.
+    weathered_bottom: i32,
     strata: ColumnStrata,
 }
 
@@ -92,6 +94,7 @@ impl Profile {
             under,
             soil_bottom,
             sediment_bottom: soil_bottom - c.sediment,
+            weathered_bottom: c.ground - c.weathered_depth(),
             strata: strata.column(c.rock, x, y),
         }
     }
@@ -110,7 +113,7 @@ impl Profile {
         } else if z >= self.sediment_bottom {
             sediment(z, b)
         } else {
-            b.stone(strata.at(&self.strata, z))
+            b.rock(strata.at(&self.strata, z), z >= self.weathered_bottom)
         }
     }
 }

@@ -328,6 +328,10 @@ Generation is a sequence of passes over a column:
      below; alluvium. Bedded rock is a pile of formations, each 20 to 60 blocks of one stone
      with thin weak partings (thick enough for caves). Broad warps bring different formations
      to the surface from place to place.
+     Rock textures show each rock as it looks outdoors, with a mean reflectance near real
+     weathered rock's (about 0.13 to 0.5). Weathering changes dark volcanic rock most, so
+     basalt within a few blocks of a dry rock face is a block of its own, `weathered_basalt`;
+     fresh basalt underneath stays dark.
      Rock and soil come from the cells around, blended by a smooth random threshold at a
      wandering position, so their boundaries meander.
    - **What covers the ground** (`Column::cover`, which features ask where plants can root)

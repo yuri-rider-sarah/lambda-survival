@@ -35,7 +35,7 @@ use lambda_world::{BlockPos, BlockState, ChunkColumn, ChunkPos, WorldShape};
 /// Version of the generator's output. Bump it for any change to what it generates; a world
 /// from an older (compatible) version is upgraded when it is opened. Golden tests
 /// (`golden.ron`) fail until it is bumped.
-pub const GENERATOR_VERSION: u32 = 9;
+pub const GENERATOR_VERSION: u32 = 10;
 
 /// The oldest generator version whose worlds can be upgraded to this one. A change to the
 /// planet simulation, or one to the terrain that would move the ground under players' builds,

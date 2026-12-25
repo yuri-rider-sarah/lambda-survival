@@ -68,6 +68,7 @@ pub(crate) struct Palette {
     pub water: BlockState,
     pub oak_log: BlockState,
     pub oak_leaves: BlockState,
+    pub weathered_basalt: BlockState,
     /// Indexed by [`Stone`].
     stones: [BlockState; Stone::ALL.len()],
     /// Indexed by state.
@@ -98,6 +99,7 @@ impl Palette {
                 .with_property(log, "axis", "z")
                 .ok_or_else(|| GeneratorError::MissingBlock("oak_log[axis=z]".into()))?,
             oak_leaves: s("oak_leaves")?,
+            weathered_basalt: s("weathered_basalt")?,
             stones,
             replaceable: (0..blocks.state_count())
                 .map(|i| blocks.def_of(BlockState::from_raw(i as u16)).replaceable)
@@ -107,6 +109,12 @@ impl Palette {
 
     pub fn stone(&self, stone: Stone) -> BlockState {
         self.stones[stone as usize]
+    }
+
+    /// The block of a stone in the ground. Weathering changes the look of dark volcanic rock
+    /// most (its iron rusts and its glass breaks down); only basalt has a block of its own for it.
+    pub fn rock(&self, stone: Stone, weathered: bool) -> BlockState {
+        if weathered && stone == Stone::Basalt { self.weathered_basalt } else { self.stone(stone) }
     }
 
     pub fn is_replaceable(&self, state: BlockState) -> bool {

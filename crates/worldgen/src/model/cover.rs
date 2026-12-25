@@ -14,6 +14,10 @@ const FLOOR_DEPTH: i32 = 3;
 /// Sea deeper than this (metres) has a floor of clay rather than sand.
 const SAND_FLOOR_DEPTH: i32 = 15;
 
+/// Thickness of the weathered crust on rock exposed to the air, in blocks, measured from the
+/// rock's face.
+const WEATHERED_CRUST: f32 = 3.0;
+
 /// The material covering the ground.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Material {
@@ -77,6 +81,15 @@ impl Column {
         };
         let material = mantle.iter().find(|&&(_, steepest)| self.steepness <= steepest).map_or(M::Rock, |&(m, _)| m);
         cover(material)
+    }
+
+    /// How far down from the ground's top rock is weathered, in blocks. The crust follows the
+    /// ground, so it reaches deeper on steep ground, whose sides are bare too.
+    pub fn weathered_depth(&self) -> i32 {
+        if self.body != Water::None {
+            return 0;
+        }
+        (WEATHERED_CRUST * (1.0 + self.steepness * self.steepness).sqrt()).ceil() as i32
     }
 
     /// How deep a material covers the ground, in blocks.
