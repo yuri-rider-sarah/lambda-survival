@@ -15,6 +15,7 @@
     (id: "sandstone", name: "Sandstone", textures: TopBottomSide(top: "sandstone_top", bottom: "sandstone_top", side: "sandstone"), hardness: 1.0, tool: Pickaxe),
     (id: "basalt", name: "Basalt", textures: Column(end: "basalt_top", side: "basalt"), hardness: 2.2, tool: Pickaxe),
     (id: "weathered_basalt", name: "Weathered Basalt", textures: Column(end: "weathered_basalt_top", side: "weathered_basalt"), hardness: 2.0, tool: Pickaxe),
+    (id: "tuff", name: "Tuff", textures: All("tuff"), hardness: 0.9, tool: Pickaxe),
     (id: "slate", name: "Slate", textures: All("slate"), hardness: 1.5, tool: Pickaxe),
     (id: "shale", name: "Shale", textures: All("shale"), hardness: 1.0, tool: Pickaxe),
     (id: "gneiss", name: "Gneiss", textures: All("gneiss"), hardness: 2.0, tool: Pickaxe),

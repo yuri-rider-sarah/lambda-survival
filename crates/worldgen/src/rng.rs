@@ -25,6 +25,11 @@ impl Stream {
         mix(mix(self.0 ^ a as u64) ^ (b as u64).rotate_left(32))
     }
 
+    /// A random value for a position in three dimensions.
+    pub fn hash3(self, a: i64, b: i64, c: i64) -> u64 {
+        mix(mix(mix(self.0 ^ a as u64) ^ (b as u64).rotate_left(32)) ^ (c as u64).rotate_left(16))
+    }
+
     /// A sequence of random values for an integer position.
     pub fn rng2(self, a: i64, b: i64) -> Rng {
         Rng(self.hash2(a, b))

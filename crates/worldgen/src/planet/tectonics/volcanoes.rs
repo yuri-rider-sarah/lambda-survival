@@ -164,6 +164,31 @@ pub(super) fn hotspots(grid: &Grid, stream: &Stream, plates: &Plates, continenta
 
 /// Adds the volcanoes to the crust's `level` (m) of `grid`'s cells, and sets their rock.
 pub(super) fn build(grid: &Grid, volcanoes: &[Volcano], level: &mut [f32], rock: &mut [Rock]) {
+    each_cell(grid, volcanoes, |i, v, p| {
+        level[i] += v.height * p;
+        if p > VOLCANIC_SHARE {
+            rock[i] = match v.kind {
+                Kind::Strato => Rock::Volcanic,
+                Kind::Shield(..) => Rock::Basalt,
+            };
+        }
+    });
+}
+
+/// How high volcanoes are piled in each cell (m), and how much of that is basalt.
+pub(super) fn piles(grid: &Grid, volcanoes: &[Volcano]) -> Vec<(f32, f32)> {
+    let mut out = vec![(0.0, 0.0); grid.len()];
+    each_cell(grid, volcanoes, |i, v, p| {
+        out[i].0 += v.height * p;
+        if matches!(v.kind, Kind::Shield(..)) {
+            out[i].1 += v.height * p;
+        }
+    });
+    out
+}
+
+/// Calls `f` with every cell a volcano covers, the volcano, and the share of its height there.
+fn each_cell(grid: &Grid, volcanoes: &[Volcano], mut f: impl FnMut(usize, &Volcano, f32)) {
     for v in volcanoes {
         // The farthest a rift zone reaches.
         let r = v.radius as f64 * (1.0 + RIFT_REACH as f64);
@@ -176,15 +201,9 @@ pub(super) fn build(grid: &Grid, volcanoes: &[Volcano], level: &mut [f32], rock:
             for cx in x0..=x1 {
                 let i = grid.index(cx.rem_euclid(grid.w as i64) as usize, cy as usize);
                 let (x, y) = grid.center(i);
-                let dx = grid.shape.delta_x_f64(v.x, x);
-                let dy = y - v.y;
-                let p = v.profile(dx, dy);
-                level[i] += v.height * p;
-                if p > VOLCANIC_SHARE {
-                    rock[i] = match v.kind {
-                        Kind::Strato => Rock::Volcanic,
-                        Kind::Shield(..) => Rock::Basalt,
-                    };
+                let p = v.profile(grid.shape.delta_x_f64(v.x, x), y - v.y);
+                if p > 0.0 {
+                    f(i, v, p);
                 }
             }
         }

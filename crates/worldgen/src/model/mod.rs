@@ -19,14 +19,14 @@ mod water;
 
 use crate::GenParams;
 use crate::noise::Fbm2;
-use crate::planet::{CELL_SIZE, Cell, Planet, Rock, Soil, courses};
+use crate::planet::{CELL_SIZE, Cell, Planet, Soil, courses};
 use crate::rng::Stream;
 use lambda_world::ChunkPos;
 use lambda_world::coords::{CHUNK_SIZE, MAX_Z, MIN_Z};
 use std::sync::Arc;
 
 pub(crate) use cover::{BARE_SLOPE, Cover, Material};
-pub(crate) use strata::{ColumnStrata, Stone, Strata};
+pub(crate) use strata::{ChunkStrata, ColumnStrata, DEEP_CRUST_TOP, Ground, Stone};
 pub(crate) use water::SEA_LEVEL;
 pub use water::Water;
 
@@ -60,7 +60,6 @@ pub(crate) struct Column {
     /// ground).
     pub water: i32,
     pub body: Water,
-    pub rock: Rock,
     pub soil: Soil,
     /// Thickness of loose sediment (alluvium) under the soil, in blocks.
     pub sediment: i32,
@@ -81,7 +80,7 @@ pub(crate) struct Model {
     params: GenParams,
     planet: Arc<Planet>,
     detail: relief::Detail,
-    strata: Strata,
+    strata: strata::Strata,
     cliffs: cliffs::Cliffs,
     wander: (Fbm2, Fbm2),
     blend: Fbm2,
@@ -95,7 +94,7 @@ impl Model {
         Model {
             params,
             detail: relief::Detail::new(params, &stream),
-            strata: Strata::new(params),
+            strata: strata::Strata::new(params),
             cliffs: cliffs::Cliffs::new(params, &stream),
             wander: (wander("wander x"), wander("wander y")),
             blend: Fbm2::new(stream.child("blend"), params.shape, BLEND_WAVELENGTH, 3, 0.5),
@@ -183,7 +182,9 @@ impl Model {
         let standing = water::Standing::near(inner, tx, ty);
         let waterline = standing.waterline();
         let relief = relief::Relief::at(&grid4, (tx, ty), &self.detail, detail, (x, y), waterline);
-        let (height, gradient) = self.cliffs.apply(&relief, &self.strata, rocks, (wx, wy), detail, waterline);
+        // (World coordinates: geology and bedding aren't read from the patch.)
+        let bedding = |x: f64, y: f64, z: f64| self.strata.bedding(&self.planet, (x, y, z));
+        let (height, gradient) = self.cliffs.apply(&relief, &bedding, rocks, (wx, wy), detail, waterline);
         let steepness = libm::sqrt(gradient[0] * gradient[0] + gradient[1] * gradient[1]);
 
         let polar = y < shape.min_block_y() + POLAR_WALL_WIDTH || y >= shape.max_block_y() - POLAR_WALL_WIDTH;
@@ -197,7 +198,6 @@ impl Model {
             ground,
             water: if wet { water.level } else { ground },
             body: if wet { water.body } else { Water::None },
-            rock: cell.rock,
             soil: if wet { Soil::None } else { cell.soil },
             sediment: if steepness > BARE_SLOPE { 0 } else { relief.sediment.round() as i32 },
             steepness: steepness as f32,
@@ -220,9 +220,21 @@ impl Area<'_> {
         self.model.params
     }
 
-    /// The rock under the ground.
-    pub fn strata(&self) -> &Strata {
-        &self.model.strata
+    /// What the rock of a column of the world is like.
+    pub fn column_strata(&self, x: i32, y: i32) -> ColumnStrata {
+        self.model.strata.column(&self.model.planet, x, y)
+    }
+
+    /// The rock of chunk `pos`, from height `bottom` up to below `top`.
+    pub fn chunk_strata(&self, pos: ChunkPos, bottom: i32, top: i32) -> ChunkStrata<'_> {
+        let o = pos.origin(0);
+        ChunkStrata::new(&self.model.strata, &self.model.planet, (o.x, o.y), (bottom, top))
+    }
+
+    /// What the ground is like at one place of a column (which [`chunk_strata`](Self::chunk_strata) gives far
+    /// more cheaply for many).
+    pub fn ground(&self, column: &ColumnStrata, at: (i32, i32, i32), loose: bool) -> Ground {
+        self.model.strata.at(&self.model.planet, column, at, loose)
     }
 
     /// What a column of the area is like.

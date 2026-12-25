@@ -5,7 +5,7 @@
 //! the nearest one that fits. Only `+ − × /` and `floor` are used, so the results are the same
 //! on every platform.
 
-use crate::math::lerp;
+use crate::math::{floor, lerp};
 use crate::rng::Stream;
 use lambda_world::WorldShape;
 
@@ -59,9 +59,8 @@ impl Noise2 {
     #[inline]
     pub fn get(&self, x: f64, y: f64) -> f64 {
         let (fx, fy) = (self.lattice.x(x), y * self.lattice.scale);
-        let (x0, y0) = (fx.floor(), fy.floor());
-        let (tx, ty) = (fx - x0, fy - y0);
-        let (ix, iy) = (x0 as i64, y0 as i64);
+        let (ix, iy) = (floor(fx), floor(fy));
+        let (tx, ty) = (fx - ix as f64, fy - iy as f64);
         let corner = |dx: i64, dy: i64| {
             let h = self.stream.hash2(self.lattice.wrap(ix + dx), iy + dy);
             let (gx, gy) = GRADIENTS_2D[(h >> 61) as usize];
@@ -76,9 +75,8 @@ impl Noise2 {
     /// The noise and its gradient (per block, along X and Y).
     pub fn sample(&self, x: f64, y: f64) -> (f64, [f64; 2]) {
         let (fx, fy) = (self.lattice.x(x), y * self.lattice.scale);
-        let (x0, y0) = (fx.floor(), fy.floor());
-        let (tx, ty) = (fx - x0, fy - y0);
-        let (ix, iy) = (x0 as i64, y0 as i64);
+        let (ix, iy) = (floor(fx), floor(fy));
+        let (tx, ty) = (fx - ix as f64, fy - iy as f64);
         // Each corner's gradient and its ramp's value here.
         let corner = |dx: i64, dy: i64| {
             let h = self.stream.hash2(self.lattice.wrap(ix + dx), iy + dy);
@@ -96,6 +94,62 @@ impl Noise2 {
         let (ay, by) = (lerp(c00.2, c10.2, u), lerp(c01.2, c11.2, u));
         let k = SCALE_2D * self.lattice.scale;
         (value, [lerp(ax, bx, v) * k, (lerp(ay, by, v) + (b - a) * dv) * k])
+    }
+}
+
+/// Gradients of the 3D lattice: towards the edges of a cube (as in Perlin's improved noise,
+/// four of them twice, so that four bits pick one).
+const GRADIENTS_3D: [(f64, f64, f64); 16] = [
+    (1.0, 1.0, 0.0),
+    (-1.0, 1.0, 0.0),
+    (1.0, -1.0, 0.0),
+    (-1.0, -1.0, 0.0),
+    (1.0, 0.0, 1.0),
+    (-1.0, 0.0, 1.0),
+    (1.0, 0.0, -1.0),
+    (-1.0, 0.0, -1.0),
+    (0.0, 1.0, 1.0),
+    (0.0, -1.0, 1.0),
+    (0.0, 1.0, -1.0),
+    (0.0, -1.0, -1.0),
+    (1.0, 1.0, 0.0),
+    (-1.0, 1.0, 0.0),
+    (0.0, -1.0, 1.0),
+    (0.0, -1.0, -1.0),
+];
+
+/// 3D gradient noise in about `[-1, 1]`, periodic in X.
+#[derive(Clone, Debug)]
+pub struct Noise3 {
+    stream: Stream,
+    lattice: Lattice,
+    /// Lattice units per block of height.
+    vertical: f64,
+}
+
+impl Noise3 {
+    /// Noise with features about `wavelength` blocks across and `height` blocks high.
+    pub fn new(stream: Stream, shape: WorldShape, wavelength: f64, height: f64) -> Self {
+        Noise3 { stream, lattice: Lattice::new(shape, wavelength), vertical: 1.0 / height }
+    }
+
+    pub fn get(&self, x: f64, y: f64, z: f64) -> f64 {
+        let (fx, fy, fz) = (self.lattice.x(x), y * self.lattice.scale, z * self.vertical);
+        let (ix, iy, iz) = (floor(fx), floor(fy), floor(fz));
+        let (tx, ty, tz) = (fx - ix as f64, fy - iy as f64, fz - iz as f64);
+        let columns = [self.lattice.wrap(ix), self.lattice.wrap(ix + 1)];
+        let corner = |dx: usize, dy: usize, dz: usize| {
+            let h = self.stream.hash3(columns[dx], iy + dy as i64, iz + dz as i64);
+            let (gx, gy, gz) = GRADIENTS_3D[(h >> 60) as usize];
+            gx * (tx - dx as f64) + gy * (ty - dy as f64) + gz * (tz - dz as f64)
+        };
+        let (u, v, w) = (fade(tx), fade(ty), fade(tz));
+        let layer = |dz| {
+            let a = lerp(corner(0, 0, dz), corner(1, 0, dz), u);
+            let b = lerp(corner(0, 1, dz), corner(1, 1, dz), u);
+            lerp(a, b, v)
+        };
+        lerp(layer(0), layer(1), w)
     }
 }
 
@@ -166,6 +220,13 @@ mod tests {
             assert_eq!(n2.get(i as f64, y), n2.get(i as f64 - c, y), "exact for whole blocks");
             assert!(n2.get(x, y).abs() <= 1.0 && f.get(x, y).abs() <= 1.0);
         }
+        let n3 = Noise3::new(Stream::new(1, "d"), shape, 37.0, 11.0);
+        for i in 0..200 {
+            let (x, y, z) = (i as f64 * 1.37, i as f64 * -2.1, i as f64 * 0.7);
+            assert!((n3.get(x, y, z) - n3.get(x + c, y, z)).abs() < 1e-9);
+            assert!(n3.get(x, y, z).abs() <= 1.05);
+        }
+        assert!((0..50).map(|i| n3.get(i as f64 * 3.3, 1.5, 2.5)).any(|v| v.abs() > 0.2));
         // Continuous across the seam.
         assert!((n2.get(c - 0.01, 5.0) - n2.get(0.0, 5.0)).abs() < 0.01);
         // The gradient is the noise's (numerically).

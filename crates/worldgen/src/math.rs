@@ -13,6 +13,14 @@ pub(crate) fn smoothstep_slope(x: f64) -> f64 {
     if (0.0..1.0).contains(&x) { 6.0 * x * (1.0 - x) } else { 0.0 }
 }
 
+/// `v` rounded down, for values well within `i64`'s range: the same as `v.floor() as i64`, but
+/// inline (without SSE 4.1, which x86-64 doesn't promise, `floor` is a function call).
+#[inline]
+pub(crate) fn floor(v: f64) -> i64 {
+    let i = v as i64;
+    i - (v < i as f64) as i64
+}
+
 /// Linear interpolation from `a` (t = 0) to `b` (t = 1).
 #[inline]
 pub(crate) fn lerp(a: f64, b: f64, t: f64) -> f64 {

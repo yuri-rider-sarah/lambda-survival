@@ -43,4 +43,7 @@
     // Basalt exposed to the air is weathered (no ground moves: upgradable). From here on the
     // golden chunks include hills of volcanic, metamorphic and folded rock.
     (version: 10, terrain: 0x2004d2144806ea80, full: 0x4a403fa86a70795e, upgradable: true),
+    // Rock worked out from its geological history, which the planet stores (format 5): sloping
+    // contacts, folds, metamorphism by burial, volcanoes' own layers; loose sediment in lenses.
+    (version: 11, terrain: 0xe553774db06a5a6a, full: 0xcc8feb7a536c23c4),
 ]

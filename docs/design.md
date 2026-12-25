@@ -202,7 +202,7 @@ world, on 4 cores) and **stored in the world** (`planet.bin`, §6). Code:
   surface at block resolution is out of reach: the default world has 2 G columns, whose
   heights alone take 4 GB, and erosion at that size would need tens of GB of memory;
 - a **tectonic grid** of 64-block cells: plates and boundaries, whose landforms are
-  kilometres wide;
+  kilometres wide, and the geology they leave;
 - a **climate grid** of 128-block cells: climate varies over kilometres.
 
 - **Everything it produces is stored and frozen.** Nothing is recomputed from it later, so
@@ -273,7 +273,14 @@ world, on 4 cores) and **stored in the world** (`planet.bin`, §6). Code:
      larger rivers split into **distributaries** across their deltas (each down the steepest
      way, cut into the plain, with a share of the discharge); river courses smoothed through
      the cells, wandering from their centres so they wind.
-  7. **Soils** by rules from climate, slope and sediment (tundra, desert below Köppen's
+  7. **Geology**: what tectonics built, as quantities on its grid, put together with the eroded
+     ground: the crust's original surface (its level, and all it rose by), the sediments'
+     thickness over the basement (thick by mountain belts and at continents' edges, none on
+     shields), folding and the distance across the belt, the volcanoes' base, the envelope of
+     their ridges and how basaltic they are, the granite's roof, and how oceanic the crust is.
+     Each cell's **rock province** is the kind of rock its ground cuts into. (Erosion, which
+     comes before, goes by the provinces tectonics built.)
+  8. **Soils** by rules from climate, slope and sediment (tundra, desert below Köppen's
      aridity, alluvium, peat, laterite, chernozem, savanna, podzol, brown earth), bare rock
      where the ground erodes faster than rock weathers into soil (0.25 mm/yr: rising
      mountains) or is steep, and **ore
@@ -302,7 +309,7 @@ Generation is a sequence of passes over a column:
    - **Outcrops.** Rock doesn't wear back evenly: on steep ground crags stand out at
      irregular places (higher in granite and gneiss, more on crests, where soil creeps off),
      and in bedded rock a hard bed over a weak parting holds up a short band of cliff here
-     and there, with a ledge where the parting wears back (the same beds as in the rock).
+     and there, with a ledge where the parting wears back (the beds the rock itself has).
      Steeply dipping beds make none.
    - **Rivers only cut down.** Channels follow the courses (Catmull–Rom curves through the
      course points; a distributary's curve leaves its delta's apex), with hydraulic geometry
@@ -322,18 +329,26 @@ Generation is a sequence of passes over a column:
      threshold (so shores meander); the shore comes down from the water's level away from
      it (no pit beside the water), and ground under the water lies at least a block below
      it. Neither detail nor outcrops take ground from above the water's level to below.
-   - **Rock** by province (`model::strata`): flat beds of sandstone, limestone and shale on
-     platforms and in basins, folded beds in fold belts, steep bands of gneiss, schist,
-     marble and quartzite in metamorphic cores, andesite in arcs, basalt, granite, a basement
-     below; alluvium. Bedded rock is a pile of formations, each 20 to 60 blocks of one stone
-     with thin weak partings (thick enough for caves). Broad warps bring different formations
-     to the surface from place to place.
+   - **Rock** (`model::strata`) is worked out at each place from its history, which the planet
+     stores as quantities (`planet::geology`), newest events first: volcanic rock (flows and
+     ash in layers following the surface the volcanoes built, before valleys cut it); granite
+     that rose in domes; sediments (formations 20 to 75 blocks thick of one stone, in beds of
+     varied thickness with weak partings, a bed passing sideways into the stone laid down at
+     the same time elsewhere); and a basement of banded gneiss and granite, or the ocean
+     floor's basalt. Mountain building folded the sediments and basement along the belt, and
+     changed them the more the deeper they lay under the crust's original surface: shale to
+     slate, schist and gneiss, limestone to marble, sandstone to quartzite. Nothing says where
+     metamorphic rock is: erosion decides what shows. Thicknesses thin out to nothing, so
+     contacts slope; they and the mixing of stones wander with 3D noise, worked out (with the
+     folds) on an 8-block lattice and interpolated.
      Rock textures show each rock as it looks outdoors, with a mean reflectance near real
      weathered rock's (about 0.13 to 0.5). Weathering changes dark volcanic rock most, so
      basalt within a few blocks of a dry rock face is a block of its own, `weathered_basalt`;
      fresh basalt underneath stays dark.
-     Rock and soil come from the cells around, blended by a smooth random threshold at a
-     wandering position, so their boundaries meander.
+   - **Loose sediment** is lenses of gravel and sand where currents ran, in mud where the water
+     was still, muddier with depth under the sea.
+   - Soil comes from the cells around, blended by a smooth random threshold at a wandering
+     position, so its boundaries meander.
    - **What covers the ground** (`Column::cover`, which features ask where plants can root)
      goes by the ground's steepness at block scale (the gradient of the relief, outcrops
      included, worked out analytically with it): each way soil forms has a mantle of
@@ -1276,7 +1291,8 @@ else can predict.
    - ~~6b. Planet simulation, inspected with the viewer.~~ Done.
    - ~~6c. Terrain and rivers.~~ Done.
    - 6d. Caves, ores, surface and vegetation, with the blocks they need. In order: ~~cross-section
-     view; rock formations~~ (done); deposits in the strata, sediment and surface; faults with
+     view; rock formations; rock from its geological history~~ (done); deposits in the strata,
+     sediment and surface; faults (thrusts and dykes among them) with
      fissures and veins; karst; volcanic caves; rich tin and copper; surface and vegetation.
    - 6e. Spawn selection, tuning, and the first compatible version (`OLDEST_COMPATIBLE`).
 7. Hydrology (§7): flowing rivers from the generated steady state, with local simulation where

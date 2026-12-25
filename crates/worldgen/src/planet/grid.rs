@@ -206,6 +206,32 @@ impl Grid {
         });
     }
 
+    /// A field smoothed over about `radius` blocks (repeated averaging with the 4 neighbours)
+    /// among the cells where `inside` holds; the others are left as they are and don't take part.
+    pub fn smooth(&self, v: &[f32], radius: f64, inside: impl Fn(usize) -> bool + Sync) -> Vec<f32> {
+        // Each pass spreads values by a variance of a cell² (half to the neighbours).
+        let passes = ((radius / self.cell) * (radius / self.cell)).ceil() as usize;
+        let mut a = v.to_vec();
+        let mut b = vec![0.0f32; v.len()];
+        for _ in 0..passes {
+            self.field_into(&mut b, |i| {
+                if !inside(i) {
+                    return a[i];
+                }
+                let (mut sum, mut count) = (0.0, 0);
+                for d in [0, 2, 4, 6] {
+                    if let Some(n) = self.neighbour(i, d).filter(|&n| inside(n)) {
+                        sum += a[n];
+                        count += 1;
+                    }
+                }
+                if count == 0 { a[i] } else { 0.5 * a[i] + 0.5 * sum / count as f32 }
+            });
+            std::mem::swap(&mut a, &mut b);
+        }
+        a
+    }
+
     /// Grows regions from seeds in order of cost (Dijkstra): each cell joins the region that
     /// reaches it most cheaply. A step into a cell costs its length (in blocks) times
     /// `cost(cell, region)`. Growth stops at `max_cost`, or once `limit` cells are claimed.

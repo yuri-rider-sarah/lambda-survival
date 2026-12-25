@@ -364,6 +364,29 @@ texture weathered_basalt_top
   dgdaaccbbcaaaccc
   cgaaaaafgaedaaac
 
+texture tuff
+  a 6e645b
+  b 958a7b
+  c a29788
+  d ada293
+  e c6bdae
+  ccdcccbeedacbeeb
+  adccbbcbbbbccdcc
+  ccccdddccbcbdcdc
+  ddbbdcdcbcdbbcdd
+  bbbbdbccbdbeeabb
+  ddceecdcbdbbdccb
+  bcbccadccdbbddbb
+  ddbddccbbdbcbdcc
+  ecbbcdccdbbbcbbe
+  cbaddcccbbbdcdbc
+  cdcdbeeddcddccdd
+  cddcccccbadddcdc
+  cdbdbccbcccdbbcc
+  bbdccdcceedddccc
+  bcddcdcbccbccccd
+  deebdbcacdbbcbab
+
 texture slate
   a 42464f
   b 52565f

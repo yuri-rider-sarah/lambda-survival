@@ -50,7 +50,7 @@ impl Surfaces<'_> {
         let c = self.area.column(shifted, y);
         let g = self.generator;
         let canonical_x = g.model.params().shape.wrap_block_x(shifted);
-        let block = terrain::top_block(&c, canonical_x, y, self.area.strata(), &g.palette);
+        let block = terrain::top_block(&c, (canonical_x, y), &self.area, &g.palette);
         Surface { ground: c.ground, water: c.water, body: c.body, polar: c.polar, block }
     }
 }

@@ -6,11 +6,12 @@
 //! Older versions are refused rather than migrated, because changes to stored planet layers
 //! correspond to incompatible terrain changes (`OLDEST_COMPATIBLE`).
 
-use super::{Layers, Planet, climate, grid::Grid, planet_grid};
+use super::geology::GeologyMap;
+use super::{Layers, Planet, climate, geology_grid, grid::Grid, planet_grid};
 use lambda_world::WorldShape;
 
 /// Current planet format version written by [`Planet::encode`].
-pub const PLANET_FORMAT_VERSION: u16 = 4;
+pub const PLANET_FORMAT_VERSION: u16 = 5;
 
 /// Fixed header size before the LZ4 block: `version: u16`, `circumference_chunks: i32`,
 /// `y_span_chunks: i32`.
@@ -31,13 +32,13 @@ pub enum PlanetError {
 }
 
 /// Exact uncompressed payload size in bytes for a planet of `n` cells and a climate grid of
-/// `climate_rows` rows and `climate_cells` cells.
-fn expected_payload_len(n: usize, climate_rows: usize, climate_cells: usize) -> Option<usize> {
+/// `climate_rows` rows and `climate_cells` cells, and a geology grid of `geology_cells`.
+fn expected_payload_len(n: usize, climate_rows: usize, climate_cells: usize, geology_cells: usize) -> Option<usize> {
     // Per planet cell: elevation(2) + rock_soil(1) + plate(2) + sediment(1) + water(2) +
     // water_ores(2) + drain(1) + discharge(2) + course(1) = 14 bytes.
     let cells = n.checked_mul(14)?;
     let climate = climate_rows.checked_mul(2)?.checked_add(climate_cells.checked_mul(4)?)?;
-    INNER_HEADER_BYTES.checked_add(cells)?.checked_add(climate)
+    INNER_HEADER_BYTES.checked_add(cells)?.checked_add(climate)?.checked_add(GeologyMap::stored_len(geology_cells)?)
 }
 
 impl Planet {
@@ -45,7 +46,8 @@ impl Planet {
         let l = &self.layers;
         let climate_rows = l.sea_level_temperature.len();
         let climate_cells = l.swing.len();
-        let len = expected_payload_len(self.grid.len(), climate_rows, climate_cells).expect("payload size fits");
+        let len = expected_payload_len(self.grid.len(), climate_rows, climate_cells, geology_grid(self.shape).len())
+            .expect("payload size fits");
         let mut payload = Vec::with_capacity(len);
         payload.extend_from_slice(&(self.grid.w as u32).to_le_bytes());
         payload.extend_from_slice(&(self.grid.h as u32).to_le_bytes());
@@ -61,6 +63,7 @@ impl Planet {
         write_i16s(&mut payload, &l.sea_level_temperature);
         write_u16s(&mut payload, &l.swing);
         write_u16s(&mut payload, &l.precipitation);
+        payload.extend(self.geology.values().flat_map(i16::to_le_bytes));
         debug_assert_eq!(payload.len(), len);
 
         let compressed = lz4_flex::compress_prepend_size(&payload);
@@ -89,7 +92,8 @@ impl Planet {
         }
         let grid = planet_grid(shape)?;
         let climate_grid = Grid::covering(shape, climate::CLIMATE_CELL);
-        let expected = expected_payload_len(grid.len(), climate_grid.h, climate_grid.len())
+        let geology_grid = geology_grid(shape);
+        let expected = expected_payload_len(grid.len(), climate_grid.h, climate_grid.len(), geology_grid.len())
             .ok_or_else(|| corrupt("grid too large".into()))?;
         let (size_bytes, compressed) =
             body.split_first_chunk::<4>().ok_or_else(|| corrupt("lz4 header too short".into()))?;
@@ -120,10 +124,14 @@ impl Planet {
             swing: read_u16s(&mut cursor, climate_grid.len())?,
             precipitation: read_u16s(&mut cursor, climate_grid.len())?,
         };
+        let geology_len = cursor.len();
+        let stored = read_i16s(&mut cursor, geology_len / 2)?;
+        let geology =
+            GeologyMap::from_values(geology_grid, &stored).ok_or_else(|| corrupt("wrong geology size".into()))?;
         if !cursor.is_empty() {
             return Err(corrupt("trailing bytes".into()));
         }
-        Planet::from_layers(shape, layers)
+        Planet::from_layers(shape, layers, geology)
     }
 }
 

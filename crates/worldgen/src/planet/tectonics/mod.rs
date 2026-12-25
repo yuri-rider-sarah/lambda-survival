@@ -32,6 +32,8 @@ mod plates;
 mod volcanoes;
 
 use super::Rock;
+use super::erosion;
+use super::geology::{Structure, between};
 use super::grid::{Grid, NONE};
 use crate::GenParams;
 use crate::noise::Fbm2;
@@ -40,7 +42,7 @@ use crust::Crust;
 use plates::Plates;
 
 /// Edge length of the tectonic grid's cells, in blocks.
-const TECTONIC_CELL: i32 = 64;
+pub(super) const TECTONIC_CELL: i32 = 64;
 /// Wavelength of the largest irregularities of continents' edges, in blocks.
 const COAST_WAVELENGTH: f64 = 2048.0;
 /// Octaves of continents' edges' irregularity, down to a few cells.
@@ -111,6 +113,32 @@ const PLUTON_WAVELENGTH: f64 = 1250.0;
 /// Batholiths are where their noise pattern exceeds this (-1 to 1: higher is rarer).
 const PLUTON_THRESHOLD: f32 = 0.3;
 
+/// Thickness of the sediments on a platform, in blocks, where the cover noise is at least
+/// [`FULL_COVER`] above [`SHIELD_COVER`]; they thin out towards the shields.
+const PLATFORM_COVER: f32 = 260.0;
+const FULL_COVER: f32 = 0.5;
+/// Thickness of the sediments that filled the sea where a mountain belt rose, and of its
+/// foreland basins, in blocks; it is reached where the belt's profile is this.
+const BELT_COVER: f32 = 700.0;
+const BELT_COVER_AT: f32 = 0.1;
+/// Thickness of the sediments at a continent's edge, in blocks: they thin out landward over the
+/// shelf and seaward down the slope.
+const MARGIN_COVER: f32 = 300.0;
+/// Rock is fully folded where a belt's profile is this.
+const FOLDED_AT: f32 = 0.4;
+/// Rock eroded from the crest of an old mountain belt since it rose, in blocks.
+const OLD_OROGEN_EROSION: f32 = 1100.0;
+/// Thickness of the lava along an arc's crest between its volcanoes, at the fastest
+/// subduction, and in a rift's graben, in blocks.
+const ARC_LAVA: f32 = 120.0;
+const RIFT_LAVA: f32 = 100.0;
+/// Share of the height active belts rose by that their land keeps, roughly.
+const UPLIFT_KEPT: f32 = 0.3;
+/// How steeply batholiths' sides fall away: blocks per unit of their noise pattern.
+const PLUTON_SIDES: f32 = 900.0;
+/// How far below its level the pattern of batholiths is where there are no roots of mountains.
+const PLUTON_ABSENT: f32 = 0.7;
+
 /// Depth of the continental shelf's edge, in metres.
 const SHELF_BREAK_DEPTH: f32 = 100.0;
 /// Average width of the continental shelf, in blocks.
@@ -160,6 +188,9 @@ pub(super) struct Tectonics {
     pub rock: Vec<Rock>,
     /// Each cell's plate (for the map viewer).
     pub plate: Vec<u32>,
+    /// The geology's structure, on the tectonic grid.
+    pub structure: Vec<Structure>,
+    pub structure_grid: Grid,
 }
 
 pub(super) fn simulate(params: GenParams, fine: &Grid) -> Tectonics {
@@ -206,6 +237,18 @@ pub(super) fn simulate(params: GenParams, fine: &Grid) -> Tectonics {
         .collect();
     let old = distances(grid, &sutures, OLD_OROGEN_WIDTH, |n, _| crust.continental[n]);
 
+    // Which side of a belt's axis a cell is on (−1 or 1): that of the axis cell nearest to it.
+    let side = |region: &[u32], cell: usize| {
+        let own = region[cell];
+        let other = grid.neighbours(cell).map(|(_, n)| region[n]).find(|&o| o != own && o != NONE);
+        if other.is_some_and(|o| o < own) { -1.0 } else { 1.0 }
+    };
+    let sides = |sources: &[(usize, f32)], region: &[u32]| -> Vec<(usize, f32)> {
+        sources.iter().map(|&(cell, _)| (cell, side(region, cell))).collect()
+    };
+    let collision_side = within_plate(&sides(&b.collision, &plates.plate), COLLISION_WIDTH);
+    let old_side = distances(grid, &sides(&sutures, &crust.terrane), OLD_OROGEN_WIDTH, |n, _| crust.continental[n]);
+
     let shelf_noise = noise("shelf", COAST_WAVELENGTH, 3);
     let swell_noise = noise("swell", SWELL_WAVELENGTH, 3);
     let cover_noise = noise("cover", SWELL_WAVELENGTH / 2.0, 3);
@@ -223,13 +266,14 @@ pub(super) fn simulate(params: GenParams, fine: &Grid) -> Tectonics {
             })
         })
         .collect();
-    let floor = smooth(grid, &floor, OCEAN_SMOOTHING, |i| !crust.continental[i]);
+    let floor = grid.smooth(&floor, OCEAN_SMOOTHING, |i| !crust.continental[i]);
 
     let mut level = vec![0.0; grid.len()];
     let mut uplift = vec![0.0; grid.len()];
     let mut rock = vec![Rock::OceanCrust; grid.len()];
     // Each cell's arc profile and strength, for placing the arcs' volcanoes.
     let mut arc_profile = vec![(0.0, 0.0); grid.len()];
+    let mut structure = vec![Structure::default(); grid.len()];
     for i in 0..grid.len() {
         let continental = crust.continental[i];
         let near_arc = arc[i].map(|(d, _)| d);
@@ -254,6 +298,8 @@ pub(super) fn simulate(params: GenParams, fine: &Grid) -> Tectonics {
             -SHELF_BREAK_DEPTH + (floor[i] + SHELF_BREAK_DEPTH) * t
         };
         let mut u = 0.0;
+        // The geology: how far a belt folded the rock here, what an old one lost, lava.
+        let (mut belt, mut worn, mut lava, mut mafic) = (0.0f32, 0.0, 0.0f32, !continental as u8 as f32);
         let mut r = if continental {
             if cover_noise[i] < SHIELD_COVER { Rock::Shield } else { Rock::Platform }
         } else {
@@ -263,6 +309,8 @@ pub(super) fn simulate(params: GenParams, fine: &Grid) -> Tectonics {
         if let Some((d, relief)) = old[i] {
             let p = bump(d / OLD_OROGEN_WIDTH);
             e += relief * p;
+            belt = p;
+            worn = OLD_OROGEN_EROSION * p;
             if p > BELT_CORE {
                 r = Rock::OldOrogen;
             }
@@ -271,6 +319,7 @@ pub(super) fn simulate(params: GenParams, fine: &Grid) -> Tectonics {
             let x = d / RIFT_WIDTH;
             e += -RIFT_DEPTH * bump(x) + RIFT_SHOULDER * bump((x - RIFT_SHOULDER_DISTANCE).abs()) * rate;
             if x < 1.0 {
+                (lava, mafic) = (RIFT_LAVA * bump(x), 1.0);
                 r = Rock::Rift;
             }
         }
@@ -305,6 +354,9 @@ pub(super) fn simulate(params: GenParams, fine: &Grid) -> Tectonics {
             }
             u += ARC_UPLIFT * rate * p * (if continental { 1.0 } else { segment.max(0.0) });
             arc_profile[i] = (p, rate);
+            if ARC_LAVA * p * rate > lava {
+                (lava, mafic) = (ARC_LAVA * p * rate, 0.0);
+            }
             if p * rate > ARC_VOLCANIC {
                 r = Rock::Volcanic;
             }
@@ -312,6 +364,7 @@ pub(super) fn simulate(params: GenParams, fine: &Grid) -> Tectonics {
         if let Some((d, rate)) = collision[i] {
             let p = bump(d / COLLISION_WIDTH);
             u += COLLISION_UPLIFT * rate * p;
+            belt = belt.max(p);
             r = if p > BELT_CORE {
                 Rock::Metamorphic
             } else if p > BELT_FLANK {
@@ -326,13 +379,42 @@ pub(super) fn simulate(params: GenParams, fine: &Grid) -> Tectonics {
         }
         level[i] = e;
         uplift[i] = u * (1.0 + UPLIFT_VARIATION as f32 * uplift_noise[i]).max(0.0);
+
+        let cover = if continental {
+            let platform = PLATFORM_COVER * between(SHIELD_COVER, SHIELD_COVER + FULL_COVER, cover_noise[i]);
+            let margin = MARGIN_COVER * bump(inland[i].map_or(f32::INFINITY, |(d, _)| d) / (2.0 * SHELF_WIDTH));
+            platform.max(margin)
+        } else {
+            MARGIN_COVER * bump(offshore[i].map_or(f32::INFINITY, |(d, _)| d) / SLOPE_WIDTH)
+        };
+        // Batholiths are the roots of mountain belts, and shields are such roots laid bare.
+        let folding = between(0.0, FOLDED_AT, belt);
+        let shield = between(SHIELD_COVER + 0.5 * FULL_COVER, SHIELD_COVER, cover_noise[i]);
+        let roots = if continental { folding.max(shield) } else { 0.0 };
+        let raised = uplift[i] * erosion::DURATION as f32;
+        structure[i] = Structure {
+            surface: raised + worn,
+            cover: cover.max(BELT_COVER * between(0.0, BELT_COVER_AT, belt)),
+            folding,
+            across: [collision_side[i], old_side[i]]
+                .iter()
+                .flatten()
+                .map(|(d, side)| d * side)
+                .min_by(|a, b| a.abs().total_cmp(&b.abs()))
+                .unwrap_or(COLLISION_WIDTH),
+            mafic,
+            oceanic: !continental as u8 as f32,
+            footing: UPLIFT_KEPT * raised,
+            volcanic: lava,
+            granite: PLUTON_SIDES * (pluton_noise[i] - PLUTON_THRESHOLD - PLUTON_ABSENT * (1.0 - roots)),
+        };
         rock[i] = r;
     }
 
     // Each side of a boundary builds its own landforms, which needn't meet exactly: the deep
     // ocean floor, buried in sediment, is smoothed across.
     let deep: Vec<bool> = (0..grid.len()).map(|i| !crust.continental[i] && level[i] < -SHELF_BREAK_DEPTH).collect();
-    let level = smooth(grid, &level, BOUNDARY_SMOOTHING, |i| deep[i]);
+    let level = grid.smooth(&level, BOUNDARY_SMOOTHING, |i| deep[i]);
 
     // On the planet's grid, with the volcanoes.
     let mut out = Tectonics {
@@ -340,10 +422,25 @@ pub(super) fn simulate(params: GenParams, fine: &Grid) -> Tectonics {
         uplift: fine.resample(grid, &uplift),
         rock: fine.nearest(grid, &rock),
         plate: fine.nearest(grid, &plates.plate),
+        structure: Vec::new(),
+        structure_grid: *grid,
     };
     let mut cones = volcanoes::arcs(grid, &stream, &arc_profile);
     cones.extend(volcanoes::hotspots(grid, &stream, &plates, &crust.continental));
     volcanoes::build(fine, &cones, &mut out.level, &mut out.rock);
+    let piles = volcanoes::piles(grid, &cones);
+    let oceanic = grid.smooth(&structure.iter().map(|s| s.oceanic).collect::<Vec<_>>(), grid.cell, |_| true);
+    for (i, s) in structure.iter_mut().enumerate() {
+        s.surface += level[i];
+        s.footing += level[i];
+        s.oceanic = oceanic[i];
+        let (pile, basalt) = piles[i];
+        if pile + s.volcanic > 0.0 {
+            s.mafic = (s.mafic * s.volcanic + basalt) / (pile + s.volcanic);
+        }
+        s.volcanic += pile;
+    }
+    out.structure = structure;
     log::debug!("tectonics: {} volcanoes", cones.len());
     out
 }
@@ -371,32 +468,6 @@ fn nearest(
     let g =
         grid.grow(seeds, max, usize::MAX, |n, k| if passable(n, sources[k as usize].0) { 1.0 } else { f32::INFINITY });
     g.region.iter().zip(&g.cost).map(|(&r, &d)| (r != NONE).then_some((d, r as usize))).collect()
-}
-
-/// A field smoothed over about `radius` blocks (repeated averaging with the 4 neighbours)
-/// among the cells where `inside` holds; the others are left as they are and don't take part.
-fn smooth(grid: &Grid, v: &[f32], radius: f64, inside: impl Fn(usize) -> bool + Sync) -> Vec<f32> {
-    // Each pass spreads values by a variance of a cell² (half to the neighbours).
-    let passes = ((radius / grid.cell) * (radius / grid.cell)).ceil() as usize;
-    let mut a = v.to_vec();
-    let mut b = vec![0.0f32; v.len()];
-    for _ in 0..passes {
-        grid.field_into(&mut b, |i| {
-            if !inside(i) {
-                return a[i];
-            }
-            let (mut sum, mut count) = (0.0, 0);
-            for d in [0, 2, 4, 6] {
-                if let Some(n) = grid.neighbour(i, d).filter(|&n| inside(n)) {
-                    sum += a[n];
-                    count += 1;
-                }
-            }
-            if count == 0 { a[i] } else { 0.5 * a[i] + 0.5 * sum / count as f32 }
-        });
-        std::mem::swap(&mut a, &mut b);
-    }
-    a
 }
 
 /// Depth of the ocean floor of an age, in metres (half-space cooling).

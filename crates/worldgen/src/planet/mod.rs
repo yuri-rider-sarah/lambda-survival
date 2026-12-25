@@ -10,6 +10,7 @@
 //! - `flow`: where water goes (erosion and drainage share it).
 //! - `cell`: what the planet knows about a cell; `layers`: how it is stored.
 //! - `course`: rivers' courses as smooth curves.
+//! - `geology`: what the crust is built of.
 //! - `grid`: the cell grid and the algorithms the stages share.
 //! - `codec`: the stored format.
 
@@ -22,6 +23,7 @@ mod delta;
 mod drainage;
 mod erosion;
 mod flow;
+mod geology;
 mod grid;
 mod layers;
 mod ores;
@@ -33,9 +35,11 @@ pub use cell::{Cell, Ores, Rock, Soil};
 pub use codec::PlanetError;
 pub use course::{COURSE_PIECES, Course, MAX_CHANNEL_WIDTH};
 pub(crate) use course::{COURSE_READS, MOUTH_REACH, courses};
+pub(crate) use geology::Geology;
 
 use crate::GenParams;
 use climate::Climate;
+use geology::GeologyMap;
 use grid::Grid;
 use lambda_world::WorldShape;
 use layers::Layers;
@@ -58,6 +62,7 @@ pub struct Planet {
     layers: Layers,
     /// The climate, read from the layers.
     climate: Climate,
+    geology: GeologyMap,
 }
 
 impl Planet {
@@ -67,13 +72,13 @@ impl Planet {
     }
 
     /// The planet of a world of `shape` from its layers (which must fit it).
-    fn from_layers(shape: WorldShape, layers: Layers) -> Result<Self, PlanetError> {
+    fn from_layers(shape: WorldShape, layers: Layers, geology: GeologyMap) -> Result<Self, PlanetError> {
         let grid = planet_grid(shape)?;
         let climate_grid = Grid::covering(shape, climate::CLIMATE_CELL);
         layers
             .validate(grid.len(), climate_grid.h, climate_grid.len())
             .map_err(|msg| PlanetError::Corrupt(msg.into()))?;
-        Ok(Planet { shape, grid, climate: layers.climate(climate_grid), layers })
+        Ok(Planet { shape, grid, climate: layers.climate(climate_grid), layers, geology })
     }
 
     pub fn shape(&self) -> WorldShape {
@@ -95,6 +100,11 @@ impl Planet {
         self.layers.cell(self.grid.index(cx, cy), self.cell_center(cx, cy), &self.climate)
     }
 
+    /// What the crust is built of at a world position.
+    pub(crate) fn geology(&self, x: f64, y: f64) -> Geology {
+        self.geology.at(x, y)
+    }
+
     /// The cell containing a world position (wrapping in X, clamped at the walls).
     pub fn cell_at(&self, x: f64, y: f64) -> (usize, usize) {
         self.grid.xy(self.grid.at((x, y)))
@@ -105,6 +115,11 @@ impl Planet {
     pub fn elevation(&self, x: f64, y: f64) -> f64 {
         self.grid.interpolate(x, y, |i| self.layers.elevation(i) as f64)
     }
+}
+
+/// The grid the geology is kept on.
+fn geology_grid(shape: WorldShape) -> Grid {
+    Grid::covering(shape, tectonics::TECTONIC_CELL)
 }
 
 /// The planet's grid for a world, if the world is a whole number of cells.

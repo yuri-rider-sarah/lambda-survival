@@ -1,5 +1,6 @@
 //! The planet simulation: runs the stages in order (design doc §7).
 
+use super::geology::GeologyMap;
 use super::grid::Grid;
 use super::layers::{Fields, Layers};
 use super::{Planet, climate, drainage, erosion, ores, soils, tectonics};
@@ -17,7 +18,7 @@ pub(super) fn simulate(params: GenParams, grid: Grid) -> Planet {
     drop(first);
     let eroded = erosion::erode(&grid, params, &tect.level, &tect.uplift, &rain, &tect.rock);
     drop(rain);
-    let (rock, plate) = (tect.rock, tect.plate);
+    let (built, plate) = (tect.rock, tect.plate);
     log::debug!("erosion: {:.2} s", t.elapsed().as_secs_f64());
     let t = std::time::Instant::now();
     let global = climate::simulate(&grid, &eroded.elevation);
@@ -27,6 +28,11 @@ pub(super) fn simulate(params: GenParams, grid: Grid) -> Planet {
     let t = std::time::Instant::now();
     let drained = drainage::simulate(params, &grid, &eroded.elevation, &eroded.erosion_rate, &climate);
     log::debug!("drainage: {:.2} s", t.elapsed().as_secs_f64());
+    let t = std::time::Instant::now();
+    let geology = GeologyMap::new(tect.structure_grid, &tect.structure, &grid, &drained.ground);
+    let bedrock: Vec<f32> = drained.ground.iter().zip(&drained.sediment).map(|(g, s)| g - s).collect();
+    let rock = geology.provinces(&grid, &bedrock, &built);
+    log::debug!("geology: {:.2} s", t.elapsed().as_secs_f64());
     let t = std::time::Instant::now();
     let soil = soils::simulate(
         &grid,
@@ -73,5 +79,5 @@ pub(super) fn simulate(params: GenParams, grid: Grid) -> Planet {
         soil,
         ores,
     });
-    Planet::from_layers(params.shape, layers).expect("the simulation fills every layer")
+    Planet::from_layers(params.shape, layers, geology).expect("the simulation fills every layer")
 }

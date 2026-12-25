@@ -28,7 +28,7 @@ use crate::noise::Fbm2;
 use crate::rng::Stream;
 
 /// Simulated time, in years.
-const DURATION: f64 = 5.0e6;
+pub(super) const DURATION: f64 = 5.0e6;
 /// The last part of it, which runs on the planet's grid (the rest on a coarser one), in years.
 const FINE_DURATION: f64 = 1.0e6;
 /// The coarser grid's cells are this many times as wide as the planet's.
