@@ -24,8 +24,8 @@ pub(super) struct Flow {
     /// Each cell's receiver: the neighbour it drains to (itself at the sea, and where water
     /// can't leave).
     pub receiver: Vec<u32>,
-    /// Distance to the receiver, in metres.
-    pub distance: Vec<f64>,
+    /// Direction index (`0..8`) to the receiver, or `NO_FLOW` (`8`) if none.
+    pub dir: Vec<u8>,
     /// The land's cells from the coasts up: every cell comes after its receiver.
     pub order: Vec<u32>,
     /// The water's surface: the ground, or a filled depression's level; the sea level at sea.
@@ -63,7 +63,7 @@ impl Flow {
             (0..n).filter(|&i| ocean[i] && grid.neighbours(i).any(|(_, nb)| !ocean[nb])).map(|i| i as u32).collect();
         Flow {
             receiver: (0..n as u32).collect(),
-            distance: vec![1.0; n],
+            dir: vec![super::drainage::NO_FLOW; n],
             order: Vec::with_capacity(n),
             water: vec![sea_level; n],
             ocean,
@@ -71,6 +71,13 @@ impl Flow {
             coast,
             done: vec![false; n],
         }
+    }
+
+    /// Distance from cell `i` to its receiver, in metres.
+    #[inline]
+    pub fn step_distance(&self, i: usize, cell: f64) -> f64 {
+        let d = self.dir[i] as usize;
+        if d < STEP.len() { STEP[d] as f64 * cell } else { cell }
     }
 
     /// Routes the water over the terrain `h` (which may have changed since the tree was made,
@@ -118,16 +125,16 @@ impl Flow {
             if land {
                 self.order.push(i as u32);
                 let mut pick = (mix(salt ^ mix(i as u64)) >> 11) as f64 / (1u64 << 53) as f64 * total;
-                let (mut receiver, mut distance) = (i as u32, 1.0);
+                let (mut receiver, mut dir) = (i as u32, super::drainage::NO_FLOW);
                 for &(nb, d, slope) in &down[..count] {
-                    (receiver, distance) = (nb as u32, STEP[d] as f64 * grid.cell);
+                    (receiver, dir) = (nb as u32, d as u8);
                     pick -= slope;
                     if pick < 0.0 {
                         break;
                     }
                 }
                 self.receiver[i] = receiver;
-                self.distance[i] = distance;
+                self.dir[i] = dir;
             }
         }
     }

@@ -10,10 +10,10 @@ use crate::physics::{BlockSource, ItemBody, PLAYER_HALF_WIDTH, step_item};
 use crate::player::{Player, Pose};
 use crate::world::World;
 use glam::DVec3;
-use lambda_world::ItemStack;
-use lambda_world::coords::CHUNK_SHIFT;
+use lambda_save::LooseItemRecord;
+use lambda_save::player::StackRecord;
 use lambda_world::time::{TICK_DURATION, ticks};
-use lambda_world::{BlockPos, BlockRegistry, ChunkPos, Content, WorldShape};
+use lambda_world::{BlockPos, BlockRegistry, ChunkPos, Content, ItemRegistry, ItemStack, WorldShape};
 use serde::{Deserialize, Serialize};
 
 /// How long a loose item lasts before it despawns (ticks).
@@ -80,16 +80,28 @@ impl LooseItem {
         self.state.body
     }
 
-    /// The column the item is in.
-    pub fn chunk(&self) -> ChunkPos {
+    /// The canonical column the item is in.
+    pub fn chunk(&self, shape: WorldShape) -> ChunkPos {
         let p = self.state.body.pos;
-        ChunkPos::new((p.x.floor() as i32) >> CHUNK_SHIFT, (p.y.floor() as i32) >> CHUNK_SHIFT)
+        shape.chunk_at(p.x, p.y)
+    }
+
+    /// Serialises this item for atomic persistence.
+    pub(super) fn to_record(&self, items: &ItemRegistry) -> LooseItemRecord {
+        LooseItemRecord {
+            stack: StackRecord { item: items.get(self.state.stack.item).id.clone(), count: self.state.stack.count },
+            pos: self.state.body.pos.to_array(),
+            vel: self.state.body.vel.to_array(),
+            on_ground: self.state.body.on_ground,
+            pickup_at: self.state.pickup_at,
+            despawn_at: self.state.despawn_at,
+        }
     }
 
     /// Moves the item through tick `tick`, if its column is loaded. Returns whether it is still
     /// there (it despawns at the end of its last tick).
     pub(super) fn step(&mut self, world: &World, content: &Content, tick: u64) -> bool {
-        if world.is_loaded(self.chunk()) {
+        if world.is_loaded(self.chunk(world.shape())) {
             let body = &mut self.state.body;
             step_item(body, TICK_DURATION.as_secs_f64(), world, &content.blocks);
             body.pos.x = world.shape().wrap_x_f64(body.pos.x);
@@ -100,16 +112,22 @@ impl LooseItem {
 
 impl Entities {
     /// Throws a stack from a player's hands in the direction they look.
-    pub(crate) fn throw_item(&mut self, shape: WorldShape, stack: ItemStack, pose: &Pose) {
+    pub(crate) fn throw_item(&mut self, shape: WorldShape, stack: ItemStack, pose: &Pose) -> EntityId {
         let start = pose.eye - DVec3::Z * THROW_HEIGHT_BELOW_EYES;
         let velocity = pose.look() * THROW_SPEED + DVec3::Z * THROW_LIFT;
-        self.spawn_item(shape, stack, start, velocity);
+        self.spawn_item(shape, stack, start, velocity)
     }
 
     /// Drops a stack that doesn't fit in a player's inventory: it doesn't fly anywhere, but lands
     /// on the player's level, above the middle of the block they stand on (the one under their
     /// box nearest their feet), or of the block they are in if nothing is under them.
-    pub(crate) fn drop_item_at_feet(&mut self, world: &World, blocks: &BlockRegistry, stack: ItemStack, pose: &Pose) {
+    pub(crate) fn drop_item_at_feet(
+        &mut self,
+        world: &World,
+        blocks: &BlockRegistry,
+        stack: ItemStack,
+        pose: &Pose,
+    ) -> EntityId {
         let feet = pose.feet;
         let below = (feet.z - SUPPORT_SEARCH_DEPTH).floor() as i32;
         let mut support: Option<(f64, BlockPos)> = None;
@@ -128,10 +146,10 @@ impl Entities {
             Some((_, pos)) => DVec3::new(pos.x as f64 + 0.5, pos.y as f64 + 0.5, (pos.z + 1) as f64),
             None => DVec3::new(feet.x.floor() + 0.5, feet.y.floor() + 0.5, feet.z),
         };
-        self.spawn_item(world.shape(), stack, start, DVec3::ZERO);
+        self.spawn_item(world.shape(), stack, start, DVec3::ZERO)
     }
 
-    fn spawn_item(&mut self, shape: WorldShape, stack: ItemStack, pos: DVec3, vel: DVec3) {
+    fn spawn_item(&mut self, shape: WorldShape, stack: ItemStack, pos: DVec3, vel: DVec3) -> EntityId {
         let pos = DVec3::new(shape.wrap_x_f64(pos.x), pos.y, pos.z);
         let state = ItemState {
             stack,
@@ -139,21 +157,42 @@ impl Entities {
             pickup_at: self.now() + PICKUP_DELAY,
             despawn_at: self.now() + ITEM_LIFETIME,
         };
+        self.spawn(|seed| Entity::Item(LooseItem::new(state, seed)))
+    }
+
+    /// Restores a saved loose item if its item id is still registered and coordinates are valid.
+    pub(super) fn restore_item(&mut self, record: &LooseItemRecord, shape: WorldShape, items: &ItemRegistry) {
+        let Some(item) = items.by_name(&record.stack.item) else {
+            log::warn!("dropping saved loose item with unknown id `{}`", record.stack.item);
+            return;
+        };
+        if record.stack.count == 0 || record.despawn_at <= self.now() {
+            return;
+        }
+        let max = items.get(item).max_stack;
+        let stack = ItemStack::new(item, record.stack.count.min(max));
+        let pos = DVec3::from_array(record.pos);
+        let vel = DVec3::from_array(record.vel);
+        if !pos.is_finite() || !vel.is_finite() {
+            return;
+        }
+        let pos = DVec3::new(shape.wrap_x_f64(pos.x), pos.y, pos.z);
+        let mut body = ItemBody::new(pos, vel);
+        body.on_ground = record.on_ground;
+        let state = ItemState { stack, body, pickup_at: record.pickup_at, despawn_at: record.despawn_at };
         self.spawn(|seed| Entity::Item(LooseItem::new(state, seed)));
     }
 
     /// The items `player` picks up at the end of their tick (in the tick under way): those
-    /// that [`picks_up`] says, in order of id (so every engine agrees which go first when the
-    /// inventory fills), as much of each as fits.
+    /// that [`picks_up`] says, in order of id (already sorted by `BTreeMap`), as much as fits.
     pub(crate) fn pick_up(&mut self, player: &mut Player, content: &Content, shape: WorldShape) {
         let (now, pose) = (self.now(), player.pose());
         let (feet, height) = (pose.feet, pose.body.height());
-        let mut reachable: Vec<EntityId> = self
+        let reachable: Vec<EntityId> = self
             .items()
             .filter(|(_, item)| picks_up(shape, feet, height, &item.state, now))
             .map(|(id, _)| id)
             .collect();
-        reachable.sort_unstable_by_key(|id| id.0);
         for id in reachable {
             let Some(Entity::Item(item)) = self.get_mut(id) else { continue };
             match player.give(item.state.stack, &content.items) {

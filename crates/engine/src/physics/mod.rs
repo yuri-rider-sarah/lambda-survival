@@ -20,6 +20,7 @@ mod liquid;
 mod state;
 
 use glam::{DVec2, DVec3};
+use lambda_world::time::ticks;
 use lambda_world::{BlockPos, BlockRegistry, BlockState};
 
 pub use intent::{MoveIntent, UpDown};
@@ -58,6 +59,8 @@ pub const JUMP_HEIGHT: f64 = 1.25;
 /// How long after landing a body holding Space since its last jump waits before jumping again
 /// (s), so a Space held a moment too long doesn't jump twice. Releasing Space lifts the wait.
 pub const REJUMP_DELAY: f64 = 0.1;
+/// [`REJUMP_DELAY`] in whole ticks (integer counter avoids float drift).
+pub const REJUMP_DELAY_TICKS: u16 = ticks(REJUMP_DELAY) as u16;
 
 /// How much liquids slow movement down: swimming speed is this fraction of walking speed, and
 /// kicking off the ground underwater this fraction of a jump's speed.
@@ -160,9 +163,9 @@ pub struct Body {
     /// How far the surface of the liquid the body is in lies above its feet (blocks; set by
     /// [`step`]). 0 when not in a liquid.
     pub submersion: f64,
-    /// Time left before the body can jump again (s; see [`REJUMP_DELAY`]). Counts down once it
-    /// touches down; 0 whenever Space isn't held.
-    pub rejump_wait: f64,
+    /// Ticks left before the body can jump again (see [`REJUMP_DELAY_TICKS`]). Counts down once
+    /// it touches down; 0 whenever Space isn't held.
+    pub rejump_wait: u16,
 }
 
 impl Body {
@@ -175,7 +178,7 @@ impl Body {
             on_ground: false,
             wall: DVec2::ZERO,
             submersion: 0.0,
-            rejump_wait: 0.0,
+            rejump_wait: 0,
         }
     }
 
@@ -202,7 +205,7 @@ impl Body {
 pub fn step(body: &mut Body, intent: MoveIntent, dt: f64, world: &impl BlockSource, blocks: &BlockRegistry) {
     let was_in_liquid = body.submersion > 0.0;
     body.submersion = liquid::submersion(body, world, blocks);
-    if state::update(body, intent, dt, was_in_liquid, world, blocks) {
+    if state::update(body, intent, was_in_liquid, world, blocks) {
         body.submersion = liquid::submersion(body, world, blocks);
     }
     let in_liquid = body.submersion > 0.0;
@@ -246,6 +249,9 @@ pub fn step(body: &mut Body, intent: MoveIntent, dt: f64, world: &impl BlockSour
             body.vel[axis] = 0.0;
             if axis == 2 {
                 body.on_ground = wanted < 0.0;
+                // Refresh submersion after Z motion so landing in shallow water transitions
+                // to Swimming rather than Crawling.
+                body.submersion = liquid::submersion(body, world, blocks);
                 state::touch_down(body, intent, world, blocks);
             }
         }

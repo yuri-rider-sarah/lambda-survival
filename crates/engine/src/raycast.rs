@@ -21,6 +21,9 @@ pub struct RayHit {
 /// This is the grid traversal of Amanatides and Woo: each step crosses the nearest cell boundary,
 /// so no cell is skipped however the ray is angled.
 pub fn raycast(origin: DVec3, dir: DVec3, max_distance: f64, mut hits: impl FnMut(BlockPos) -> bool) -> Option<RayHit> {
+    if !origin.is_finite() || !max_distance.is_finite() || max_distance < 0.0 {
+        return None;
+    }
     let dir = dir.try_normalize()?;
     let mut cell = origin.floor().as_ivec3();
     let step = dir.signum().as_ivec3();
@@ -43,7 +46,7 @@ pub fn raycast(origin: DVec3, dir: DVec3, max_distance: f64, mut hits: impl FnMu
         }
         let axis = t_max.min_position();
         distance = t_max[axis];
-        if distance > max_distance {
+        if !distance.is_finite() || distance > max_distance {
             return None;
         }
         cell[axis] += step[axis];

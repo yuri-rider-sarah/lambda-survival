@@ -12,18 +12,18 @@ mod command;
 pub use command::Command;
 
 use crate::action::{Action, Refusal, Sim};
-use crate::entities::Entities;
+use crate::entities::{Entities, EntityId};
 use crate::inventory::InventoryAction;
 use crate::io::{LoadOutcome, WorldIo};
 use crate::player::{Control, Player, PlayerId, PlayerInput, Pose};
-use crate::streaming::{Streamer, Ticket, TicketId, chunk_at};
-use crate::world::{Changes, World};
+use crate::streaming::{Streamer, Ticket, TicketId};
+use crate::world::{BlockAccessError, Changes, World};
 use anyhow::{Context, bail};
 use glam::DVec3;
-use lambda_save::{PlayerRecord, SaveError, WorldMeta, WorldSave};
-use lambda_world::{ChunkPos, Content};
+use lambda_save::{PlayerRecord, SaveError, WorldMeta, WorldSave, WorldStateRecord};
+use lambda_world::{BlockPos, BlockState, ChunkPos, Content};
 use lambda_worldgen::WorldGenerator;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -42,7 +42,7 @@ pub struct EngineConfig {
     pub autosave_interval: Duration,
     /// Radius, in chunks, of the area around spawn kept loaded at all times. 0 disables it.
     pub spawn_radius: i32,
-    /// Chunk loading/generation threads.
+    /// Chunk loading/generation threads (clamped to at least 1).
     pub io_threads: usize,
 }
 
@@ -57,6 +57,12 @@ impl Default for EngineConfig {
     }
 }
 
+struct PlayerEntry {
+    player: Player,
+    ticket: TicketId,
+    load_radius: i32,
+}
+
 pub struct Engine {
     content: Content,
     meta: WorldMeta,
@@ -65,9 +71,7 @@ pub struct Engine {
     streamer: Streamer,
     io: WorldIo,
     entities: Entities,
-    players: Vec<Player>,
-    /// Each player's ticket and load radius (chunks).
-    tickets: FxHashMap<PlayerId, (TicketId, i32)>,
+    players: Vec<PlayerEntry>,
     next_player_id: u32,
     config: EngineConfig,
     /// Chunks that failed to load; not retried until restart.
@@ -75,7 +79,7 @@ pub struct Engine {
     last_autosave: Instant,
     /// Why the engine must stop, if it must.
     fatal: Option<String>,
-    /// Where new players appear: their feet.
+    /// Where new players appear: their feet (canonical X).
     spawn: DVec3,
 }
 
@@ -85,9 +89,9 @@ impl Engine {
     pub fn new(
         content: Content,
         save: WorldSave,
-        meta: WorldMeta,
+        mut meta: WorldMeta,
         generator: Arc<dyn WorldGenerator>,
-        config: EngineConfig,
+        mut config: EngineConfig,
     ) -> anyhow::Result<Self> {
         if meta.generator_version != generator.version() {
             bail!(
@@ -96,19 +100,36 @@ impl Engine {
                 generator.version()
             );
         }
-        let s = generator.spawn_point();
+        config.io_threads = config.io_threads.max(1);
+        let s = meta.shape.canonical_block(generator.spawn_point());
         let spawn = DVec3::new(s.x as f64 + 0.5, s.y as f64 + 0.5, s.z as f64);
+
+        let world_state = match save.load_world_state() {
+            Ok(state) => state,
+            Err(e @ SaveError::Corrupt(_)) => {
+                log::error!("saved world state is corrupt ({e}); falling back to metadata time and no loose items");
+                None
+            }
+            Err(e) => return Err(e).context("loading world state"),
+        };
+        if let Some(ws) = &world_state {
+            meta.game_time = ws.game_time;
+        }
+        let mut entities = Entities::new(0, meta.game_time);
+        if let Some(ws) = &world_state {
+            entities.restore_items(&ws.items, meta.shape, &content.items);
+        }
+
         let save = Arc::new(save);
         let io = WorldIo::new(save.clone(), generator, content.blocks.clone(), config.io_threads);
         let mut streamer = Streamer::new(meta.shape);
         if config.spawn_radius > 0 {
-            streamer.add_ticket(Ticket { center: chunk_at(meta.shape, spawn.x, spawn.y), radius: config.spawn_radius });
+            streamer.add_ticket(Ticket { center: meta.shape.chunk_at(spawn.x, spawn.y), radius: config.spawn_radius });
         }
         Ok(Self {
             world: World::new(meta.shape, content.blocks.clone()),
-            entities: Entities::new(0, meta.game_time),
+            entities,
             players: Vec::new(),
-            tickets: FxHashMap::default(),
             next_player_id: 0,
             content,
             meta,
@@ -127,8 +148,9 @@ impl Engine {
         &self.world
     }
 
-    pub fn world_mut(&mut self) -> &mut World {
-        &mut self.world
+    /// Replaces a block in the loaded world, relighting and marking its column dirty.
+    pub fn set_block(&mut self, pos: BlockPos, state: BlockState) -> Result<BlockState, BlockAccessError> {
+        self.world.set_block(pos, state)
     }
 
     pub fn content(&self) -> &Content {
@@ -176,7 +198,7 @@ impl Engine {
     /// Fails if a player of that name is already in the game, or their saved record can't be
     /// read (other than being corrupt: then they start afresh).
     pub fn join(&mut self, name: &str, load_radius: i32, control: Control) -> anyhow::Result<PlayerId> {
-        if self.players.iter().any(|p| p.name() == name) {
+        if self.players.iter().any(|e| e.player.name() == name) {
             bail!("{name} is already in the game");
         }
         let record = match self.io.load_player(name) {
@@ -190,50 +212,57 @@ impl Engine {
         let id = PlayerId(self.next_player_id);
         self.next_player_id += 1;
         let load_radius = load_radius.clamp(1, MAX_LOAD_RADIUS);
-        let ticket = self.streamer.add_ticket(Ticket { center: self.chunk_at(self.spawn), radius: load_radius });
-        self.tickets.insert(id, (ticket, load_radius));
         let mut player = Player::new(id, name.to_owned(), control, (self.spawn, SPAWN_YAW, SPAWN_PITCH));
-        match &record {
+        let overflow = match &record {
             Some(record) => {
-                player.restore(record, &self.content.items);
-                let center = self.chunk_at(player.body().pos);
-                self.streamer.update_ticket(ticket, Ticket { center, radius: load_radius });
+                let overflow = player.restore(record, self.world.shape(), self.spawn, &self.content.items);
                 log::info!("{name} rejoined (load radius {load_radius})");
+                overflow
             }
-            None => log::info!("{name} joined for the first time (load radius {load_radius})"),
+            None => {
+                log::info!("{name} joined for the first time (load radius {load_radius})");
+                None
+            }
+        };
+        let center = self.chunk_at(player.body().pos);
+        let ticket = self.streamer.add_ticket(Ticket { center, radius: load_radius });
+        if let Some(stack) = overflow {
+            self.entities.drop_item_at_feet(&self.world, &self.content.blocks, stack, &player.pose());
         }
-        self.players.push(player);
+        self.players.push(PlayerEntry { player, ticket, load_radius });
         Ok(id)
     }
 
     /// Removes a player, saving them (and the world, so the two agree).
     pub fn leave(&mut self, id: PlayerId) {
-        if let Some(i) = self.players.iter().position(|p| p.id() == id) {
-            let player = self.players.remove(i);
-            if let Some((ticket, _)) = self.tickets.remove(&id) {
-                self.streamer.remove_ticket(ticket);
-            }
-            log::info!("{} left", player.name());
-            let record = player.record(&self.content.items);
-            self.save_all(Some((player.name().to_owned(), record)));
+        if let Some(i) = self.players.iter().position(|e| e.player.id() == id) {
+            let entry = self.players.remove(i);
+            self.streamer.remove_ticket(entry.ticket);
+            log::info!("{} left", entry.player.name());
+            let record = entry.player.record(&self.content.items);
+            self.save_all(Some((entry.player.name().to_owned(), record)));
         }
     }
 
     pub fn players(&self) -> impl Iterator<Item = &Player> {
-        self.players.iter()
+        self.players.iter().map(|e| &e.player)
     }
 
     pub fn player(&self, id: PlayerId) -> Option<&Player> {
-        self.players.iter().find(|p| p.id() == id)
+        self.players.iter().find(|e| e.player.id() == id).map(|e| &e.player)
     }
 
     pub fn player_mut(&mut self, id: PlayerId) -> Option<&mut Player> {
-        self.players.iter_mut().find(|p| p.id() == id)
+        self.players.iter_mut().find(|e| e.player.id() == id).map(|e| &mut e.player)
     }
 
     /// Sets the state of a player's controls ([`Control::Local`]), used from the next tick on.
     pub fn set_input(&mut self, id: PlayerId, input: PlayerInput) {
         if let Some(player) = self.player_mut(id) {
+            if player.control() != Control::Local {
+                log::debug!("ignoring set_input for remote player {}", player.name());
+                return;
+            }
             player.set_input(input);
         }
     }
@@ -243,36 +272,42 @@ impl Engine {
     /// after it follow through [`act`](Self::act); its breaking and placing are accepted only if
     /// this simulation's hands did the same.
     pub fn play(&mut self, id: PlayerId, input: PlayerInput) {
-        let Some(player) = self.players.iter_mut().find(|p| p.id() == id) else { return };
-        player.set_input(input);
-        let held = player.held_block(&self.content);
-        player.simulate(&self.world, held);
-        self.entities.pick_up(player, &self.content, self.world.shape());
+        let Some(entry) = self.players.iter_mut().find(|e| e.player.id() == id) else { return };
+        if entry.player.control() != Control::Remote {
+            log::debug!("ignoring play for local player {}", entry.player.name());
+            return;
+        }
+        entry.player.set_input(input);
+        let held = entry.player.held_block(&self.content);
+        entry.player.simulate(&self.world, held);
+        self.entities.pick_up(&mut entry.player, &self.content, self.world.shape());
     }
 
     /// Checks an action by a player and carries it out at once. Breaking and placing must be
-    /// what the player's hands did in their last tick.
-    pub fn act(&mut self, id: PlayerId, action: Action) -> Result<(), Refusal> {
+    /// what the player's hands did in their last tick. Returns any entities spawned by the action.
+    pub fn act(&mut self, id: PlayerId, action: Action) -> Result<Vec<EntityId>, Refusal> {
         let poses = self.poses();
-        let Some(player) = self.players.iter_mut().find(|p| p.id() == id) else { return Err(Refusal::Unexpected) };
+        let Some(entry) = self.players.iter_mut().find(|e| e.player.id() == id) else {
+            return Err(Refusal::Unexpected);
+        };
         let mut sim =
             Sim { world: &mut self.world, entities: &mut self.entities, content: &self.content, poses: &poses };
-        player.act(action, &mut sim)
+        entry.player.act(action, &mut sim)
     }
 
     /// Does something with a player's inventory, as it is now.
     pub fn inventory_action(&mut self, id: PlayerId, action: InventoryAction) -> Result<(), Refusal> {
         let Some(player) = self.player(id) else { return Err(Refusal::Unexpected) };
         let action = player.inventory_action(action);
-        self.act(id, action)
+        self.act(id, action).map(|_| ())
     }
 
     fn poses(&self) -> Vec<(PlayerId, Pose)> {
-        self.players.iter().map(|p| (p.id(), p.pose())).collect()
+        self.players.iter().map(|e| (e.player.id(), e.player.pose())).collect()
     }
 
     fn chunk_at(&self, pos: DVec3) -> ChunkPos {
-        chunk_at(self.world.shape(), pos.x, pos.y)
+        self.world.shape().chunk_at(pos.x, pos.y)
     }
 
     // --- tick ---------------------------------------------------------------------------------
@@ -280,44 +315,59 @@ impl Engine {
     /// Advances the game by one tick. Returns what changed in the world since the last tick
     /// (including changes made between ticks), or an error if the engine must stop.
     pub fn tick(&mut self) -> anyhow::Result<Changes> {
-        let poses = self.poses();
-        let mut sim =
-            Sim { world: &mut self.world, entities: &mut self.entities, content: &self.content, poses: &poses };
-        // (Players controlled elsewhere are played back by `play`.)
-        for player in self.players.iter_mut().filter(|p| p.control() == Control::Local) {
-            let held = player.held_block(sim.content);
-            let actions = player.simulate(sim.world, held);
-            sim.entities.pick_up(player, sim.content, sim.world.shape());
+        let mut poses = self.poses();
+        // Simulate each local player and update their pose immediately so block placement
+        // checks against their current-tick body box (matching `play` for remote players).
+        for i in 0..self.players.len() {
+            if self.players[i].player.control() != Control::Local {
+                continue;
+            }
+            let held = self.players[i].player.held_block(&self.content);
+            let actions = self.players[i].player.simulate(&self.world, held);
+            poses[i].1 = self.players[i].player.pose();
+            self.entities.pick_up(&mut self.players[i].player, &self.content, self.world.shape());
+            let mut sim =
+                Sim { world: &mut self.world, entities: &mut self.entities, content: &self.content, poses: &poses };
             for action in actions {
                 // Refusals are logged; the hands simply try again if the button is still held.
-                let _ = player.act(action, &mut sim);
+                let _ = self.players[i].player.act(action, &mut sim);
             }
         }
         let shape = self.world.shape();
-        for player in &self.players {
-            let (ticket, radius) = self.tickets[&player.id()];
+        for entry in &self.players {
             self.streamer.update_ticket(
-                ticket,
-                Ticket { center: chunk_at(shape, player.body().pos.x, player.body().pos.y), radius },
+                entry.ticket,
+                Ticket {
+                    center: shape.chunk_at(entry.player.body().pos.x, entry.player.body().pos.y),
+                    radius: entry.load_radius,
+                },
             );
         }
         self.stream_chunks();
         self.entities.step(&self.world, &self.content);
         self.world.light_for_a_tick();
+        let tick_run = self.meta.game_time;
         self.meta.game_time += 1;
-        if self.last_autosave.elapsed() >= self.config.autosave_interval {
+        if self.fatal.is_none() && self.last_autosave.elapsed() >= self.config.autosave_interval {
             self.autosave();
         }
         if let Some(e) = &self.fatal {
             bail!("{e}");
         }
-        Ok(self.world.take_changes())
+        let mut changes = self.world.take_changes();
+        changes.tick = tick_run;
+        Ok(changes)
     }
 
     /// Saves everything and stops background threads.
     pub fn shutdown(mut self) -> anyhow::Result<()> {
         log::info!("shutting down");
-        self.autosave();
+        if self.fatal.is_none() {
+            self.autosave();
+            if let Err(e) = self.save.write_meta(&self.meta) {
+                log::error!("writing world metadata failed: {e}");
+            }
+        }
         let unsaved = self.io.shutdown();
         if unsaved > 0 {
             bail!("{unsaved} chunks or players could not be saved");
@@ -329,8 +379,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Queues all modified chunks and every player for saving (together), and writes the world
-    /// metadata.
+    /// Queues all modified chunks, every player, and world state (tick + loose items) for
+    /// atomic saving in the database.
     pub fn autosave(&mut self) {
         self.save_all(None);
     }
@@ -342,26 +392,29 @@ impl Engine {
         log::debug!("autosave: {} chunks", dirty.len());
         let mut players = self.player_records();
         players.extend(left);
-        self.io.save(dirty, players);
-        if let Err(e) = self.save.write_meta(&self.meta) {
-            log::error!("writing world metadata failed: {e}");
-        }
+        self.io.save(dirty, players, Some(self.world_state_record()));
     }
 
-    /// Every player in the game, as saved. Saved with every chunk, so that saved chunks and
-    /// inventories always agree (an item is never both in the world and in an inventory).
+    fn world_state_record(&self) -> WorldStateRecord {
+        WorldStateRecord { game_time: self.meta.game_time, items: self.entities.to_item_records(&self.content.items) }
+    }
+
+    /// Every player in the game, as saved. Saved with every chunk batch so that saved chunks,
+    /// inventories, and loose items always agree.
     fn player_records(&self) -> Vec<(String, PlayerRecord)> {
-        self.players.iter().map(|p| (p.name().to_owned(), p.record(&self.content.items))).collect()
+        self.players.iter().map(|e| (e.player.name().to_owned(), e.player.record(&self.content.items))).collect()
     }
 
     fn stream_chunks(&mut self) {
-        self.io.poll_saved();
+        if let Some(e) = self.io.poll_saved() {
+            self.fatal = Some(e);
+        }
 
         for result in self.io.poll_loaded() {
             let pos = result.pos;
-            let (column, dirty) = match result.outcome {
-                LoadOutcome::Stored(c) => (c, false),
-                LoadOutcome::Generated(c) => (c, true),
+            let (column, light, dirty) = match result.outcome {
+                LoadOutcome::Stored(c, l) => (c, l, false),
+                LoadOutcome::Generated(c, l) => (c, l, true),
                 LoadOutcome::Failed(e) => {
                     log::error!("chunk {pos} failed to load: {e}");
                     self.failed.insert(pos);
@@ -376,7 +429,7 @@ impl Engine {
             // A chunk that is no longer wanted is dropped. Generation is deterministic, so a
             // freshly generated one loses nothing.
             if self.streamer.should_keep(pos) {
-                self.world.insert(Arc::new(column), dirty);
+                self.world.insert_prelit(Arc::new(column), Some(light), dirty);
             }
         }
 
@@ -390,7 +443,11 @@ impl Engine {
                 }
             }
             if !unsaved.is_empty() {
-                self.io.save(unsaved, self.player_records());
+                // Flush all currently dirty loaded chunks alongside the unloaded ones so the
+                // database transaction holds a consistent snapshot of chunks, players, and items.
+                let mut batch = self.world.take_dirty();
+                batch.extend(unsaved);
+                self.io.save(batch, self.player_records(), Some(self.world_state_record()));
             }
         }
 

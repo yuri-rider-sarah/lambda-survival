@@ -4,18 +4,18 @@
 //!
 //! The whole world is upgraded at once, before anyone plays, so every column's features are
 //! checked against the same snapshot of the players' blocks, and columns sharing a feature
-//! agree on it. The ring of columns just beyond the stored ones is generated and stored too:
-//! features reach less than a chunk from their anchor chunk, so every feature touching a stored
-//! column is decided here, never later by fresh generation (which ignores players' blocks).
-//! Each column records its version, so an interrupted upgrade resumes where it stopped.
+//! agree on it. The ring of columns immediately around player-modified columns is generated and
+//! stored too: features reach less than a chunk from their anchor chunk, so every feature
+//! touching a modified column is decided here, never later by fresh generation. Computing the
+//! ring only around modified columns keeps interrupted upgrades idempotent on resume.
 
 use anyhow::Context;
 use lambda_save::{SaveError, WorldSave};
-use lambda_world::{BlockPos, BlockRegistry, BlockState, ChunkColumn, ChunkPos, WorldShape};
+use lambda_world::{BlockPos, BlockRegistry, BlockState, ChunkColumn, ChunkPos, LocalPos, WorldShape};
 use lambda_worldgen::{PlayerBlocks, WorldGenerator};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
 /// Upgraded columns written per transaction.
@@ -43,7 +43,8 @@ enum Stored {
     Corrupt,
 }
 
-/// Upgrades every stored column (and the ring around them) to `generator`'s version.
+/// Upgrades every stored column (and the ring around player-modified columns) to `generator`'s
+/// version.
 pub(crate) fn upgrade_world(
     save: &WorldSave,
     generator: &dyn WorldGenerator,
@@ -55,7 +56,7 @@ pub(crate) fn upgrade_world(
     let positions = save.store().chunk_positions()?;
     log::info!("upgrading the world to generator version {}: reading {} columns", generator.version(), positions.len());
 
-    // The players' blocks, and each column's version.
+    // Pass 1: collect all player-modified blocks and each column's version.
     let snapshot = Mutex::new(Snapshot { shape, chunks: FxHashMap::default() });
     let stored = Mutex::new(FxHashMap::default());
     parallel(&positions, threads, |&pos| {
@@ -76,13 +77,17 @@ pub(crate) fn upgrade_world(
     })?;
     let (snapshot, stored) = (snapshot.into_inner().expect("poisoned"), stored.into_inner().expect("poisoned"));
 
-    // Outdated columns, and the ring of missing ones around the stored ones.
+    // Outdated columns, plus the ring of missing columns adjacent to player-modified columns
+    // (unmodified wilderness columns cannot affect features in adjacent unexplored chunks, and
+    // ring chunks themselves have no modified blocks, so resuming an interrupted upgrade is
+    // idempotent).
     let mut targets: Vec<ChunkPos> = stored
         .iter()
         .filter(|(_, s)| !matches!(s, Stored::Column(v) if *v == generator.version()))
         .map(|(&p, _)| p)
         .collect();
-    let ring: FxHashSet<ChunkPos> = stored
+    let ring: FxHashSet<ChunkPos> = snapshot
+        .chunks
         .keys()
         .flat_map(|p| (-1..=1).flat_map(move |dy| (-1..=1).map(move |dx| ChunkPos::new(p.x + dx, p.y + dy))))
         .map(|p| shape.canonical_chunk(p))
@@ -94,16 +99,20 @@ pub(crate) fn upgrade_world(
 
     let done = AtomicUsize::new(0);
     let pending = Mutex::new(Vec::new());
-    let flush = |columns: Vec<ChunkColumn>| save.save(&columns, [], blocks).context("saving upgraded columns");
+    let flush = |columns: Vec<ChunkColumn>| {
+        if columns.is_empty() {
+            return Ok(());
+        }
+        save.save(&columns, [], blocks).context("saving upgraded columns")
+    };
     parallel(&targets, threads, |&pos| {
         let mut column = generator.regenerate(pos, &snapshot);
-        if let Some(Stored::Column(_)) = stored.get(&pos) {
-            // Read again (the snapshot keeps only the players' blocks).
-            match save.load_chunk(pos, blocks) {
-                Ok(Some(old)) => column.keep_modified_from(&old),
-                Ok(None) | Err(SaveError::Corrupt(_)) => {}
-                Err(e) => return Err(e).with_context(|| format!("reading chunk {pos}")),
+        // Apply player-modified blocks directly from the in-memory snapshot (no second DB read).
+        if let Some(modified) = snapshot.chunks.get(&pos) {
+            for (&(x, y, z), &state) in modified {
+                column.set(LocalPos::new(x, y, z), state);
             }
+            column.compact();
         }
         let batch = {
             let mut pending = pending.lock().expect("poisoned");
@@ -127,15 +136,16 @@ pub(crate) fn upgrade_world(
 /// Runs `f` on every item, on `threads` threads. Stops at the first error.
 fn parallel<T: Sync>(items: &[T], threads: usize, f: impl Fn(&T) -> anyhow::Result<()> + Sync) -> anyhow::Result<()> {
     let next = AtomicUsize::new(0);
+    let aborted = AtomicBool::new(false);
     let failed = Mutex::new(None);
     std::thread::scope(|scope| {
         for _ in 0..threads.max(1) {
             scope.spawn(|| {
-                while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    if failed.lock().expect("poisoned").is_some() {
-                        return;
-                    }
+                while !aborted.load(Ordering::Relaxed)
+                    && let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed))
+                {
                     if let Err(e) = f(item) {
+                        aborted.store(true, Ordering::Relaxed);
                         failed.lock().expect("poisoned").get_or_insert(e);
                         return;
                     }
@@ -156,15 +166,12 @@ mod tests {
     use lambda_world::{Content, LocalPos};
     use lambda_worldgen::NoPlayerBlocks;
 
-    /// Fills each column with one block, at a version; a feature spanning chunks 0 and 1 (along
-    /// X) is placed unless players left something at its spot.
     struct TestGenerator {
         version: u32,
         fill: BlockState,
         feature: BlockState,
     }
 
-    /// Where the test feature's two blocks go: either side of the border between chunks 0 and 1.
     const FEATURE: [BlockPos; 2] = [BlockPos::new(CHUNK_SIZE - 1, 0, 5), BlockPos::new(CHUNK_SIZE, 0, 5)];
 
     impl WorldGenerator for TestGenerator {
@@ -205,8 +212,8 @@ mod tests {
         let old = TestGenerator { version: 1, fill: granite, feature: glass };
         let mut a = old.generate(ChunkPos::new(0, 0));
         let mut c = old.generate(ChunkPos::new(1, 0));
-        a.set(LocalPos::new(0, 0, MIN_Z), dirt); // a player's block
-        c.set(FEATURE[1].local(), torch); // in the way of the new feature
+        a.set(LocalPos::new(0, 0, MIN_Z), dirt);
+        c.set(FEATURE[1].local(), torch);
         save.save([&a, &c], [], b).unwrap();
 
         let new = TestGenerator { version: 2, fill: dirt, feature: glass };
@@ -220,7 +227,7 @@ mod tests {
         assert!(a.is_modified(LocalPos::new(0, 0, MIN_Z)), "players' blocks kept");
         assert_eq!(a.get(FEATURE[0].local()), BlockState::AIR, "the feature is refused on both sides");
         assert_eq!(load(1, 0).get(FEATURE[1].local()), torch);
-        // The ring: 2 stored columns have 10 neighbours (wrapping in X).
+        // The ring: 2 modified columns have 10 neighbours (wrapping in X).
         assert_eq!(save.store().chunk_count().unwrap(), 12);
         assert_eq!(load(7, -1).generator_version, 2);
         assert_eq!(load(2, 1).generator_version, 2);

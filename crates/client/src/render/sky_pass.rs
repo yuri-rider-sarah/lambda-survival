@@ -1,4 +1,5 @@
-//! The sky: a full-screen triangle drawn before the terrain.
+//! The sky: a full-screen triangle drawn at reversed-Z infinity (`z = 0`) *after* opaque
+//! terrain and models, so early-Z rejects every pixel covered by geometry.
 
 use super::DEPTH_FORMAT;
 
@@ -26,7 +27,9 @@ impl SkyPass {
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
+                // Depth buffer is cleared to 0.0 (infinity in reversed-Z); Equal draws only
+                // untouched background pixels.
+                depth_compare: Some(wgpu::CompareFunction::Equal),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),

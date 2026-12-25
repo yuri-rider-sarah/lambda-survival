@@ -76,14 +76,16 @@ pub(super) fn can_jump_out(body: &Body, world: &impl BlockSource, blocks: &Block
     }
     // Liquid surfaces lie on block boundaries; rounding undoes floating-point error.
     let surface = (body.pos.z + body.submersion).round();
-    // Half a block into the bank: the body would overlap both its own and the bank's column.
-    let reach = (body.wall.normalize() * 0.5).extend(0.0);
     let solid = |s: Option<BlockState>| is_solid(s, blocks);
     let wet_or_solid = |s: Option<BlockState>| is_solid(s, blocks) || s.is_some_and(|s| blocks.is_liquid(s));
-    // The spot on the bank must be dry ground with room for the body (in its current box:
-    // swimmers climb out lying, so they fit under overhangs).
-    let at = Body { pos: DVec3::new(body.pos.x, body.pos.y, surface) + reach, ..*body };
-    let room = !any_cell(at.min(), at.max(), world, wet_or_solid);
-    let ground = any_cell(at.min() - DVec3::Z, at.max().with_z(surface), world, solid);
-    room && ground
+    // Test each blocked axis independently so pushing diagonally into a corner next to a dry
+    // bank and a tall wall still detects the dry bank.
+    let axes = [DVec3::new(body.wall.x, 0.0, 0.0), DVec3::new(0.0, body.wall.y, 0.0)];
+    axes.into_iter().filter(|d| *d != DVec3::ZERO).any(|dir| {
+        let reach = dir * 0.5;
+        let at = Body { pos: DVec3::new(body.pos.x, body.pos.y, surface) + reach, ..*body };
+        let room = !any_cell(at.min(), at.max(), world, wet_or_solid);
+        let ground = any_cell(at.min() - DVec3::Z, at.max().with_z(surface), world, solid);
+        room && ground
+    })
 }

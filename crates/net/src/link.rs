@@ -8,7 +8,7 @@
 //! where a message can't overtake an earlier one): when the delay falls, they bunch up.
 
 use crate::latency::Latency;
-use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError, unbounded};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::VecDeque;
@@ -19,9 +19,12 @@ use std::time::{Duration, Instant};
 
 /// The transport's end of a link.
 pub(crate) struct Wire {
-    /// Hands a serialised message to the transport. `false` if the connection is gone.
+    /// Hands a serialised control message to the transport. `false` if the connection is gone.
     pub send: Box<dyn Fn(Vec<u8>) -> bool + Send>,
     pub receive: Receiver<Vec<u8>>,
+    /// Hands a serialised bulk payload (e.g. a chunk column) to the lower-priority bulk stream.
+    pub send_bulk: Box<dyn Fn(Vec<u8>) -> bool + Send>,
+    pub receive_bulk: Receiver<Vec<u8>>,
     /// Bytes handed to the transport and not yet sent.
     pub backlog: Arc<AtomicUsize>,
 }
@@ -34,10 +37,14 @@ pub struct Link<S, R> {
     started: Instant,
     /// The segment of the delays' profiles last logged.
     logged_segment: Option<(u64, u64)>,
-    /// Messages waiting for the delay to pass before being sent.
+    /// Control messages waiting for the delay to pass before being sent.
     outbox: VecDeque<(Instant, Vec<u8>)>,
-    /// Messages received, waiting for the delay to pass.
+    /// Bulk payloads waiting for the delay to pass before being sent.
+    bulk_outbox: VecDeque<(Instant, Vec<u8>)>,
+    /// Control messages received, waiting for the delay to pass.
     inbox: VecDeque<(Instant, Vec<u8>)>,
+    /// Bulk payloads received, waiting for the delay to pass.
+    bulk_inbox: VecDeque<(Instant, Vec<u8>)>,
     closed: bool,
     _messages: PhantomData<fn(S) -> R>,
 }
@@ -48,6 +55,16 @@ pub enum LinkError {
     Closed,
     #[error("malformed message: {0}")]
     Malformed(#[from] postcard::Error),
+    #[error("malformed message: {0} trailing bytes")]
+    TrailingBytes(usize),
+}
+
+fn decode_exact<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, LinkError> {
+    let (value, rest) = postcard::take_from_bytes(bytes)?;
+    if !rest.is_empty() {
+        return Err(LinkError::TrailingBytes(rest.len()));
+    }
+    Ok(value)
 }
 
 impl<S: Serialize, R: DeserializeOwned> Link<S, R> {
@@ -59,7 +76,9 @@ impl<S: Serialize, R: DeserializeOwned> Link<S, R> {
             started: Instant::now(),
             logged_segment: None,
             outbox: VecDeque::new(),
+            bulk_outbox: VecDeque::new(),
             inbox: VecDeque::new(),
+            bulk_inbox: VecDeque::new(),
             closed: false,
             _messages: PhantomData,
         }
@@ -78,7 +97,7 @@ impl<S: Serialize, R: DeserializeOwned> Link<S, R> {
         self
     }
 
-    /// Sends a message (after the delay, if any).
+    /// Sends a control message (after the delay, if any).
     pub fn send(&mut self, message: &S) {
         let bytes = postcard::to_allocvec(message).expect("messages serialise");
         if self.sent_delay.is_zero() {
@@ -90,15 +109,47 @@ impl<S: Serialize, R: DeserializeOwned> Link<S, R> {
         }
     }
 
-    /// The next message received, if any (once the delay has passed). Also sends delayed
-    /// messages that are due.
-    pub fn poll(&mut self) -> Result<Option<R>, LinkError> {
-        let now = Instant::now();
-        self.log_latency(now);
+    /// Sends a bulk payload on the lower-priority bulk stream (after the delay, if any).
+    pub fn send_bulk<B: Serialize>(&mut self, payload: &B) {
+        let bytes = postcard::to_allocvec(payload).expect("bulk payloads serialise");
+        if self.sent_delay.is_zero() {
+            self.closed |= !(self.wire.send_bulk)(bytes);
+        } else {
+            let now = Instant::now();
+            let due = due_in_order(&self.bulk_outbox, now + self.sent_delay.at(now - self.started));
+            self.bulk_outbox.push_back((due, bytes));
+        }
+    }
+
+    /// Flushes any delayed outgoing control and bulk messages that are due.
+    fn flush_outboxes(&mut self, now: Instant) {
         while self.outbox.front().is_some_and(|(due, _)| *due <= now) {
             let (_, bytes) = self.outbox.pop_front().expect("checked");
             self.closed |= !(self.wire.send)(bytes);
         }
+        while self.bulk_outbox.front().is_some_and(|(due, _)| *due <= now) {
+            let (_, bytes) = self.bulk_outbox.pop_front().expect("checked");
+            self.closed |= !(self.wire.send_bulk)(bytes);
+        }
+    }
+
+    /// The next control message received, if any (once the delay has passed). Also sends delayed
+    /// messages that are due.
+    pub fn poll(&mut self) -> Result<Option<R>, LinkError> {
+        if self.sent_delay.is_zero() && self.received_delay.is_zero() {
+            return match self.wire.receive.try_recv() {
+                Ok(bytes) => Ok(Some(decode_exact(&bytes)?)),
+                Err(TryRecvError::Empty) if self.closed => Err(LinkError::Closed),
+                Err(TryRecvError::Empty) => Ok(None),
+                Err(TryRecvError::Disconnected) => {
+                    self.closed = true;
+                    Err(LinkError::Closed)
+                }
+            };
+        }
+        let now = Instant::now();
+        self.log_latency(now);
+        self.flush_outboxes(now);
         loop {
             match self.wire.receive.try_recv() {
                 Ok(bytes) => {
@@ -115,11 +166,73 @@ impl<S: Serialize, R: DeserializeOwned> Link<S, R> {
         match self.inbox.front() {
             Some((due, _)) if *due <= now => {
                 let (_, bytes) = self.inbox.pop_front().expect("checked");
-                Ok(Some(postcard::from_bytes(&bytes)?))
+                Ok(Some(decode_exact(&bytes)?))
             }
             Some(_) => Ok(None),
             None if self.closed => Err(LinkError::Closed),
             None => Ok(None),
+        }
+    }
+
+    /// Waits up to `timeout` for the next control message (avoids busy-sleeping during handshake).
+    pub fn recv_timeout(&mut self, timeout: Duration) -> Result<Option<R>, LinkError> {
+        if self.sent_delay.is_zero() && self.received_delay.is_zero() {
+            return match self.wire.receive.recv_timeout(timeout) {
+                Ok(bytes) => Ok(Some(decode_exact(&bytes)?)),
+                Err(RecvTimeoutError::Timeout) => Ok(None),
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.closed = true;
+                    Err(LinkError::Closed)
+                }
+            };
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(msg) = self.poll()? {
+                return Ok(Some(msg));
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(None);
+            }
+            let next_due =
+                self.outbox.front().map(|(t, _)| *t).into_iter().chain(self.inbox.front().map(|(t, _)| *t)).min();
+            let wait = match next_due {
+                Some(t) => t.saturating_duration_since(now).min(deadline - now),
+                None => (deadline - now).min(Duration::from_millis(5)),
+            };
+            match self.wire.receive.recv_timeout(wait) {
+                Ok(bytes) => {
+                    let at = Instant::now();
+                    let due = due_in_order(&self.inbox, at + self.received_delay.at(at - self.started));
+                    self.inbox.push_back((due, bytes));
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => self.closed = true,
+            }
+        }
+    }
+
+    /// The next bulk payload received, if any (once the delay has passed).
+    pub fn poll_bulk<B: DeserializeOwned>(&mut self) -> Result<Option<B>, LinkError> {
+        if self.sent_delay.is_zero() && self.received_delay.is_zero() {
+            return match self.wire.receive_bulk.try_recv() {
+                Ok(bytes) => Ok(Some(decode_exact(&bytes)?)),
+                Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => Ok(None),
+            };
+        }
+        let now = Instant::now();
+        self.flush_outboxes(now);
+        while let Ok(bytes) = self.wire.receive_bulk.try_recv() {
+            let due = due_in_order(&self.bulk_inbox, now + self.received_delay.at(now - self.started));
+            self.bulk_inbox.push_back((due, bytes));
+        }
+        match self.bulk_inbox.front() {
+            Some((due, _)) if *due <= now => {
+                let (_, bytes) = self.bulk_inbox.pop_front().expect("checked");
+                Ok(Some(decode_exact(&bytes)?))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -144,7 +257,8 @@ impl<S: Serialize, R: DeserializeOwned> Link<S, R> {
     /// Bytes sent but not yet on their way: a sender should hold back bulk data while this is
     /// large.
     pub fn backlog(&self) -> usize {
-        self.wire.backlog.load(Ordering::Relaxed) + self.outbox.iter().map(|(_, b)| b.len()).sum::<usize>()
+        let outbox_bytes: usize = self.outbox.iter().chain(&self.bulk_outbox).map(|(_, b)| b.len()).sum();
+        self.wire.backlog.load(Ordering::Relaxed) + outbox_bytes
     }
 }
 
@@ -157,13 +271,22 @@ fn due_in_order(queue: &VecDeque<(Instant, Vec<u8>)>, due: Instant) -> Instant {
 pub fn memory_pair<A: Serialize + DeserializeOwned, B: Serialize + DeserializeOwned>() -> (Link<A, B>, Link<B, A>) {
     let (a_tx, a_rx) = unbounded();
     let (b_tx, b_rx) = unbounded();
-    (Link::new(memory_wire(a_tx, b_rx)), Link::new(memory_wire(b_tx, a_rx)))
+    let (a_bulk_tx, a_bulk_rx) = unbounded();
+    let (b_bulk_tx, b_bulk_rx) = unbounded();
+    (Link::new(memory_wire(a_tx, b_rx, a_bulk_tx, b_bulk_rx)), Link::new(memory_wire(b_tx, a_rx, b_bulk_tx, a_bulk_rx)))
 }
 
-fn memory_wire(to_peer: Sender<Vec<u8>>, from_peer: Receiver<Vec<u8>>) -> Wire {
+fn memory_wire(
+    to_peer: Sender<Vec<u8>>,
+    from_peer: Receiver<Vec<u8>>,
+    to_peer_bulk: Sender<Vec<u8>>,
+    from_peer_bulk: Receiver<Vec<u8>>,
+) -> Wire {
     Wire {
         send: Box::new(move |bytes| to_peer.send(bytes).is_ok()),
         receive: from_peer,
+        send_bulk: Box::new(move |bytes| to_peer_bulk.send(bytes).is_ok()),
+        receive_bulk: from_peer_bulk,
         backlog: Arc::new(AtomicUsize::new(0)),
     }
 }

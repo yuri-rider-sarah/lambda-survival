@@ -27,7 +27,7 @@
 use super::collision::{fits, sweep};
 use super::{
     BlockSource, Body, BodyState, LYING_EYE_HEIGHT, LYING_HEIGHT, MoveIntent, PLAYER_EYE_HEIGHT, PLAYER_HEIGHT,
-    REJUMP_DELAY, SWIM_FLOAT_DEPTH, jump_speed, liquid,
+    REJUMP_DELAY_TICKS, SWIM_FLOAT_DEPTH, jump_speed, liquid,
 };
 use glam::DVec3;
 use lambda_world::BlockRegistry;
@@ -45,33 +45,33 @@ const _: () = assert!(EYE_DROP >= 0.0 && EYE_DROP + LYING_HEIGHT <= PLAYER_HEIGH
 pub(super) fn update(
     body: &mut Body,
     intent: MoveIntent,
-    dt: f64,
     was_in_liquid: bool,
     world: &impl BlockSource,
     blocks: &BlockRegistry,
 ) -> bool {
     if !intent.vertical.up {
-        body.rejump_wait = 0.0;
-    } else if !matches!(body.state, BodyState::Jumping | BodyState::ClimbingOut) {
-        body.rejump_wait = (body.rejump_wait - dt).max(0.0);
+        body.rejump_wait = 0;
     }
     let in_liquid = body.submersion > 0.0;
     let mut changed = false;
     if in_liquid && !was_in_liquid {
         changed = touch_down(body, intent, world, blocks); // Splashed down.
     }
-    changed
-        | match body.state {
-            BodyState::Standing => standing(body, intent, world, blocks),
-            BodyState::Swimming if in_liquid => swimming(body, intent, world, blocks),
-            BodyState::Swimming => lying_on_land(body, intent, world, blocks),
-            BodyState::Crawling if in_liquid => {
-                body.state = BodyState::Swimming;
-                swimming(body, intent, world, blocks)
-            }
-            BodyState::Crawling => lying_on_land(body, intent, world, blocks),
-            BodyState::Jumping | BodyState::ClimbingOut => false,
+    let moved = match body.state {
+        BodyState::Standing => standing(body, intent, world, blocks),
+        BodyState::Swimming if in_liquid => swimming(body, intent, world, blocks),
+        BodyState::Swimming => lying_on_land(body, intent, world, blocks),
+        BodyState::Crawling if in_liquid => {
+            body.state = BodyState::Swimming;
+            swimming(body, intent, world, blocks)
         }
+        BodyState::Crawling => lying_on_land(body, intent, world, blocks),
+        BodyState::Jumping | BodyState::ClimbingOut => false,
+    };
+    if intent.vertical.up && !matches!(body.state, BodyState::Jumping | BodyState::ClimbingOut) {
+        body.rejump_wait = body.rejump_wait.saturating_sub(1);
+    }
+    changed | moved
 }
 
 /// Ends a jump (after landing, hitting a ceiling, or splashing down). Returns whether the box
@@ -147,16 +147,16 @@ fn lying_on_land(body: &mut Body, intent: MoveIntent, world: &impl BlockSource, 
     false
 }
 
-/// Whether the wait after a jump with Space held throughout is over (see [`REJUMP_DELAY`]).
+/// Whether the wait after a jump with Space held throughout is over (see [`REJUMP_DELAY_TICKS`]).
 fn can_jump(body: &Body) -> bool {
-    body.rejump_wait <= 0.0
+    body.rejump_wait == 0
 }
 
 /// Jumps (only while Space is held). Holding it until touchdown delays the next jump.
 fn jump(body: &mut Body, state: BodyState) {
     body.vel.z = jump_speed();
     body.state = state;
-    body.rejump_wait = REJUMP_DELAY;
+    body.rejump_wait = REJUMP_DELAY_TICKS;
 }
 
 /// Lies down in a liquid with the eyes level, unless that would put the body higher than

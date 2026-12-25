@@ -48,7 +48,6 @@ const RADIUS_VARIATION: (f32, f32) = (0.8, 1.25);
 /// radius) and how narrow they are (a power of the cosine of the angle off them).
 const RIFT_ZONES: (u32, u32) = (2, 3);
 const RIFT_REACH: f32 = 0.7;
-const RIFT_NARROWNESS: i32 = 6;
 /// Rock is volcanic where a volcano's profile is above this share of its summit's.
 const VOLCANIC_SHARE: f32 = 0.3;
 
@@ -82,7 +81,11 @@ impl Volcano {
             let angle = libm::atan2(dy, dx) as f32;
             let stretch: f32 = zones[..count as usize]
                 .iter()
-                .map(|&z| libm::powf(libm::cosf(angle - z).max(0.0), RIFT_NARROWNESS as f32))
+                .map(|&z| {
+                    let c = libm::cosf(angle - z).max(0.0);
+                    let c2 = c * c;
+                    c2 * c2 * c2
+                })
                 .sum();
             s /= 1.0 + RIFT_REACH * stretch.min(1.0);
         }
@@ -96,9 +99,9 @@ impl Volcano {
 pub(super) fn arcs(grid: &Grid, stream: &Stream, arc: &[(f32, f32)]) -> Vec<Volcano> {
     let stream = stream.child("arc volcanoes");
     let mut out = Vec::new();
-    lattice(grid, ARC_SPACING, |i, j, x, y| {
+    lattice(grid, ARC_SPACING, |i, j, x, y, sx| {
         let mut rng = stream.rng2(i, j);
-        let (x, y) = (x + rng.unit() * ARC_SPACING, y + rng.unit() * ARC_SPACING);
+        let (x, y) = (x + rng.unit() * sx, y + rng.unit() * ARC_SPACING);
         if y >= grid.shape.max_block_y() as f64 {
             return;
         }
@@ -161,11 +164,11 @@ pub(super) fn hotspots(grid: &Grid, stream: &Stream, plates: &Plates, continenta
 
 /// Adds the volcanoes to the crust's `level` (m) of `grid`'s cells, and sets their rock.
 pub(super) fn build(grid: &Grid, volcanoes: &[Volcano], level: &mut [f32], rock: &mut [Rock]) {
-    let circumference = grid.shape.circumference_blocks() as f64;
     for v in volcanoes {
         // The farthest a rift zone reaches.
         let r = v.radius as f64 * (1.0 + RIFT_REACH as f64);
-        let (x0, x1) = (((v.x - r) / grid.cell).floor() as i64, ((v.x + r) / grid.cell).ceil() as i64);
+        let x0 = ((v.x - r) / grid.cell).floor() as i64;
+        let x1 = (((v.x + r) / grid.cell).ceil() as i64).min(x0 + grid.w as i64 - 1);
         let south = grid.shape.min_block_y() as f64;
         let y0 = (((v.y - r - south) / grid.cell).floor() as i64).max(0);
         let y1 = (((v.y + r - south) / grid.cell).ceil() as i64).min(grid.h as i64 - 1);
@@ -173,7 +176,7 @@ pub(super) fn build(grid: &Grid, volcanoes: &[Volcano], level: &mut [f32], rock:
             for cx in x0..=x1 {
                 let i = grid.index(cx.rem_euclid(grid.w as i64) as usize, cy as usize);
                 let (x, y) = grid.center(i);
-                let dx = (x - v.x + circumference / 2.0).rem_euclid(circumference) - circumference / 2.0;
+                let dx = grid.shape.delta_x_f64(v.x, x);
                 let dy = y - v.y;
                 let p = v.profile(dx, dy);
                 level[i] += v.height * p;
@@ -189,8 +192,8 @@ pub(super) fn build(grid: &Grid, volcanoes: &[Volcano], level: &mut [f32], rock:
 }
 
 /// Calls `f` with each cell of a lattice of about `spacing` blocks over the world (fitting
-/// whole cells around it), with its indices and south-west corner.
-fn lattice(grid: &Grid, spacing: f64, mut f: impl FnMut(i64, i64, f64, f64)) {
+/// whole cells around it), with its indices, south-west corner, and east–west cell width.
+fn lattice(grid: &Grid, spacing: f64, mut f: impl FnMut(i64, i64, f64, f64, f64)) {
     let circumference = grid.shape.circumference_blocks() as f64;
     let across = (circumference / spacing).round().max(1.0) as i64;
     let sx = circumference / across as f64;
@@ -198,7 +201,7 @@ fn lattice(grid: &Grid, spacing: f64, mut f: impl FnMut(i64, i64, f64, f64)) {
     let rows = ((grid.h as f64 * grid.cell) / spacing).ceil() as i64;
     for j in 0..rows {
         for i in 0..across {
-            f(i, j, i as f64 * sx, south + j as f64 * spacing);
+            f(i, j, i as f64 * sx, south + j as f64 * spacing, sx);
         }
     }
 }

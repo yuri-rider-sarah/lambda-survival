@@ -199,7 +199,8 @@ impl Layer {
         let sea = planet.elevation(x, y) < 0.0;
         let shade = |c: [u8; 3]| if sea { c.map(|v| (v as f64 * SEA_SHADE) as u8) } else { c };
         match self {
-            // Needs the generator: the viewer draws it from the surface.
+            // `Layer::Blocks` is always rendered from the generated surface in `picture::area`;
+            // fall back to elevation if `Layer::color` is called directly.
             Layer::Blocks | Layer::Elevation => hillshaded(planet, x, y),
             Layer::Water if cell.has_lake() => {
                 if cell.salt {

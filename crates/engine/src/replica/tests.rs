@@ -4,9 +4,8 @@
 use super::*;
 use crate::entities::{EntityState, ItemState};
 use crate::inventory::{Click, HOTBAR_START, SLOT_COUNT};
-use crate::physics::{ItemBody, step_item};
+use crate::physics::{BodyState, ItemBody, step_item};
 use crate::player::{MoveInput, PlayerState};
-use lambda_save::player::{InventoryRecord, StackRecord};
 use lambda_world::time::TICK_DURATION;
 use lambda_world::{BlockPos, BlockState, ChunkColumn, ChunkPos, Face, ItemStack, LocalPos};
 use std::sync::Arc;
@@ -15,17 +14,12 @@ use std::sync::Arc;
 /// hotbar slot, at client tick 100.
 fn replica() -> Replica {
     let content = Content::load_default().unwrap();
-    let mut slots = vec![None; SLOT_COUNT];
-    slots[HOTBAR_START] = Some(StackRecord { item: "dirt".into(), count: 5 });
-    let record = PlayerRecord {
-        feet: [16.5, 16.5, 11.0],
-        yaw: 0.0,
-        pitch: -0.3,
-        body: "standing".into(),
-        flying: false,
-        inventory: InventoryRecord { slots, selected: Some(0), cursor: None },
-    };
-    let mut r = Replica::new(content.clone(), WorldShape::new(8, 8).unwrap(), 100, PlayerId(0), "Ann", &record);
+    let mut player = Player::new(PlayerId(0), "Ann".into(), Control::Local, (DVec3::new(16.5, 16.5, 11.0), 0.0, -0.3));
+    let dirt = ItemStack::new(content.items.by_name("dirt").unwrap(), 5);
+    player.inventory.set_slot(HOTBAR_START, Some(dirt));
+    player.inventory.set_selected(Some(0));
+    let welcome = player.welcome();
+    let mut r = Replica::new(content.clone(), WorldShape::new(8, 8).unwrap(), 100, PlayerId(0), "Ann", welcome);
     let stone = content.blocks.default_state_of("granite");
     let mut column = ChunkColumn::empty(ChunkPos::new(0, 0));
     for x in 0..32 {
@@ -140,7 +134,7 @@ fn rejected_actions_are_undone() {
     inventory.take_held(1);
     r.apply(ServerUpdate {
         tick: 100,
-        inventory: Some(inventory),
+        inventory: Some(InventoryDelta::full(&inventory)),
         entities: vec![EntityChange::State { id: EntityId(7), state, cause: Some(2) }],
         ..update(2)
     });
@@ -212,7 +206,7 @@ fn inventory_is_the_servers_with_pending_actions_on_top() {
     let sand = ItemStack::new(r.content.items.by_name("sand").unwrap(), 2);
     let mut inventory = r.server_inventory.clone();
     inventory.add(sand, &r.content.items);
-    r.apply(ServerUpdate { inventory: Some(inventory), ..update(0) });
+    r.apply(ServerUpdate { inventory: Some(InventoryDelta::full(&inventory)), ..update(0) });
     assert_eq!(r.player.inventory().slot(0), Some(sand));
     assert_eq!(r.player.inventory().cursor().map(|s| s.count), Some(5), "still predicted");
 }
@@ -356,7 +350,7 @@ fn pickups_are_predicted_and_confirmed() {
     let removed = vec![EntityChange::Removed(id)];
     r.apply(ServerUpdate {
         tick: 100,
-        inventory: Some(inventory),
+        inventory: Some(InventoryDelta::full(&inventory)),
         played: Some(played),
         entities: removed,
         ..update(0)
@@ -492,4 +486,39 @@ fn the_own_player_is_corrected_only_when_mispredicted() {
     r.apply(played(states[8].0, Some(twin.player.state())));
     assert_eq!(r.corrected_player(), 2);
     assert_eq!(r.player.eye().x.floor(), 20.0, "{:?}", r.player.eye());
+}
+
+#[test]
+fn other_players_interpolate_smoothly_across_a_frame() {
+    let mut r = replica();
+    let bob = PlayerId(1);
+    let pose_at = |x: f64| Appearance {
+        pose: Pose {
+            feet: DVec3::new(x, 16.5, 11.0),
+            body: BodyState::Standing,
+            eye: DVec3::new(x, 16.5, 12.62),
+            yaw: 0.0,
+            pitch: 0.0,
+            breaking: None,
+            swing: None,
+        },
+        held: None,
+    };
+    // Feed steady updates through `receive` + `tick` so playout runs normally.
+    for i in 0..5u64 {
+        let mut players = Vec::new();
+        if i == 0 {
+            players.push(PlayerChange::Entered { id: bob, name: "Bob".into() });
+        }
+        players.push(PlayerChange::Seen { id: bob, appearance: pose_at(10.0 + i as f64) });
+        r.receive(ServerUpdate { tick: 100 + i, players, ..ServerUpdate::default() });
+        r.tick();
+    }
+    // After the last tick, `clock` in a rendered frame runs from `r.clock()` to `r.clock() + 1`.
+    let c = r.clock() as f64;
+    let x_start = r.others(c)[0].1.pose.feet.x;
+    let x_mid = r.others(c + 0.5)[0].1.pose.feet.x;
+    let x_end = r.others(c + 1.0)[0].1.pose.feet.x;
+    assert!((x_mid - (x_start + 0.5)).abs() < 1e-6, "start={x_start}, mid={x_mid}, end={x_end}");
+    assert!((x_end - (x_start + 1.0)).abs() < 1e-6, "start={x_start}, mid={x_mid}, end={x_end}");
 }

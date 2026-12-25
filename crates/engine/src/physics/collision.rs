@@ -4,10 +4,6 @@ use super::{BlockSource, Body};
 use glam::DVec3;
 use lambda_world::{BlockPos, BlockRegistry, BlockState};
 
-/// Bisection steps when finding how far a body can move before losing support (each halves
-/// the uncertainty).
-const SUPPORT_SEARCH_STEPS: u32 = 12;
-
 /// Gap kept between a body and the blocks it touches, so it never ends up inside them through
 /// rounding.
 const SKIN: f64 = 1e-4;
@@ -36,7 +32,6 @@ pub(super) fn sweep_box(
     if delta == 0.0 {
         return 0.0;
     }
-    // Cells overlapped by the box swept along the axis.
     let mut lo = min;
     let mut hi = max;
     if delta > 0.0 {
@@ -55,25 +50,41 @@ pub(super) fn sweep_box(
         if !overlaps {
             return;
         }
-        if delta > 0.0 && c[axis] >= max[axis] - SKIN {
-            allowed = allowed.min((c[axis] - max[axis] - SKIN).max(0.0));
-        } else if delta < 0.0 && c[axis] + 1.0 <= min[axis] + SKIN {
+        if delta > 0.0 {
+            if c[axis] >= max[axis] - SKIN {
+                allowed = allowed.min((c[axis] - max[axis] - SKIN).max(0.0));
+            } else if c[axis] + 1.0 > max[axis] {
+                // Leading face is already embedded deeper than `SKIN`: block moving further in.
+                allowed = 0.0;
+            }
+        } else if c[axis] + 1.0 <= min[axis] + SKIN {
             allowed = allowed.max((c[axis] + 1.0 - min[axis] + SKIN).min(0.0));
+        } else if c[axis] < min[axis] {
+            allowed = 0.0;
         }
     });
     allowed
 }
 
-/// Whether any block overlapping the box `min..max` satisfies `pred`.
+/// Whether any block overlapping the box `min..max` satisfies `pred` (short-circuiting).
 pub(super) fn any_cell(
     min: DVec3,
     max: DVec3,
     world: &impl BlockSource,
     pred: impl Fn(Option<BlockState>) -> bool,
 ) -> bool {
-    let mut found = false;
-    for_each_cell(min, max, |cell| found |= pred(world.block_at(cell)));
-    found
+    let lo = min.floor().as_ivec3();
+    let hi = (max - DVec3::splat(1e-9)).floor().as_ivec3();
+    for z in lo.z..=hi.z {
+        for y in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                if pred(world.block_at(BlockPos::new(x, y, z))) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Calls `f` for every block overlapping the box `lo..hi`.
@@ -96,7 +107,8 @@ pub(super) fn fits(body: &Body, world: &impl BlockSource, blocks: &BlockRegistry
 }
 
 /// How much of a horizontal move `delta` along `axis` the body can make while keeping ground
-/// within `max_drop` under it (so it doesn't walk off an edge). Assumes it has ground now.
+/// within `max_drop` under it (so it doesn't walk off an edge). Computed analytically in O(1)
+/// against the supporting unit-cube block edges.
 pub(super) fn keep_supported(
     body: &Body,
     axis: usize,
@@ -105,23 +117,49 @@ pub(super) fn keep_supported(
     world: &impl BlockSource,
     blocks: &BlockRegistry,
 ) -> f64 {
-    let supported = |d: f64| {
-        let mut moved = *body;
-        moved.pos[axis] += d;
-        sweep(&moved, 2, -max_drop, world, blocks) > -max_drop
-    };
-    if delta == 0.0 || supported(delta) {
+    if delta == 0.0 {
+        return 0.0;
+    }
+    let mut moved = *body;
+    moved.pos[axis] += delta;
+    if sweep(&moved, 2, -max_drop, world, blocks) > -max_drop {
         return delta;
     }
-    // Bisect on the fraction of the move: `lo` keeps support, `hi` doesn't.
-    let (mut lo, mut hi) = (0.0, 1.0);
-    for _ in 0..SUPPORT_SEARCH_STEPS {
-        let mid = (lo + hi) / 2.0;
-        if supported(delta * mid) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
+    // Find the farthest solid supporting cell along the move within `[min.z - max_drop, min.z]`
+    // and stop with `SKIN` overlap remaining on that block.
+    let min = body.min();
+    let max = body.max();
+    let mut lo = min;
+    let mut hi = max;
+    lo.z = min.z - max_drop;
+    hi.z = min.z + SKIN;
+    if delta > 0.0 {
+        hi[axis] += delta;
+    } else {
+        lo[axis] += delta;
     }
-    delta * lo
+    let mut best = 0.0f64;
+    for_each_cell(lo, hi, |cell| {
+        if !is_solid(world.block_at(cell), blocks) {
+            return;
+        }
+        let cz = cell.z as f64;
+        if cz + 1.0 > min.z + SKIN || cz + 1.0 <= min.z - max_drop {
+            return;
+        }
+        let other = 1 - axis;
+        let co = if other == 0 { cell.x as f64 } else { cell.y as f64 };
+        if co >= max[other] || co + 1.0 <= min[other] {
+            return;
+        }
+        let ca = if axis == 0 { cell.x as f64 } else { cell.y as f64 };
+        if delta > 0.0 {
+            let limit = (ca + 1.0 - min[axis] - SKIN).clamp(0.0, delta);
+            best = best.max(limit);
+        } else {
+            let limit = (ca - max[axis] + SKIN).clamp(delta, 0.0);
+            best = best.min(limit);
+        }
+    });
+    best
 }

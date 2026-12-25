@@ -196,3 +196,62 @@ fn light_in_water() {
     let torch = content.blocks.light_emission(f.torch) * LIGHT_STEPS;
     assert_eq!(steps(&f.world, 5, GROUND + 3, Channel::Block), torch - 2 * (LIGHT_STEPS + absorption));
 }
+
+#[test]
+fn breaking_brighter_emitter_keeps_dimmer_emitter_lit() {
+    let content = Content::from_sources(
+        r#"[
+            (id: "bright", name: "Bright", shape: Cross, opaque: false, solid: false, light: 14),
+            (id: "dim", name: "Dim", shape: Cross, opaque: false, solid: false, light: 8),
+            (id: "stone", name: "Stone"),
+        ]"#,
+        "[]",
+    )
+    .unwrap();
+    let stone = content.blocks.default_state_of("stone");
+    let bright = content.blocks.default_state_of("bright");
+    let dim = content.blocks.default_state_of("dim");
+    let mut world = World::new(WorldShape::new(4, 4).unwrap(), content.blocks.clone());
+    world.insert_lit(flat(ChunkPos::new(0, 0), stone));
+
+    let p_bright = BlockPos::new(10, 10, GROUND + 1);
+    let p_dim = BlockPos::new(11, 10, GROUND + 1);
+    world.set_block(p_bright, bright).unwrap();
+    world.set_block(p_dim, dim).unwrap();
+    assert_eq!(block_light(&world, 11, 10, GROUND + 1), 13, "masked by adjacent bright source");
+    world.set_block(p_bright, BlockState::AIR).unwrap();
+    assert_eq!(block_light(&world, 11, 10, GROUND + 1), 8, "dim emitter keeps its own light");
+    assert_eq!(block_light(&world, 12, 10, GROUND + 1), 7, "dim emitter re-spreads");
+}
+
+#[test]
+fn breaking_roof_at_top_of_world_restores_sky_light() {
+    let mut f = fixture();
+    let mut c = ChunkColumn::empty(ChunkPos::new(0, 0));
+    for x in 0..32 {
+        for y in 0..32 {
+            c.set_natural(LocalPos::new(x, y, MAX_Z - 1), f.stone);
+        }
+    }
+    f.world.insert_lit(Arc::new(c));
+    assert_eq!(sky(&f.world, 10, 10, MAX_Z - 2), 0);
+    f.world.set_block(BlockPos::new(10, 10, MAX_Z - 1), BlockState::AIR).unwrap();
+    assert_eq!(sky(&f.world, 10, 10, MAX_Z - 1), 15);
+    assert_eq!(sky(&f.world, 10, 10, MAX_Z - 2), 15);
+}
+
+#[test]
+fn empty_column_lit_after_tall_overhang_lights_it() {
+    let mut f = fixture();
+    // Column (0, 0) has a high overhang at z = 80; column (1, 0) is all air (below start_z).
+    let mut tall = (*flat(ChunkPos::new(0, 0), f.stone)).clone();
+    for x in 0..32 {
+        for y in 0..32 {
+            tall.set_natural(LocalPos::new(x, y, 80), f.stone);
+        }
+    }
+    f.world.insert_lit(Arc::new(tall));
+    assert_eq!(sky(&f.world, 31, 5, 79), 0);
+    f.world.insert_lit(Arc::new(ChunkColumn::empty(ChunkPos::new(1, 0))));
+    assert_eq!(sky(&f.world, 31, 5, 79), 14, "sky light flowed out of the all-air column");
+}

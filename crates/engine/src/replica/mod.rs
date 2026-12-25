@@ -35,30 +35,25 @@ mod server;
 mod timing;
 mod unconfirmed;
 
-pub use entities::{EntityChange, state_due};
-pub use others::PlayerChange;
-pub use own::Played;
+pub use crate::sync::{EntityChange, InventoryDelta, Played, PlayerChange, WelcomePlayer, state_due};
 pub use server::ServerUpdate;
 
 use crate::action::{Action, Refusal, Sim};
 use crate::entities::{Entities, EntityId, LooseItem};
 use crate::inventory::{Inventory, InventoryAction};
 use crate::player::{Appearance, Control, Player, PlayerId, PlayerInput, Pose};
+use crate::sync::PROVISIONAL_ENTITY_IDS;
 use crate::world::{BlockChange, Changes, World};
 use entities::Predicted;
 use glam::DVec3;
-use lambda_save::PlayerRecord;
-use lambda_world::{Content, WorldShape};
+use lambda_world::{ChunkColumn, Content, WorldShape};
 use others::Others;
 use own::Own;
 use playout::Playout;
 use rustc_hash::FxHashSet;
 use std::collections::VecDeque;
+use std::sync::Arc;
 use timing::Timing;
-
-/// Provisional entities (spawned by the local player's unconfirmed actions) get ids from here up,
-/// clear of the server's.
-const PROVISIONAL_ENTITY_IDS: u64 = 1 << 63;
 
 /// What the client tells the server, in order: the server plays it back in the same order.
 #[derive(Clone, Debug, PartialEq)]
@@ -110,17 +105,17 @@ pub struct Replica {
 }
 
 impl Replica {
-    /// A replica for player `id`, as the server restored them, starting at server tick `tick`.
+    /// A replica for player `id`, as the server welcomed them, starting at server tick `tick`.
     pub fn new(
         content: Content,
         shape: WorldShape,
         tick: u64,
         id: PlayerId,
         name: &str,
-        player: &PlayerRecord,
+        welcome: WelcomePlayer,
     ) -> Self {
         let mut local = Player::new(id, name.to_owned(), Control::Local, (DVec3::ZERO, 0.0, 0.0));
-        local.restore(player, &content.items);
+        local.restore_runtime(welcome.state, welcome.yaw, welcome.pitch, welcome.inventory);
         Self {
             world: World::new(shape, content.blocks.clone()),
             server_inventory: local.inventory.clone(),
@@ -177,6 +172,7 @@ impl Replica {
         self.tick += ticks;
         self.unsent = self.tick;
         self.timing.skipped(ticks);
+        self.playout.note_skip(self.timing.real_at_tick(self.tick));
         self.outgoing.push(Outgoing::Skip(ticks));
     }
 
@@ -195,14 +191,20 @@ impl Replica {
     /// The other players in view as shown at client time `clock` (ticks, fractional between
     /// ticks, as [`clock`](Self::clock) runs; not before the last tick).
     pub fn others(&self, clock: f64) -> Vec<(PlayerId, Appearance)> {
-        let progress = self.playout.progress(self.timing.real(clock));
+        let progress = self.playout.progress(self.timing.real_for_render(clock));
         self.others.at(progress, self.world.shape())
     }
 
     /// Takes in an update from the server. It takes effect at a later tick, at an even pace
     /// with the others (see `playout`).
     pub fn receive(&mut self, update: ServerUpdate) {
-        self.playout.receive(update, self.timing.real(self.tick as f64));
+        self.playout.receive(update, self.timing.real_at_tick(self.tick));
+    }
+
+    /// Takes in a column sent on the bulk stream as of server tick `tick`. Ordered with
+    /// [`ServerUpdate`]s on the playout timeline so it can never overtake an earlier unload.
+    pub fn receive_column(&mut self, tick: u64, column: Arc<ChunkColumn>) {
+        self.playout.receive_column(tick, column);
     }
 
     /// Another player's name, if they are in view.
@@ -242,8 +244,23 @@ impl Replica {
     pub fn tick(&mut self) -> Changes {
         self.player.set_input(self.input);
         self.playout.tick();
-        while let Some(update) = self.playout.due(self.timing.real(self.tick as f64)) {
-            self.apply(update);
+        let real = self.timing.real_at_tick(self.tick);
+        let mut applied_any = false;
+        while let Some(update) = self.playout.due(real) {
+            self.apply_one(update);
+            applied_any = true;
+        }
+        let bulk_columns = self.playout.due_columns();
+        if !bulk_columns.is_empty() {
+            let positions: Vec<_> = bulk_columns.iter().map(|c| c.pos()).collect();
+            for column in bulk_columns {
+                self.world.insert(column, false);
+            }
+            self.server_own(None, &[], &positions, &[]);
+            applied_any = true;
+        }
+        if applied_any {
+            self.redo_unconfirmed();
         }
         self.advance_entities();
         self.outgoing.push(Outgoing::Tick(self.player.input()));
@@ -255,8 +272,11 @@ impl Replica {
             let _ = self.act(action);
         }
         self.world.light_for_a_tick();
+        let tick_run = self.tick;
         self.tick += 1;
-        self.world.take_changes()
+        let mut changes = self.world.take_changes();
+        changes.tick = tick_run;
+        changes
     }
 
     /// Does something with the inventory, as it is now.
@@ -268,11 +288,10 @@ impl Replica {
     /// server.
     fn act(&mut self, action: Action) -> Result<(), Refusal> {
         let blocks_before = self.world.block_change_count();
-        let first_entity = self.entities.next_id();
         let poses = self.poses();
         let mut sim =
             Sim { world: &mut self.world, entities: &mut self.entities, content: &self.content, poses: &poses };
-        self.player.act(action, &mut sim)?;
+        let entities = self.player.act(action, &mut sim)?;
         let seq = self.next_seq;
         self.next_seq += 1;
         self.pending.push_back(Pending {
@@ -280,16 +299,16 @@ impl Replica {
             before: self.unsent,
             action,
             blocks: self.world.block_changes_after(blocks_before).to_vec(),
-            entities: (first_entity..self.entities.next_id()).map(EntityId).collect(),
+            entities,
         });
         self.outgoing.push(Outgoing::Action { seq, action });
         Ok(())
     }
 
-    /// Every player's pose as shown now: the local player's, and the others' (so a block isn't
-    /// predicted to be placed where one stands).
+    /// Every player's pose as shown now: the local player's, and the others' latest applied
+    /// server poses (so a block isn't predicted to be placed where another player stands).
     fn poses(&self) -> Vec<(PlayerId, Pose)> {
-        let others = self.others(self.tick as f64).into_iter().map(|(id, a)| (id, a.pose));
+        let others = self.others.at(1.0, self.world.shape()).into_iter().map(|(id, a)| (id, a.pose));
         std::iter::once((self.player.id(), self.player.pose())).chain(others).collect()
     }
 

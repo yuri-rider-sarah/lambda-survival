@@ -16,6 +16,7 @@
 //! - `underwater`: the water around the camera, for the underwater view.
 //! - [`screenshot`]: off-screen rendering to PNG.
 
+mod buffer;
 mod figures;
 mod item_models;
 pub mod mesh;
@@ -151,7 +152,7 @@ impl Renderer {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: None,
+                        min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<Globals>() as u64),
                     },
                     count: None,
                 },
@@ -210,7 +211,10 @@ impl Renderer {
         let terrain_shader = shader("terrain", include_str!("shaders/terrain.wgsl"));
         let sky_shader = shader("sky", include_str!("shaders/sky.wgsl"));
         let models_shader = shader("models", include_str!("shaders/models.wgsl"));
-        let selection_shader = shader("selection", include_str!("shaders/selection.wgsl"));
+        let selection_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("selection"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/selection.wgsl").into()),
+        });
         let sky = SkyPass::new(&device, &layout, &sky_shader, format);
         let terrain = Terrain::new(&device, &layout, &terrain_shader, format, models);
         let figures = Figures::new(&skins);
@@ -261,6 +265,11 @@ impl Renderer {
         self.terrain.is_idle()
     }
 
+    /// Whether every in-bounds chunk within the view distance of `camera` is meshable.
+    pub fn view_ready(&self, world: &World, camera: &Camera) -> bool {
+        self.terrain.view_ready(world, camera, self.view_distance)
+    }
+
     pub fn section_count(&self) -> usize {
         self.terrain.section_count()
     }
@@ -274,7 +283,7 @@ impl Renderer {
     /// finished meshes.
     pub fn update(&mut self, world: &World, changes: &Changes, camera: &Camera) {
         self.terrain.changed(world, changes);
-        self.terrain.update(&self.device, world, camera);
+        self.terrain.update(&self.device, &self.queue, world, camera);
     }
 
     /// Renders a frame into `target`.
@@ -298,7 +307,7 @@ impl Renderer {
             water_light: water.light_globals(self.water_absorption),
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
-        self.terrain.prepare(&self.device, &self.queue, world, camera, view_proj);
+        self.terrain.prepare(&self.device, &self.queue, world, camera, view_proj, self.view_distance);
         self.models.prepare(&self.device, &self.queue, world, camera, scene);
         self.selection.prepare(&self.device, &self.queue, world, camera, scene.selection, &scene.cracks);
         self.ui.prepare(&self.device, &self.queue, self.size, scene.hud.as_ref());
@@ -307,11 +316,15 @@ impl Renderer {
         {
             let mut pass = begin_pass(&mut encoder, "main", target, true, Some(&self.depth));
             pass.set_bind_group(0, &self.bind_group, &[]);
-            self.sky.draw(&mut pass);
             self.terrain.draw_opaque(&mut pass);
-            self.models.draw_world(&mut pass);
+            self.models.draw_world_opaque(&mut pass);
+            self.selection.draw_cracks(&mut pass);
+            // Sky draws after opaque geometry at reversed-Z infinity (z = 0, Equal) so early-Z
+            // rejects occluded sky pixels.
+            self.sky.draw(&mut pass);
             self.terrain.draw_translucent(&mut pass);
-            self.selection.draw(&mut pass);
+            self.models.draw_world_translucent(&mut pass);
+            self.selection.draw_outline(&mut pass);
         }
         {
             // The held item is drawn over everything (with the depth buffer cleared), so it
@@ -325,13 +338,13 @@ impl Renderer {
     }
 }
 
-/// Light levels the liquid absorbs per block. The shaders' optics are water's; it is the only
-/// liquid.
+/// Light levels water absorbs per block (explicit lookup by name, falling back to any liquid).
 fn liquid_absorption(blocks: &BlockRegistry) -> f32 {
-    (0..blocks.state_count())
-        .map(|i| BlockState::from_raw(i as u16))
-        .find(|&s| blocks.is_liquid(s))
-        .map_or(0.0, |s| blocks.light_absorption(s) as f32 / LIGHT_STEPS as f32)
+    let water = blocks
+        .type_by_name("water")
+        .map(|id| blocks.block_type(id).default_state())
+        .or_else(|| (0..blocks.state_count()).map(|i| BlockState::from_raw(i as u16)).find(|&s| blocks.is_liquid(s)));
+    water.map_or(0.0, |s| blocks.light_absorption(s) as f32 / LIGHT_STEPS as f32)
 }
 
 /// A render pass into `target`, cleared to black or drawing over what's there, with a cleared

@@ -53,14 +53,19 @@ impl Engine {
                 log::info!("{pos}: {} -> {name}", self.content.blocks.state_name(old));
             }
             Command::Give { item, count } => {
+                /// Cap per `/give` command so a typo cannot spawn millions of loose items in one tick.
+                const MAX_GIVE_COUNT: u32 = 36 * 64 * 4;
+                if count > MAX_GIVE_COUNT {
+                    bail!("count {count} exceeds maximum {MAX_GIVE_COUNT}");
+                }
                 let id = self.content.items.by_name(&item).with_context(|| format!("unknown item `{item}`"))?;
                 let max = self.content.items.get(id).max_stack as u32;
-                for player in &mut self.players {
+                for entry in &mut self.players {
                     let mut left = count;
                     while left > 0 {
                         let stack = ItemStack::new(id, left.min(max) as u16);
                         left -= stack.count as u32;
-                        player.give_or_drop(stack, &self.world, &mut self.entities, &self.content);
+                        entry.player.give_or_drop(stack, &self.world, &mut self.entities, &self.content);
                     }
                 }
                 log::info!("gave {count} {item}");

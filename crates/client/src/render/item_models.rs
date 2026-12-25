@@ -7,9 +7,9 @@
 
 use super::mesh::{CORNERS, NORMALS};
 use super::models::BlockModels;
-use super::textures::{Atlas, TEXTURE_SIZE, TextureSet};
+use super::textures::{TEXTURE_SIZE, TextureSet};
 use glam::{Vec2, Vec3};
-use lambda_world::block::BlockShape;
+use lambda_world::block::{BlockShape, RenderLayer};
 use lambda_world::item::ItemKind;
 use lambda_world::{BlockRegistry, ItemId, ItemRegistry};
 
@@ -21,9 +21,16 @@ const SOLID_ALPHA: u8 = 128;
 #[derive(Copy, Clone, Debug)]
 pub enum ItemModel {
     /// A block: texture layer and quarter turns per face, in face order.
-    Cube { textures: [u16; 6], rotations: [u8; 6] },
+    Cube { textures: [u16; 6], rotations: [u8; 6], translucent: bool },
     /// A flat picture.
     Sprite { layer: u16 },
+}
+
+impl ItemModel {
+    /// Whether this item uses alpha blending rather than opaque/cutout rendering.
+    pub fn is_translucent(self) -> bool {
+        matches!(self, ItemModel::Cube { translucent: true, .. })
+    }
 }
 
 /// A quad of a model, in model space. Corners go round the quad.
@@ -32,7 +39,6 @@ pub struct ModelQuad {
     pub corners: [Vec3; 4],
     pub uvs: [Vec2; 4],
     pub normal: Vec3,
-    pub atlas: Atlas,
     pub layer: u16,
 }
 
@@ -56,7 +62,11 @@ impl ItemModels {
                     let model = block_models.get(blocks.block_type(*block).default_state());
                     match model.shape {
                         BlockShape::Cross => ItemModel::Sprite { layer: model.textures[0] },
-                        _ => ItemModel::Cube { textures: model.textures, rotations: model.rotations },
+                        _ => ItemModel::Cube {
+                            textures: model.textures,
+                            rotations: model.rotations,
+                            translucent: model.layer == RenderLayer::Translucent,
+                        },
                     }
                 }
                 ItemKind::Plain { texture } => ItemModel::Sprite { layer: textures.layer(&format!("item/{texture}")) },
@@ -87,7 +97,7 @@ pub fn face_uv(corner: usize, rotation: u8) -> Vec2 {
 
 fn mesh(model: &ItemModel, textures: &TextureSet) -> Vec<ModelQuad> {
     match *model {
-        ItemModel::Cube { textures, rotations } => cube_mesh(textures, rotations),
+        ItemModel::Cube { textures, rotations, .. } => cube_mesh(textures, rotations),
         ItemModel::Sprite { layer } => sprite_mesh(layer, textures.pixels(layer)),
     }
 }
@@ -102,7 +112,6 @@ fn cube_mesh(textures: [u16; 6], rotations: [u8; 6]) -> Vec<ModelQuad> {
                 corners: CORNERS[face].map(|(x, y, z)| Vec3::new(x as f32, y as f32, z as f32) - 0.5),
                 uvs: std::array::from_fn(|c| face_uv(c, rotations[face])),
                 normal: Vec3::new(nx as f32, ny as f32, nz as f32),
-                atlas: Atlas::Blocks,
                 layer: textures[face],
             }
         })
@@ -123,14 +132,12 @@ fn sprite_mesh(layer: u16, rgba: &[u8]) -> Vec<ModelQuad> {
             corners: [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].map(|(x, z)| Vec3::new(x, y0, z)),
             uvs: full,
             normal: Vec3::NEG_Y,
-            atlas: Atlas::Blocks,
             layer,
         },
         ModelQuad {
             corners: [(0.5, -0.5), (-0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)].map(|(x, z)| Vec3::new(x, y1, z)),
             uvs: [full[1], full[0], full[3], full[2]],
             normal: Vec3::Y,
-            atlas: Atlas::Blocks,
             layer,
         },
     ];
@@ -143,11 +150,11 @@ fn sprite_mesh(layer: u16, rgba: &[u8]) -> Vec<ModelQuad> {
             let (x0, z1) = (px as f32 * pixel - 0.5, 0.5 - py as f32 * pixel);
             let (x1, z0) = (x0 + pixel, z1 - pixel);
             let uv = Vec2::new((px as f32 + 0.5) * pixel, (py as f32 + 0.5) * pixel);
-            let mut side = |corners: [Vec3; 4], normal: Vec3| {
-                quads.push(ModelQuad { corners, uvs: [uv; 4], normal, atlas: Atlas::Blocks, layer })
-            };
+            let mut side =
+                |corners: [Vec3; 4], normal: Vec3| quads.push(ModelQuad { corners, uvs: [uv; 4], normal, layer });
+            // Outward CCW winding so backface culling works on extruded sprites.
             if !solid(px - 1, py) {
-                side([(y0, z0), (y1, z0), (y1, z1), (y0, z1)].map(|(y, z)| Vec3::new(x0, y, z)), Vec3::NEG_X);
+                side([(y1, z0), (y0, z0), (y0, z1), (y1, z1)].map(|(y, z)| Vec3::new(x0, y, z)), Vec3::NEG_X);
             }
             if !solid(px + 1, py) {
                 side([(y0, z0), (y1, z0), (y1, z1), (y0, z1)].map(|(y, z)| Vec3::new(x1, y, z)), Vec3::X);
@@ -156,7 +163,7 @@ fn sprite_mesh(layer: u16, rgba: &[u8]) -> Vec<ModelQuad> {
                 side([(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| Vec3::new(x, y, z1)), Vec3::Z);
             }
             if !solid(px, py + 1) {
-                side([(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| Vec3::new(x, y, z0)), Vec3::NEG_Z);
+                side([(x1, y0), (x0, y0), (x0, y1), (x1, y1)].map(|(x, y)| Vec3::new(x, y, z0)), Vec3::NEG_Z);
             }
         }
     }

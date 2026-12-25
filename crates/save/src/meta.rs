@@ -41,12 +41,15 @@ impl WorldMeta {
         }
     }
 
-    /// Writes atomically (temp file + rename).
+    /// Writes atomically (temp file + fsync + rename).
     pub(crate) fn write(&self, path: &Path) -> Result<(), SaveError> {
+        use std::io::Write;
         let text = ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
             .map_err(|e| SaveError::Meta(e.to_string()))?;
         let tmp = path.with_extension("ron.tmp");
-        std::fs::write(&tmp, text)?;
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
         std::fs::rename(&tmp, path)?;
         Ok(())
     }

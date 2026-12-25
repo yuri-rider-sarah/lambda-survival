@@ -24,34 +24,15 @@ use super::Replica;
 use crate::interaction::REACH;
 use crate::physics::PLAYER_HEIGHT;
 use crate::player::{HeldBlock, PlayerInput, PlayerState};
+use crate::sync::{MAX_HISTORY_TICKS, Played};
 use glam::DVec3;
 use lambda_world::coords::CHUNK_SIZE;
 use lambda_world::{BlockPos, ChunkPos};
-use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
-/// Most ticks of the local player's simulation kept for checking against the server's (10 s):
-/// at least a round trip plus the time the server holds the client's inputs before playing
-/// them.
-const HISTORY: usize = 600;
 /// How far (blocks, along each axis) from the player's feet a change to the world can affect
 /// their simulation in a tick: their reach from the eyes, above the feet by up to their height.
 const AFFECTED_DISTANCE: f64 = REACH + PLAYER_HEIGHT;
-
-/// How far the server has played back the local player, as of an update.
-#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Played {
-    /// The last tick of the client's clock played back.
-    pub tick: u64,
-    /// The server tick it was played at.
-    pub at: u64,
-    /// How many ticks its controls waited at the server before being played (from the server
-    /// tick they arrived at).
-    pub wait: u64,
-    /// The player's state after that tick (including any change the server made since, such as
-    /// a teleport), or `None` if it is the same as last sent.
-    pub state: Option<PlayerState>,
-}
 
 /// One tick of the local player's simulation.
 struct Simulated {
@@ -92,7 +73,7 @@ impl Replica {
         let held = self.player.held_block(&self.content);
         let actions = self.player.simulate(&self.world, held);
         let history = &mut self.own.history;
-        if history.len() == HISTORY {
+        if history.len() == MAX_HISTORY_TICKS {
             history.pop_front();
         }
         history.push_back(Simulated { tick: self.tick, input, held, state: self.player.state() });
@@ -101,17 +82,23 @@ impl Replica {
 
     /// Brings the local player's prediction up to date with an update from the server, which
     /// played the client's ticks up to `played` (if that changed) and changed the world at
-    /// `blocks` and the columns `columns`. Call once the rest of the update is applied.
+    /// `blocks`, `columns`, and `unloaded`. Call once the rest of the update is applied.
     ///
     /// The server's state at the played tick is checked against the prediction; if it differs,
     /// the player takes it and the ticks since are simulated again. They are also simulated
     /// again if the world changed where it could affect them.
-    pub(super) fn server_own(&mut self, played: Option<Played>, blocks: &[BlockPos], columns: &[ChunkPos]) {
+    pub(super) fn server_own(
+        &mut self,
+        played: Option<Played>,
+        blocks: &[BlockPos],
+        columns: &[ChunkPos],
+        unloaded: &[ChunkPos],
+    ) {
         let confirmed = played.is_none_or(|played| self.check_played(played));
         let Some(state) = self.own.server_state else { return };
         if !confirmed {
             self.own.corrections += 1;
-        } else if !self.affects_unplayed(blocks, columns) {
+        } else if !self.affects_unplayed(blocks, columns, unloaded) {
             return;
         }
         self.player.set_state(state);
@@ -138,29 +125,32 @@ impl Replica {
         history.pop_front_if(|s| s.tick == played.tick).is_some_and(|predicted| predicted.state == state)
     }
 
-    /// Whether changes at `blocks` and `columns` could affect the ticks the server hasn't played
-    /// yet: whether they are near where the player was in any of them.
-    fn affects_unplayed(&self, blocks: &[BlockPos], columns: &[ChunkPos]) -> bool {
+    /// Whether changes at `blocks`, `columns`, or `unloaded` could affect the ticks the server
+    /// hasn't played yet: whether they are near where the player was in any of them.
+    fn affects_unplayed(&self, blocks: &[BlockPos], columns: &[ChunkPos], unloaded: &[ChunkPos]) -> bool {
+        if self.own.history.is_empty() || (blocks.is_empty() && columns.is_empty() && unloaded.is_empty()) {
+            return false;
+        }
         let shape = self.world.shape();
-        // Whether the box from `min` to `max` is near the feet at `feet`.
-        let near = |feet: DVec3, min: DVec3, max: DVec3| {
-            let (centre, half) = ((min + max) / 2.0, (max - min) / 2.0);
-            let d = DVec3::new(shape.delta_x_f64(feet.x, centre.x), centre.y - feet.y, centre.z - feet.z);
-            (d.abs() - half).max_element() <= AFFECTED_DISTANCE
+        let near_block = |feet: DVec3, p: BlockPos| {
+            let cx = p.x as f64 + 0.5;
+            let cy = p.y as f64 + 0.5;
+            let cz = p.z as f64 + 0.5;
+            let d = DVec3::new(shape.delta_x_f64(feet.x, cx), cy - feet.y, cz - feet.z);
+            (d.abs() - DVec3::splat(0.5)).max_element() <= AFFECTED_DISTANCE
         };
         let chunk = CHUNK_SIZE as f64;
-        let boxes = blocks.iter().map(|p| {
-            let min = DVec3::new(p.x as f64, p.y as f64, p.z as f64);
-            (min, min + DVec3::ONE)
-        });
-        let boxes = boxes.chain(columns.iter().map(|c| {
-            let (x, y) = (c.x as f64 * chunk, c.y as f64 * chunk);
-            (DVec3::new(x, y, f64::MIN / 4.0), DVec3::new(x + chunk, y + chunk, f64::MAX / 4.0))
-        }));
-        let boxes: Vec<_> = boxes.collect();
+        let half_chunk = chunk * 0.5;
+        let near_column = |feet: DVec3, c: ChunkPos| {
+            let cx = c.x as f64 * chunk + half_chunk;
+            let cy = c.y as f64 * chunk + half_chunk;
+            let dx = shape.delta_x_f64(feet.x, cx).abs() - half_chunk;
+            let dy = (cy - feet.y).abs() - half_chunk;
+            dx.max(dy) <= AFFECTED_DISTANCE
+        };
         self.own.history.iter().any(|s| {
             let feet = s.state.feet();
-            boxes.iter().any(|&(min, max)| near(feet, min, max))
+            blocks.iter().any(|&p| near_block(feet, p)) || columns.iter().chain(unloaded).any(|&c| near_column(feet, c))
         })
     }
 }

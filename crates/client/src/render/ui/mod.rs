@@ -9,6 +9,7 @@ mod hud;
 
 pub use hud::Hud;
 
+use super::buffer::DynamicBuffer;
 use super::item_models::ItemModels;
 use crate::ui::{Layout, Rect};
 use font::{Font, GLYPH_HEIGHT};
@@ -20,6 +21,7 @@ use std::sync::Arc;
 const KIND_COLOR: u32 = 0;
 const KIND_TEXTURE: u32 = 1;
 const KIND_TEXT: u32 = 2;
+const KIND_TRANSLUCENT_TEXTURE: u32 = 3;
 
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
@@ -33,17 +35,48 @@ struct UiVertex {
     layer: u32,
 }
 
-/// An sRGB colour (as `0xRRGGBB`) with an alpha, as linear RGBA for the shader.
-pub fn color(rgb: u32, alpha: f32) -> [f32; 4] {
-    let linear = |c: u32| ((c & 0xFF) as f32 / 255.0).powf(2.2);
-    [linear(rgb >> 16), linear(rgb >> 8), linear(rgb), alpha]
+/// Exact IEC 61966-2-1 sRGB byte to linear `[0, 1]` lookup table, computed at compile time.
+const SRGB_TO_LINEAR: [f32; 256] = {
+    let mut table = [0.0f32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let s = i as f64 / 255.0;
+        let lin = if s <= 0.04045 {
+            s / 12.92
+        } else {
+            // Evaluate `base^2.4 = base^2 * (base^2)^(1/5)` via Newton's method for `y^5 = base^2`.
+            let base = (s + 0.055) / 1.055;
+            let b2 = base * base;
+            let mut y = 1.0f64;
+            let mut k = 0;
+            while k < 16 {
+                let y4 = y * y * y * y;
+                y = (4.0 * y + b2 / y4) * 0.2;
+                k += 1;
+            }
+            b2 * y
+        };
+        table[i] = lin as f32;
+        i += 1;
+    }
+    table
+};
+
+/// An sRGB colour (as `0xRRGGBB`) with an alpha, as exact linear RGBA for the shader.
+pub const fn color(rgb: u32, alpha: f32) -> [f32; 4] {
+    [
+        SRGB_TO_LINEAR[((rgb >> 16) & 0xFF) as usize],
+        SRGB_TO_LINEAR[((rgb >> 8) & 0xFF) as usize],
+        SRGB_TO_LINEAR[(rgb & 0xFF) as usize],
+        alpha,
+    ]
 }
 
 /// Quads for one frame, in screen pixels.
 pub struct Batch<'a> {
-    vertices: Vec<UiVertex>,
+    vertices: &'a mut DynamicBuffer<UiVertex>,
     /// Drawn last, inverting what's behind them (see [`Batch::invert`]).
-    inverting: Vec<UiVertex>,
+    inverting: &'a mut Vec<UiVertex>,
     screen: (f32, f32),
     font: &'a Font,
     font_size: (f32, f32),
@@ -89,9 +122,17 @@ impl Batch<'_> {
     }
 
     /// A quad of a texture layer, any shape (corners and texture coordinates go round it),
-    /// tinted by `color`.
-    pub fn texture(&mut self, corners: [(f32, f32); 4], uvs: [Vec2; 4], layer: u16, color: [f32; 4]) {
-        self.push(corners, uvs, color, KIND_TEXTURE, layer as u32);
+    /// tinted by `color`. Set `translucent` for alpha-blended items (glass, water).
+    pub fn texture(
+        &mut self,
+        corners: [(f32, f32); 4],
+        uvs: [Vec2; 4],
+        layer: u16,
+        color: [f32; 4],
+        translucent: bool,
+    ) {
+        let kind = if translucent { KIND_TRANSLUCENT_TEXTURE } else { KIND_TEXTURE };
+        self.push(corners, uvs, color, kind, layer as u32);
     }
 
     /// A line of text with its top left at `(x, y)`, each font pixel `scale` screen pixels.
@@ -124,8 +165,8 @@ pub struct UiPass {
     /// Draws white as `1 − background`.
     inverting_pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
-    buffer: wgpu::Buffer,
-    capacity: usize,
+    buffer: DynamicBuffer<UiVertex>,
+    inverting_tmp: Vec<UiVertex>,
     count: u32,
     /// Vertices after the first `count` that invert the background.
     inverting_count: u32,
@@ -255,13 +296,12 @@ impl UiPass {
                 operation: wgpu::BlendOperation::Add,
             },
         };
-        let capacity = 4096;
         Self {
             pipeline: pipeline("ui", wgpu::BlendState::ALPHA_BLENDING),
             inverting_pipeline: pipeline("ui inverting", invert),
             bind_group,
-            buffer: vertex_buffer(device, capacity),
-            capacity,
+            buffer: DynamicBuffer::new(device, "ui vertices", wgpu::BufferUsages::VERTEX, 4096),
+            inverting_tmp: Vec::new(),
             count: 0,
             inverting_count: 0,
             font,
@@ -277,44 +317,39 @@ impl UiPass {
         self.inverting_count = 0;
         let Some(hud) = hud else { return };
         let layout = Layout::new(size);
-        let mut batch = Batch {
-            vertices: Vec::new(),
-            inverting: Vec::new(),
-            screen: layout.screen,
-            font: &self.font,
-            font_size: self.font_size,
-        };
-        hud::build(&mut batch, &layout, hud, &self.models, &self.items);
-        let (count, inverting_count) = (batch.vertices.len(), batch.inverting.len());
-        let mut vertices = batch.vertices;
-        vertices.extend(batch.inverting);
-        if vertices.len() > self.capacity {
-            self.capacity = vertices.len().next_power_of_two();
-            self.buffer = vertex_buffer(device, self.capacity);
+        self.buffer.clear();
+        self.inverting_tmp.clear();
+        {
+            let mut batch = Batch {
+                vertices: &mut self.buffer,
+                inverting: &mut self.inverting_tmp,
+                screen: layout.screen,
+                font: &self.font,
+                font_size: self.font_size,
+            };
+            hud::build(&mut batch, &layout, hud, &self.models, &self.items);
         }
-        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&vertices));
-        self.count = count as u32;
-        self.inverting_count = inverting_count as u32;
+        let count = self.buffer.len() as u32;
+        let inverting_count = self.inverting_tmp.len() as u32;
+        self.buffer.extend(self.inverting_tmp.iter().copied());
+        self.buffer.upload(device, queue);
+        self.count = count;
+        self.inverting_count = inverting_count;
     }
 
     pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
-        if self.count + self.inverting_count == 0 {
+        if self.count == 0 && self.inverting_count == 0 {
             return;
         }
         pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_vertex_buffer(0, self.buffer.slice(..));
-        pass.set_pipeline(&self.pipeline);
-        pass.draw(0..self.count, 0..1);
-        pass.set_pipeline(&self.inverting_pipeline);
-        pass.draw(self.count..self.count + self.inverting_count, 0..1);
+        pass.set_vertex_buffer(0, self.buffer.slice());
+        if self.count > 0 {
+            pass.set_pipeline(&self.pipeline);
+            pass.draw(0..self.count, 0..1);
+        }
+        if self.inverting_count > 0 {
+            pass.set_pipeline(&self.inverting_pipeline);
+            pass.draw(self.count..self.count + self.inverting_count, 0..1);
+        }
     }
-}
-
-fn vertex_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("ui vertices"),
-        size: (capacity * std::mem::size_of::<UiVertex>()) as u64,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
 }

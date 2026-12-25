@@ -63,11 +63,15 @@ pub struct SolarTime {
 
 impl SolarTime {
     /// Solar time at game time `game_time` (ticks) and longitude position `x`.
+    ///
+    /// Time of day shifts with longitude around the cylinder; time of year depends only on
+    /// global `game_time` so crossing the X wrap seam never jumps the season by a day.
     pub fn at(game_time: f64, x: f64, shape: WorldShape) -> Self {
-        let days = game_time / DAY_LENGTH as f64 + START_TIME_OF_DAY + x / shape.circumference_blocks() as f64;
+        let global_days = game_time / DAY_LENGTH as f64 + START_TIME_OF_DAY;
+        let local_days = global_days + x / shape.circumference_blocks() as f64;
         Self {
-            time_of_day: days.rem_euclid(1.0),
-            time_of_year: (days / YEAR_LENGTH_DAYS + START_TIME_OF_YEAR).rem_euclid(1.0),
+            time_of_day: local_days.rem_euclid(1.0),
+            time_of_year: (global_days / YEAR_LENGTH_DAYS + START_TIME_OF_YEAR).rem_euclid(1.0),
         }
     }
 
@@ -157,13 +161,13 @@ fn sky_brightness(elevation_deg: f64) -> f64 {
         let t = transmittance(am);
         ((DVec3::ONE - t) * t.map(f64::sqrt)).element_sum()
     };
-    let daylight = if elevation_deg > 0.0 {
-        elevation_deg.to_radians().sin() * scattered(air_mass(elevation_deg)) / scattered(air_mass(90.0))
+    if elevation_deg > 0.0 {
+        let daylight =
+            elevation_deg.to_radians().sin() * scattered(air_mass(elevation_deg)) / scattered(air_mass(90.0));
+        TWILIGHT_BRIGHTNESS + (1.0 - TWILIGHT_BRIGHTNESS) * daylight
     } else {
-        0.0
-    };
-    let twilight = TWILIGHT_BRIGHTNESS * (elevation_deg.min(0.0) / TWILIGHT_DEPTH_DEGREES).exp();
-    daylight + twilight
+        TWILIGHT_BRIGHTNESS * (elevation_deg / TWILIGHT_DEPTH_DEGREES).exp()
+    }
 }
 
 /// Solar declination (degrees north of the celestial equator) at a time of year.
@@ -261,7 +265,7 @@ mod tests {
         assert!(low.x > low.y && low.y > low.z && low.x < 1.0);
         // The sky darkens steadily towards sunset and fades through twilight.
         let b = |e: f64| sky_brightness(e);
-        assert!((b(90.0) - 1.0 - TWILIGHT_BRIGHTNESS).abs() < 1e-9);
+        assert!((b(90.0) - 1.0).abs() < 1e-9);
         assert!(b(30.0) > b(10.0) && b(10.0) > b(3.0) && b(3.0) > b(0.0) && b(0.0) > b(-6.0));
         assert!(b(5.0) < 0.5, "sky at 5° is less than half as bright as at noon: {}", b(5.0));
         assert!(b(-18.0) < 0.01);

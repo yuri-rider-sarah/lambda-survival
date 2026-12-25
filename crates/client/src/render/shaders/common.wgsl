@@ -69,7 +69,13 @@ const SHADE_AT_SKY_LIGHT: f32 = 14.0;
 // Sky colour seen in direction `d` (unit vector, z up), without the sun.
 fn sky_color(d: vec3<f32>) -> vec3<f32> {
     // Sunset glow, strongest on the horizon in the sun's direction.
-    let towards_sun = max(dot(normalize(vec2<f32>(d.xy) + 1e-6), normalize(g.sun.xy + 1e-6)), 0.0);
+    let d_horiz = length(d.xy);
+    let s_horiz = length(g.sun.xy);
+    let towards_sun = select(
+        0.0,
+        max(dot(d.xy / max(d_horiz, 1e-6), g.sun.xy / max(s_horiz, 1e-6)), 0.0),
+        d_horiz > 1e-6 && s_horiz > 1e-6,
+    );
     let glow_height = pow(1.0 - clamp(abs(d.z), 0.0, 1.0), GLOW_HEIGHT_FALLOFF);
     let horizon = g.horizon.rgb + g.glow.rgb * pow(towards_sun, GLOW_FOCUS) * glow_height;
 
@@ -126,7 +132,7 @@ fn sun_direction(in_water: bool) -> vec3<f32> {
 // Light on a surface (before its texture), from the light engine's sky and block levels (0–1)
 // there. `dome` and `shade` are its SKY_DOME and FACE_SHADE, `facing_sun` the cosine towards
 // `sun_direction`, and `water_depth` how far below a liquid surface it is (negative if not in
-// a liquid).
+// a liquid; >= WATER_ROOFED if the water above is roofed over).
 fn illumination(sky: f32, block: f32, dome: f32, shade: f32, facing_sun: f32, water_depth: f32) -> vec3<f32> {
     var sky_light: vec3<f32>;
     var block_light: vec3<f32>;
@@ -160,6 +166,11 @@ fn sky_dome_towards(n: vec3<f32>) -> f32 {
 fn fog_and_water(rgb: vec3<f32>, rel: vec3<f32>, depth: f32, sky: f32, block: f32) -> vec3<f32> {
     // Fog depends on horizontal distance, matching how chunks are loaded.
     let fog = smoothstep(g.fog.x, g.fog.y, length(rel.xy));
-    let color = mix(rgb, sky_color(normalize(rel)), fog);
+    var color = rgb;
+    if fog > 0.0 {
+        let len = length(rel);
+        let dir = select(vec3<f32>(0.0, 0.0, 1.0), rel / max(len, 1e-6), len > 1e-6);
+        color = mix(rgb, sky_color(dir), fog);
+    }
     return through_water(color, rel, depth, sky, block);
 }

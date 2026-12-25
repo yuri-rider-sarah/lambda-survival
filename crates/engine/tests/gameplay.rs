@@ -84,11 +84,11 @@ fn break_place_throw_and_pick_up() {
     // A platform high above the terrain, with a dirt block on it.
     for x in 8..24 {
         for y in 8..24 {
-            t.engine.world_mut().set_block(BlockPos::new(x, y, 100), stone).unwrap();
+            t.engine.set_block(BlockPos::new(x, y, 100), stone).unwrap();
         }
     }
     let target = BlockPos::new(18, 16, 101);
-    t.engine.world_mut().set_block(target, dirt_block).unwrap();
+    t.engine.set_block(target, dirt_block).unwrap();
     t.stand(DVec3::new(16.5, 16.5, 101.0));
     let id = t.player;
     // From the eyes (z = 102.62), towards the middle of the top of the platform block under the
@@ -173,7 +173,7 @@ fn hands_break_blocks_while_the_button_is_held() {
     let mut t = Test::new(1);
     let stone = t.content.blocks.default_state_of("granite");
     let target = BlockPos::new(16, 16, 100);
-    t.engine.world_mut().set_block(target, stone).unwrap();
+    t.engine.set_block(target, stone).unwrap();
     // Hovering above the block, looking straight down at it.
     t.engine.player_mut(t.player).unwrap().place_eye(DVec3::new(16.5, 16.5, 102.5));
     let input = PlayerInput {
@@ -196,7 +196,7 @@ fn columns_are_reported_as_lit_and_removed() {
     let mut t = Test::new(2);
     t.run_until(|t| t.changes.lit.len() == 13);
     let pos = BlockPos::new(3, 3, 10);
-    t.engine.world_mut().set_block(pos, t.content.blocks.default_state_of("glass")).unwrap();
+    t.engine.set_block(pos, t.content.blocks.default_state_of("glass")).unwrap();
     t.tick();
     assert_eq!(t.changes.blocks.last().map(|c| c.pos), Some(pos));
 

@@ -32,10 +32,17 @@ pub fn capture(
     });
     renderer.render(&texture.create_view(&Default::default()), world, camera, sky, scene);
 
-    let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let unpadded_row = (w as u64).checked_mul(4).context("screenshot width overflow")?;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64;
+    let row_u64 = unpadded_row.checked_next_multiple_of(align).context("screenshot row stride overflow")?;
+    let row = u32::try_from(row_u64).context("screenshot row stride exceeds u32")?;
+    let buffer_size = row_u64.checked_mul(h as u64).context("screenshot buffer size overflow")?;
+    let pixel_bytes = usize::try_from(unpadded_row.checked_mul(h as u64).context("screenshot pixel size overflow")?)
+        .context("screenshot exceeds address space")?;
+
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("screenshot readback"),
-        size: (row * h) as u64,
+        size: buffer_size,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -50,12 +57,20 @@ pub fn capture(
     );
     renderer.queue().submit([encoder.finish()]);
     let slice = buffer.slice(..);
-    slice.map_async(wgpu::MapMode::Read, |r| r.expect("map screenshot buffer"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
     device.poll(wgpu::PollType::wait_indefinitely()).context("waiting for the GPU")?;
-    let data = slice.get_mapped_range().map_err(|e| anyhow::anyhow!("mapping screenshot buffer: {e:?}"))?;
-    let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+    rx.recv()
+        .context("screenshot map callback dropped")?
+        .map_err(|e| anyhow::anyhow!("mapping screenshot buffer: {e:?}"))?;
+    let data = slice.get_mapped_range().map_err(|e| anyhow::anyhow!("reading screenshot buffer: {e:?}"))?;
+    let mut pixels = Vec::with_capacity(pixel_bytes);
+    let row_usize = row as usize;
+    let unpadded_usize = unpadded_row as usize;
     for y in 0..h as usize {
-        pixels.extend_from_slice(&data[y * row as usize..][..(w * 4) as usize]);
+        pixels.extend_from_slice(&data[y * row_usize..][..unpadded_usize]);
     }
 
     let file = std::io::BufWriter::new(std::fs::File::create(path)?);

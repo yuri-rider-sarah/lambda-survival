@@ -26,33 +26,13 @@
 
 use super::Replica;
 use crate::entities::{Entities, EntityId, EntityState};
+use crate::sync::{EntityChange, MAX_HISTORY_TICKS, state_due};
 use rustc_hash::{FxHashMap, FxHashSet};
-use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
-/// Ticks between the server's reports of an entity's state while it changes (10 Hz). Clients
-/// predict it in between. Entities are spread over these ticks by id.
-const ENTITY_INTERVAL: u64 = 6;
 /// Most ticks entities are simulated in one of the client's ticks to keep up with the server's
 /// timeline after the lead rose (spreading a large rise over a few ticks).
 const MAX_CATCH_UP: u64 = 60;
-
-/// Whether the server's update for tick `tick` tells the state of entity `id` (if it changed
-/// since last sent; a new entity's always). The server and the client must agree on this.
-pub fn state_due(id: EntityId, tick: u64) -> bool {
-    (tick + id.0).is_multiple_of(ENTITY_INTERVAL)
-}
-
-/// A change to an entity, as the server reports it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum EntityChange {
-    /// An entity's state at the end of the update's tick: when it enters the view (or
-    /// appears), and on the entity's ticks ([`state_due`]) if it changed since last sent.
-    /// `cause` is the local player's action that spawned it, if it is new and one did.
-    State { id: EntityId, state: EntityState, cause: Option<u32> },
-    /// An entity left the view (or was picked up, or despawned, or died).
-    Removed(EntityId),
-}
 
 /// What the client predicted of each entity, and what the server last said.
 #[derive(Default)]
@@ -71,6 +51,11 @@ pub(super) struct Predicted {
 impl Predicted {
     pub fn corrections(&self) -> u64 {
         self.corrections
+    }
+
+    /// Removes all prediction history for `id` (e.g. when a provisional entity is retired).
+    pub fn remove_history(&mut self, id: EntityId) {
+        self.history.remove(&id);
     }
 
     /// The prediction for the end of tick `tick`: `None` if there is none that old, `Some(None)`
@@ -191,15 +176,16 @@ impl Replica {
         }
         self.predicted.corrections += 1;
         self.entities.set_state(id, state.clone());
-        // (Before the lead is known, the server can be ahead of the client's entities: the
-        // state is then taken as of the present, and checked again once they catch up.)
-        let tick = tick.min(self.entities.now().saturating_sub(1));
+        // Before the lead is known, the server can be ahead of `entities.now()`: take the state
+        // as of the present (`now - 1`) without stepping backwards, and check again once caught up.
+        let now = self.entities.now();
+        let tick = tick.min(now.saturating_sub(1));
         let history = self.predicted.history.entry(id).or_default();
         history.clear();
         history.push_back((tick, Some(state)));
-        // (All the way: however far behind the server's report is, the entity must be at the
-        // present like the others, or every later report would find it out of step.)
-        for t in tick + 1..self.entities.now() {
+        // Bound catch-up steps against malformed/ancient ticks while covering full history depth.
+        let start = (tick + 1).max(now.saturating_sub(MAX_HISTORY_TICKS as u64));
+        for t in start..now {
             self.entities.step_one(id, &self.world, &self.content, t);
             self.predicted.record_one(id, &self.entities, t);
         }

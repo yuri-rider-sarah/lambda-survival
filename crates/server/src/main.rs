@@ -66,9 +66,12 @@ fn main() -> anyhow::Result<()> {
         move || stop.store(true, Ordering::Relaxed)
     })
     .context("installing Ctrl+C handler")?;
-    let host = Host::new(lambda_net::quic::listen(args.port)?);
+    let (incoming, listener) = lambda_net::quic::listen(args.port, Some(&args.world))?;
+    let host = Host::new(incoming);
     let commands = console::spawn();
-    run(engine, host, &commands, &stop)
+    let result = run(engine, host, &commands, &stop);
+    listener.shutdown();
+    result
 }
 
 /// Ticks at the game's rate until stopped, then saves and shuts down.
@@ -81,15 +84,23 @@ fn run(
     let mut next = Instant::now();
     log::info!("server running at {TICKS_PER_SECOND} ticks/s");
     while !stop.load(Ordering::Relaxed) {
+        let mut stopping = false;
         for command in commands.try_iter() {
             match command {
-                ConsoleCommand::Stop => stop.store(true, Ordering::Relaxed),
+                ConsoleCommand::Stop => {
+                    stop.store(true, Ordering::Relaxed);
+                    stopping = true;
+                    break;
+                }
                 ConsoleCommand::Engine(command) => {
                     if let Err(e) = engine.execute(command) {
                         log::warn!("{e:#}");
                     }
                 }
             }
+        }
+        if stopping {
+            break;
         }
         host.receive(&mut engine);
         match engine.tick() {
@@ -108,5 +119,6 @@ fn run(
             next = now;
         }
     }
+    host.shutdown(&mut engine);
     engine.shutdown()
 }

@@ -5,14 +5,16 @@
 //! to a column that is currently being saved copies it first ([`Arc::make_mut`]).
 //!
 //! A column is usable (blocks can be read and written) as soon as it is inserted, but it is
-//! *lit* only once its light has been computed, which is time-budgeted
-//! ([`World::light_pending`]). Light never spreads into unlit columns; they pull it in from
-//! their neighbours when they are lit.
+//! *lit* only once its border light has been stitched with its lit neighbours
+//! ([`World::light_for_a_tick`], capped deterministically to [`LIGHTS_PER_TICK`] columns per
+//! tick; internal column lighting is precomputed on `WorldIo` worker threads). Light never
+//! spreads into unlit columns; border exchange happens bidirectionally when a column is lit.
 
 mod light;
 #[cfg(test)]
 mod light_tests;
 
+pub(crate) use light::compute_local_light;
 pub use light::{Channel, ColumnLight, FULL_SKY, MAX_LIGHT};
 
 use crate::physics::BlockSource;
@@ -22,10 +24,10 @@ use light::Lighter;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-/// Time per tick spent lighting newly loaded columns (lighting a column takes about 3 ms).
-pub(crate) const LIGHT_BUDGET: Duration = Duration::from_millis(4);
+/// Maximum columns stitched into the light graph per tick (deterministic count instead of a
+/// wall-clock deadline; local intra-column lighting already runs on worker threads).
+const LIGHTS_PER_TICK: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum BlockAccessError {
@@ -38,8 +40,10 @@ pub enum BlockAccessError {
 /// A loaded column.
 pub struct Column {
     blocks: Arc<ChunkColumn>,
-    /// `None` until the column has been lit.
+    /// `None` until the column has been stitched into the world's light graph.
     light: Option<ColumnLight>,
+    /// Worker-computed intra-column light waiting to be stitched on the tick thread.
+    prelit: Option<ColumnLight>,
     /// Changed since it was last handed out for saving.
     dirty: bool,
 }
@@ -67,6 +71,8 @@ pub struct BlockChange {
 /// What changed in the world since the changes were last collected.
 #[derive(Default, Debug)]
 pub struct Changes {
+    /// Server/engine tick these changes occurred in.
+    pub tick: u64,
     /// Block changes, in order.
     pub blocks: Vec<BlockChange>,
     /// Sections whose blocks or light changed, including the neighbouring sections that touch a
@@ -82,6 +88,7 @@ pub struct Changes {
 impl Changes {
     /// Adds later changes to these.
     pub fn extend(&mut self, later: Changes) {
+        self.tick = later.tick;
         self.blocks.extend(later.blocks);
         self.sections.extend(later.sections);
         self.lit.extend(later.lit);
@@ -125,9 +132,19 @@ impl World {
     pub fn set_block(&mut self, pos: BlockPos, state: BlockState) -> Result<BlockState, BlockAccessError> {
         let pos = self.check(pos)?;
         let column = self.columns.get_mut(&pos.chunk()).ok_or(BlockAccessError::NotLoaded)?;
+        let local = pos.local();
+        let current = column.blocks.get(local);
+        if current == state && column.blocks.is_modified(local) {
+            return Ok(current);
+        }
         column.dirty = true;
-        let old = Arc::make_mut(&mut column.blocks).set(pos.local(), state);
+        let old = Arc::make_mut(&mut column.blocks).set(local, state);
+        if old == state {
+            return Ok(old);
+        }
         let lit = column.light.is_some();
+        // A prelit snapshot computed before this edit is now stale.
+        column.prelit = None;
         self.changes.blocks.push(BlockChange { pos, old, new: state });
         light::mark_around(self.shape, pos, &mut self.changes.sections);
         if lit {
@@ -172,8 +189,7 @@ impl World {
 
     /// Whether the column containing horizontal position `(x, y)` is loaded.
     pub fn is_loaded_at(&self, x: f64, y: f64) -> bool {
-        let p = self.shape.canonical_block(BlockPos::new(x.floor() as i32, y.floor() as i32, 0));
-        self.columns.contains_key(&p.chunk())
+        self.columns.contains_key(&self.shape.chunk_at(x, y))
     }
 
     /// Whether a column is loaded and lit. `pos` must be canonical.
@@ -200,10 +216,18 @@ impl World {
     /// Adds a column, to be lit later. `dirty` marks it as needing to be saved (e.g. freshly
     /// generated).
     pub(crate) fn insert(&mut self, column: Arc<ChunkColumn>, dirty: bool) {
+        self.insert_prelit(column, None, dirty);
+    }
+
+    /// Adds a column along with optional worker-precomputed local light, to be stitched later.
+    pub(crate) fn insert_prelit(&mut self, column: Arc<ChunkColumn>, prelit: Option<ColumnLight>, dirty: bool) {
         let pos = column.pos();
         debug_assert_eq!(pos, self.shape.canonical_chunk(pos));
-        self.columns.insert(pos, Column { blocks: column, light: None, dirty });
-        self.unlit.push_back(pos);
+        let already_unlit = self.columns.get(&pos).is_some_and(|c| c.light.is_none());
+        self.columns.insert(pos, Column { blocks: column, light: None, prelit, dirty });
+        if !already_unlit {
+            self.unlit.push_back(pos);
+        }
     }
 
     /// Removes a column, returning it and whether it has unsaved changes.
@@ -228,14 +252,12 @@ impl World {
             .collect()
     }
 
-    /// Lights waiting columns, oldest first, until `deadline` (at least one, if any wait).
-    fn light_pending(&mut self, deadline: Instant) {
-        while let Some(pos) = self.unlit.pop_front() {
+    /// Stitches up to `limit` waiting columns, oldest first.
+    fn light_pending(&mut self, limit: usize) {
+        for _ in 0..limit {
+            let Some(pos) = self.unlit.pop_front() else { break };
             self.lighter(false).light_new_column(pos);
             self.changes.lit.push(pos);
-            if Instant::now() >= deadline {
-                break;
-            }
         }
     }
 
@@ -243,10 +265,7 @@ impl World {
     /// engine streams columns in itself).
     pub fn insert_lit(&mut self, column: Arc<ChunkColumn>) {
         self.insert(column, false);
-        while let Some(pos) = self.unlit.pop_front() {
-            self.lighter(false).light_new_column(pos);
-            self.changes.lit.push(pos);
-        }
+        self.light_pending(usize::MAX);
     }
 
     /// How many block changes have been recorded since the changes were last taken.
@@ -259,9 +278,9 @@ impl World {
         &self.changes.blocks[n..]
     }
 
-    /// Lights waiting columns within this tick's budget.
+    /// Lights waiting columns within this tick's deterministic budget.
     pub(crate) fn light_for_a_tick(&mut self) {
-        self.light_pending(Instant::now() + LIGHT_BUDGET);
+        self.light_pending(LIGHTS_PER_TICK);
     }
 
     /// The changes since the last call.

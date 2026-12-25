@@ -138,7 +138,12 @@ pub(super) fn erode(
             let h = (0..n)
                 .map(|i| {
                     let c = fine.ceiling[i];
-                    if c <= LOWSTAND { c } else { (up[i] + rough[i] - rough_up[i]) as f64 }
+                    // Preserve island arcs that emerged above lowstand during the coarse run.
+                    if c <= LOWSTAND && fine.uplift[i] == 0.0 && up[i] as f64 <= LOWSTAND {
+                        c
+                    } else {
+                        (up[i] + rough[i] - rough_up[i]) as f64
+                    }
                 })
                 .collect();
             (h, FINE_DURATION)
@@ -245,7 +250,7 @@ impl Land {
                 flow = Flow::new(grid, h, LOWSTAND);
             }
             flow.route(grid, h, routing.hash2(step as i64, 0));
-            let old = h.clone();
+            let old = (step + 1 == steps).then(|| h.clone());
             let drainage = spread_drainage(grid, &flow, &self.rain_weight);
             // Uplift and stream-power incision, from the outlets up.
             for &i in &flow.order {
@@ -257,12 +262,12 @@ impl Land {
                     continue;
                 }
                 let base = if flow.ocean[r] { LOWSTAND } else { h[r].max(flow.water[r].min(h[i])) };
-                let f = self.erodibility[i] as f64 * dt * libm::sqrt(drainage[i]) / flow.distance[i];
+                let f = self.erodibility[i] as f64 * dt * libm::sqrt(drainage[i]) / flow.step_distance(i, grid.cell);
                 h[i] = ((h[i] + u + f * base) / (1.0 + f)).max(base.min(h[i] + u));
             }
             landslide(grid, h, &flow, &self.critical);
             diffuse(grid, h, &flow.ocean, LOWSTAND, dt);
-            if step + 1 == steps {
+            if let Some(old) = old {
                 // Erosion is what the land lost against what it was raised by.
                 for &i in &flow.order {
                     let i = i as usize;
@@ -326,11 +331,12 @@ fn diffuse(grid: &Grid, h: &mut Vec<f64>, ocean: &[bool], sea_level: f64, dt: f6
     let substeps = (DIFFUSIVITY * dt / dx2 / DIFFUSION_LIMIT).ceil().max(1.0) as usize;
     let k = DIFFUSIVITY * dt / substeps as f64 / dx2;
     let w = grid.w;
+    let mut next = vec![0.0f64; h.len()];
     for _ in 0..substeps {
         let cur = &*h;
         // The sea's surface bounds the land, not the sea floor.
         let at = |n: usize| if ocean[n] { sea_level } else { cur[n] };
-        *h = grid.field(|i| {
+        grid.field_into(&mut next, |i| {
             if ocean[i] {
                 return cur[i];
             }
@@ -346,5 +352,6 @@ fn diffuse(grid: &Grid, h: &mut Vec<f64>, ocean: &[bool], sea_level: f64, dt: f6
             }
             cur[i] + k * lap
         });
+        std::mem::swap(h, &mut next);
     }
 }

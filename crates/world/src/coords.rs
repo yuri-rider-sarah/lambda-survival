@@ -23,6 +23,7 @@ pub const MAX_Z: i32 = 1024;
 pub const SECTION_COUNT: usize = ((MAX_Z - MIN_Z) / CHUNK_SIZE) as usize;
 
 const _: () = assert!((MAX_Z - MIN_Z) % CHUNK_SIZE == 0 && MIN_Z % CHUNK_SIZE == 0);
+const _: () = assert!(SECTION_COUNT <= u8::MAX as usize);
 
 /// Absolute block position. X is canonical (`0 <= x < circumference`) when it comes from
 /// [`WorldShape::canonical_block`].
@@ -255,10 +256,10 @@ impl Default for WorldShape {
 
 impl WorldShape {
     pub fn new(circumference_chunks: i32, y_span_chunks: i32) -> Result<Self, WorldShapeError> {
-        if circumference_chunks <= 0 {
+        if circumference_chunks <= 0 || circumference_chunks.checked_mul(CHUNK_SIZE).is_none() {
             return Err(WorldShapeError::BadCircumference(circumference_chunks));
         }
-        if y_span_chunks <= 0 || y_span_chunks % 2 != 0 {
+        if y_span_chunks <= 0 || y_span_chunks % 2 != 0 || y_span_chunks.checked_mul(CHUNK_SIZE).is_none() {
             return Err(WorldShapeError::BadSpan(y_span_chunks));
         }
         Ok(Self { circumference_chunks, half_span_chunks: y_span_chunks / 2 })
@@ -306,10 +307,21 @@ impl WorldShape {
         x.rem_euclid(self.circumference_chunks)
     }
 
-    /// Wraps a continuous X coordinate into `[0, circumference)`.
+    /// Wraps a continuous X coordinate strictly into `[0, circumference)`.
     #[inline]
     pub fn wrap_x_f64(&self, x: f64) -> f64 {
-        x.rem_euclid(self.circumference_blocks() as f64)
+        let c = self.circumference_blocks() as f64;
+        let r = x.rem_euclid(c);
+        // Tiny negative inputs can round up to `c` in IEEE 754 arithmetic.
+        if r >= c { 0.0 } else { r }
+    }
+
+    /// Canonical chunk column containing continuous horizontal coordinates `(x, y)`.
+    #[inline]
+    pub fn chunk_at(&self, x: f64, y: f64) -> ChunkPos {
+        let bx = self.wrap_x_f64(x).floor() as i32;
+        let by = y.floor() as i32;
+        ChunkPos::new(bx >> CHUNK_SHIFT, by >> CHUNK_SHIFT)
     }
 
     #[inline]
@@ -362,13 +374,13 @@ impl WorldShape {
     /// and the polar regions don't dominate.
     #[inline]
     pub fn latitude_degrees(&self, y: f64) -> f64 {
-        (y / self.max_block_y() as f64).clamp(-1.0, 1.0).asin().to_degrees()
+        libm::asin((y / self.max_block_y() as f64).clamp(-1.0, 1.0)).to_degrees()
     }
 
     /// Inverse of [`latitude_degrees`](Self::latitude_degrees).
     #[inline]
     pub fn y_at_latitude(&self, latitude_degrees: f64) -> f64 {
-        latitude_degrees.to_radians().sin() * self.max_block_y() as f64
+        libm::sin(latitude_degrees.to_radians()) * self.max_block_y() as f64
     }
 }
 
@@ -418,6 +430,10 @@ mod tests {
         assert!((s.delta_x_f64(c as f64 - 0.5, 0.5) - 1.0).abs() < 1e-9);
         assert!(s.contains_chunk(ChunkPos::new(100, -1)));
         assert!(!s.contains_chunk(ChunkPos::new(0, 1)));
+        // Tiny negative floats must stay strictly below `circumference`.
+        assert!(s.wrap_x_f64(-1e-17) < c as f64);
+        assert_eq!(s.chunk_at(-1e-17, 0.0), ChunkPos::new(0, 0));
+        assert!(WorldShape::new(i32::MAX, 2).is_err());
     }
 
     #[test]

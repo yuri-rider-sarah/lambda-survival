@@ -25,7 +25,7 @@ impl Place {
         let surface = loaded.generator.surface(x, y);
         let (cx, cy) = planet.cell_at(x as f64 + 0.5, y as f64 + 0.5);
         let c = planet.cell(cx, cy);
-        let latitude = (y as f64 / shape.max_block_y() as f64).clamp(-1.0, 1.0).asin().to_degrees();
+        let latitude = shape.latitude_degrees(y as f64);
         let water = match surface.body {
             _ if surface.water <= surface.ground => "none".to_owned(),
             Water::Sea => format!("sea, {} deep", surface.water - surface.ground),

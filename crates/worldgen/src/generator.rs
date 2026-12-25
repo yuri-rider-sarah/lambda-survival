@@ -46,10 +46,11 @@ pub struct Surfaces<'a> {
 impl Surfaces<'_> {
     /// The surface of a column of the rectangle.
     pub fn get(&self, x: i32, y: i32) -> Surface {
-        let x = x + self.shift;
-        let c = self.area.column(x, y);
+        let shifted = x + self.shift;
+        let c = self.area.column(shifted, y);
         let g = self.generator;
-        let block = terrain::top_block(&c, x, y, &g.strata, &g.palette);
+        let canonical_x = g.model.params().shape.wrap_block_x(shifted);
+        let block = terrain::top_block(&c, canonical_x, y, &g.strata, &g.palette);
         Surface { ground: c.ground, water: c.water, body: c.body, polar: c.polar, block }
     }
 }
@@ -170,15 +171,24 @@ impl Generator {
     }
 
     /// The column with the terrain pass only (golden tests check it separately: it is frozen).
+    #[cfg(test)]
     pub(crate) fn terrain(&self, pos: ChunkPos) -> ChunkColumn {
+        let o = pos.origin(0);
+        let area =
+            self.model.area(o.x, o.y, o.x + lambda_world::coords::CHUNK_SIZE, o.y + lambda_world::coords::CHUNK_SIZE);
         let mut col = ChunkColumn::empty(pos);
-        terrain::generate(&mut col, &self.model, &self.strata, &self.palette);
+        terrain::generate(&mut col, &area, &self.strata, &self.palette);
         col
     }
 
     fn column(&self, pos: ChunkPos, player: &dyn PlayerBlocks) -> ChunkColumn {
-        let mut col = self.terrain(pos);
-        feature::place(&mut col, &self.features, &self.model, &self.palette, player);
+        let o = pos.origin(0);
+        let margin = feature::max_margin(&self.features);
+        let size = lambda_world::coords::CHUNK_SIZE;
+        let area = self.model.area(o.x - margin, o.y - margin, o.x + size + margin, o.y + size + margin);
+        let mut col = ChunkColumn::empty(pos);
+        terrain::generate(&mut col, &area, &self.strata, &self.palette);
+        feature::place(&mut col, &self.features, &area, &self.palette, player);
         col.compact();
         col.generator_version = GENERATOR_VERSION;
         col
@@ -198,36 +208,57 @@ impl WorldGenerator for Generator {
         self.column(pos, player)
     }
 
-    /// The land cell nearest the origin whose height suits spawning. (Placeholder until
-    /// milestone 6e.)
+    /// The land cell nearest the origin whose height suits spawning (outside polar walls).
+    /// (Placeholder until milestone 6e.)
     fn spawn_point(&self) -> BlockPos {
         let planet = self.planet();
+        let shape = planet.shape();
         let (w, h) = planet.size();
         let (w, h) = (w as i64, h as i64);
         let (cx0, cy0) = (0, h / 2);
+        let min_y = shape.min_block_y() + crate::model::POLAR_WALL_WIDTH;
+        let max_y = shape.max_block_y() - crate::model::POLAR_WALL_WIDTH;
         let suits = |cx: i64, cy: i64| {
-            (0..h).contains(&cy) && {
-                let e = planet.cell(cx.rem_euclid(w) as usize, cy as usize).elevation;
-                (SPAWN_HEIGHTS.0..=SPAWN_HEIGHTS.1).contains(&e)
+            if !(0..h).contains(&cy) {
+                return false;
             }
+            let wcx = cx.rem_euclid(w) as usize;
+            let (_, y) = planet.cell_center(wcx, cy as usize);
+            if (y as i32) < min_y || (y as i32) >= max_y {
+                return false;
+            }
+            let e = planet.cell(wcx, cy as usize).elevation;
+            (SPAWN_HEIGHTS.0..=SPAWN_HEIGHTS.1).contains(&e)
         };
+        // Walk only the perimeter of each Chebyshev ring (O(R²) instead of O(R³)).
         let found = (0..=SPAWN_SEARCH_RADIUS).find_map(|r| {
-            (-r..=r)
-                .flat_map(|dy| (-r..=r).map(move |dx| (dx, dy)))
-                .filter(|&(dx, dy)| dx.abs().max(dy.abs()) == r)
-                .find_map(|(dx, dy)| {
-                    suits(cx0 + dx, cy0 + dy).then_some(((cx0 + dx).rem_euclid(w) as usize, (cy0 + dy) as usize))
-                })
+            let check = |dx: i64, dy: i64| {
+                suits(cx0 + dx, cy0 + dy).then_some(((cx0 + dx).rem_euclid(w) as usize, (cy0 + dy) as usize))
+            };
+            if r == 0 {
+                return check(0, 0);
+            }
+            for dx in -r..=r {
+                if let Some(p) = check(dx, -r).or_else(|| check(dx, r)) {
+                    return Some(p);
+                }
+            }
+            for dy in -r + 1..r {
+                if let Some(p) = check(-r, dy).or_else(|| check(r, dy)) {
+                    return Some(p);
+                }
+            }
+            None
         });
         let (x, y) = match found {
             Some((cx, cy)) => {
                 let (x, y) = planet.cell_center(cx, cy);
                 (x as i32, y as i32)
             }
-            None => (CELL_SIZE / 2, CELL_SIZE / 2),
+            None => (CELL_SIZE / 2, 0),
         };
         let c = self.model.column(x, y);
-        BlockPos::new(x, y, c.ground.max(c.water))
+        BlockPos::new(shape.wrap_block_x(x), y, c.ground.max(c.water))
     }
 }
 

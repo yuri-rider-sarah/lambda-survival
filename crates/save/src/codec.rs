@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 
 /// Current chunk data version written by [`encode`].
 pub const CHUNK_DATA_VERSION: u16 = 2;
+/// Hard ceiling on the uncompressed postcard payload of one column (16 MiB), preventing
+/// corrupted or crafted LZ4 size headers from triggering multi-gigabyte allocations.
+const MAX_CHUNK_PAYLOAD_BYTES: usize = 16 << 20;
 
 /// Version 2: columns from `MIN_Z` to `MAX_Z`, and the generator version that made them.
 #[derive(Serialize, Deserialize)]
@@ -64,34 +67,37 @@ pub fn encode(column: &ChunkColumn, blocks: &BlockRegistry) -> Vec<u8> {
     // Map runtime state -> palette index. `u16::MAX` = not yet in the palette.
     let mut lookup = vec![u16::MAX; blocks.state_count()];
     let mut palette = Vec::new();
-    let mut index_of = |s: BlockState| -> u16 {
+    let mut intern = |s: BlockState| {
         let slot = &mut lookup[s.index()];
         if *slot == u16::MAX {
             *slot = palette.len() as u16;
             palette.push(blocks.state_name(s));
         }
-        *slot
     };
 
+    // Pass 1: discover the column's palette so we know whether indices fit in u8 before
+    // allocating dense section buffers.
+    for section in column.sections() {
+        match section.as_dense() {
+            None => intern(section.as_uniform().expect("uniform")),
+            Some(dense) => {
+                for &s in dense.iter() {
+                    intern(s);
+                }
+            }
+        }
+    }
+
+    let use_u8 = palette.len() <= 256;
     let mut sections = Vec::with_capacity(SECTION_COUNT);
     for section in column.sections() {
         let blocks = match section.as_dense() {
-            None => BlocksRecordV1::Uniform(index_of(section.as_uniform().expect("uniform"))),
-            Some(dense) => {
-                let indices: Vec<u16> = dense.iter().map(|&s| index_of(s)).collect();
-                BlocksRecordV1::Dense16(indices)
-            }
+            None => BlocksRecordV1::Uniform(lookup[section.as_uniform().expect("uniform").index()]),
+            Some(dense) if use_u8 => BlocksRecordV1::Dense8(dense.iter().map(|&s| lookup[s.index()] as u8).collect()),
+            Some(dense) => BlocksRecordV1::Dense16(dense.iter().map(|&s| lookup[s.index()]).collect()),
         };
         let modified = section.modified_mask().map(|m| m.to_vec());
         sections.push(SectionRecordV1 { blocks, modified });
-    }
-    // Narrow dense sections once the palette size is known.
-    if palette.len() <= 256 {
-        for s in &mut sections {
-            if let BlocksRecordV1::Dense16(v) = &s.blocks {
-                s.blocks = BlocksRecordV1::Dense8(v.iter().map(|&i| i as u8).collect());
-            }
-        }
     }
 
     let record = ChunkRecordV2 {
@@ -114,7 +120,12 @@ pub fn decode(bytes: &[u8], blocks: &BlockRegistry) -> Result<(ChunkColumn, Deco
     if version == 0 || version > CHUNK_DATA_VERSION {
         return Err(SaveError::UnsupportedVersion { what: "chunk", version: version as u32 });
     }
-    let payload = lz4_flex::decompress_size_prepended(body).map_err(|e| corrupt(format!("lz4: {e}")))?;
+    let (size_bytes, compressed) = body.split_first_chunk::<4>().ok_or_else(|| corrupt("lz4 header too short"))?;
+    let uncompressed_len = u32::from_le_bytes(*size_bytes) as usize;
+    if uncompressed_len > MAX_CHUNK_PAYLOAD_BYTES {
+        return Err(corrupt(format!("uncompressed chunk payload too large ({uncompressed_len} bytes)")));
+    }
+    let payload = lz4_flex::decompress(compressed, uncompressed_len).map_err(|e| corrupt(format!("lz4: {e}")))?;
     let parse = |e: postcard::Error| corrupt(format!("postcard: {e}"));
     let record = match version {
         2 => postcard::from_bytes::<ChunkRecordV2>(&payload).map_err(parse)?,
@@ -302,6 +313,8 @@ mod tests {
         let content = Content::load_default().unwrap();
         assert!(decode(&[], &content.blocks).is_err());
         assert!(decode(&[1, 0, 9, 9, 9], &content.blocks).is_err());
+        // Oversized uncompressed-length prefix must be rejected without allocating.
+        assert!(matches!(decode(&[2, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0], &content.blocks), Err(SaveError::Corrupt(_))));
         assert!(matches!(decode(&[99, 0], &content.blocks), Err(SaveError::UnsupportedVersion { .. })));
     }
 }

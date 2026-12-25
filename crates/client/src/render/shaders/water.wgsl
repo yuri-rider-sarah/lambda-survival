@@ -34,6 +34,11 @@ const LUMINANCE: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 const WATER_UNBOUNDED: f32 = 1e6;
 // Below this, an exponent is treated as zero in closed-form integrals.
 const WATER_EPSILON: f32 = 1e-4;
+// Sentinel `water_depth` value meaning the liquid column above is roofed over (no open surface):
+// matches `ROOFED_WATER - 1` from `render/mesh.rs` (`water == 63u`).
+const WATER_ROOFED: f32 = 62.0;
+// Mild tint path length used for roofed underwater caves where sky light entered sideways.
+const ROOFED_TINT_PATH: f32 = 4.0;
 
 fn camera_in_water() -> bool {
     return g.water.x > 0.5;
@@ -65,10 +70,12 @@ fn sun_under_water() -> vec3<f32> {
 // Daylight on a surface `depth` blocks under water, with sky light level `sky` (0–1) there,
 // seeing `dome` of the sky and facing the refracted sun at cosine `facing_sun`.
 fn underwater_sky_illumination(sky: f32, dome: f32, facing_sun: f32, depth: f32) -> vec3<f32> {
-    // Sunlit if the light came straight down from open sky, dimmed only by the water.
-    let in_sun = sun_share(sky_light_above_water(sky, depth));
+    let open = depth < WATER_ROOFED - 0.5;
+    // Roofed underwater caves never receive direct sunlight from above.
+    let in_sun = select(0.0, sun_share(sky_light_above_water(sky, depth)), open);
     let light = light_curve(sky) * (g.ambient.rgb * dome + g.sunlight.rgb * facing_sun * in_sun);
-    return light * water_tint(depth);
+    let tint_path = select(ROOFED_TINT_PATH, depth, open);
+    return light * water_tint(tint_path);
 }
 
 // Torchlight at block light level `block` (0–1) on a face with shading `shade` under water. The
@@ -107,7 +114,7 @@ fn water_inscatter(d: vec3<f32>, len: f32, depth: f32, sky: f32, block: f32, ope
 
 // What reaches the camera from something of colour `color` at `rel` (camera-relative), through
 // any water in between. `depth` is how far the thing is below a water surface (negative if it
-// is not in water); `sky` and `block` are the light levels (0–1) there.
+// is not in water; >= WATER_ROOFED if roofed over); `sky` and `block` are the light levels there.
 fn through_water(color: vec3<f32>, rel: vec3<f32>, depth: f32, sky: f32, block: f32) -> vec3<f32> {
     let dist = length(rel);
     let d = rel / max(dist, 1e-6);
@@ -123,17 +130,22 @@ fn through_water(color: vec3<f32>, rel: vec3<f32>, depth: f32, sky: f32, block: 
     if depth < 0.0 {
         return color;
     }
+    let open = depth < WATER_ROOFED - 0.5;
     // From above: the ray enters the water at the surface, `depth` above the thing.
-    let len = dist * min(1.0, depth / max(-rel.z, 1e-6));
-    let inscatter = water_inscatter(d, len, 0.0, sky_light_above_water(sky, depth), block, true);
+    // For roofed water seen horizontally from an air pocket, treat the ray as uniform cave water.
+    let len = select(dist, dist * min(1.0, depth / max(-rel.z, 1e-6)), open);
+    let sky_above = select(sky, sky_light_above_water(sky, depth), open);
+    let inscatter = water_inscatter(d, len, 0.0, sky_above, block, open);
     return color * exp(-WATER_EXTINCTION * len) + inscatter;
 }
 
 // The background seen from under water in direction `d`: the sky through an open surface,
 // else water to infinity.
 fn underwater_background(d: vec3<f32>) -> vec3<f32> {
-    if !water_surface_open() || d.z <= 0.0 {
+    if !water_surface_open() || d.z <= 1e-5 {
         return water_inscatter(d, WATER_UNBOUNDED, g.water.y, g.water_light.x, g.water_light.y, water_surface_open());
     }
-    return through_water(sky_with_sun(d), d * (g.water.y / d.z), -1.0, 0.0, 0.0);
+    let len = min(g.water.y / d.z, WATER_UNBOUNDED);
+    let inscatter = water_inscatter(d, len, g.water.y, g.water_light.x, g.water_light.y, true);
+    return sky_with_sun(d) * exp(-WATER_EXTINCTION * len) + inscatter;
 }

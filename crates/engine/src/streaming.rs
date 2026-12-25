@@ -5,7 +5,7 @@
 //! radius plus [`UNLOAD_MARGIN`], so moving back and forth across a chunk border doesn't cause
 //! repeated loading and unloading.
 
-use lambda_world::coords::CHUNK_SHIFT;
+use crate::engine::MAX_LOAD_RADIUS;
 use lambda_world::{ChunkPos, WorldShape};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -100,7 +100,7 @@ impl Streamer {
     }
 
     fn canonical(&self, t: Ticket) -> Ticket {
-        Ticket { center: self.shape.canonical_chunk(t.center), radius: t.radius.max(0) }
+        Ticket { center: self.shape.canonical_chunk(t.center), radius: t.radius.clamp(0, MAX_LOAD_RADIUS) }
     }
 
     fn recompute(&mut self) {
@@ -108,15 +108,25 @@ impl Streamer {
         let mut dist: FxHashMap<ChunkPos, i32> = FxHashMap::default();
         self.keep.clear();
         for t in self.tickets.values() {
-            for (dx, dy) in disc_offsets(t.radius + UNLOAD_MARGIN) {
-                let p = self.shape.canonical_chunk(ChunkPos::new(t.center.x + dx, t.center.y + dy));
-                if !self.shape.contains_chunk(p) {
+            let keep_r = t.radius + UNLOAD_MARGIN;
+            let keep_r2 = keep_r * keep_r;
+            let r2 = t.radius * t.radius;
+            for dy in -keep_r..=keep_r {
+                let y = t.center.y + dy;
+                if y < self.shape.min_chunk_y() || y >= self.shape.max_chunk_y() {
                     continue;
                 }
-                self.keep.insert(p);
-                let d2 = dx * dx + dy * dy;
-                if d2 <= t.radius * t.radius {
-                    dist.entry(p).and_modify(|d| *d = (*d).min(d2)).or_insert(d2);
+                let dy2 = dy * dy;
+                for dx in -keep_r..=keep_r {
+                    let d2 = dx * dx + dy2;
+                    if d2 > keep_r2 {
+                        continue;
+                    }
+                    let p = self.shape.canonical_chunk(ChunkPos::new(t.center.x + dx, y));
+                    self.keep.insert(p);
+                    if d2 <= r2 {
+                        dist.entry(p).and_modify(|d| *d = (*d).min(d2)).or_insert(d2);
+                    }
                 }
             }
         }
@@ -128,7 +138,7 @@ impl Streamer {
 
 /// The column containing horizontal position `(x, y)`.
 pub fn chunk_at(shape: WorldShape, x: f64, y: f64) -> ChunkPos {
-    shape.canonical_chunk(ChunkPos::new((x.floor() as i32) >> CHUNK_SHIFT, (y.floor() as i32) >> CHUNK_SHIFT))
+    shape.chunk_at(x, y)
 }
 
 /// Whether `p` lies within `radius` chunks of `center`, around the cylinder.

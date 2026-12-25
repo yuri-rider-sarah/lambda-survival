@@ -55,13 +55,40 @@ pub struct Expected {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "InventoryWire", into = "InventoryWire")]
 pub struct Inventory {
-    #[serde(with = "slots_serde")]
     slots: [Option<ItemStack>; SLOT_COUNT],
     /// Hotbar slot held (0 to `COLUMNS` − 1), if any.
     selected: Option<u8>,
     /// The stack carried on the mouse cursor in the inventory screen.
     cursor: Option<ItemStack>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct InventoryWire {
+    #[serde(with = "slots_serde")]
+    slots: [Option<ItemStack>; SLOT_COUNT],
+    selected: Option<u8>,
+    cursor: Option<ItemStack>,
+}
+
+impl TryFrom<InventoryWire> for Inventory {
+    type Error = &'static str;
+    fn try_from(w: InventoryWire) -> Result<Self, Self::Error> {
+        if w.selected.is_some_and(|s| (s as usize) >= COLUMNS) {
+            return Err("selected hotbar slot out of range");
+        }
+        if w.slots.iter().flatten().any(|s| s.count == 0) || w.cursor.is_some_and(|s| s.count == 0) {
+            return Err("item stack count must be non-zero");
+        }
+        Ok(Self { slots: w.slots, selected: w.selected, cursor: w.cursor })
+    }
+}
+
+impl From<Inventory> for InventoryWire {
+    fn from(inv: Inventory) -> Self {
+        Self { slots: inv.slots, selected: inv.selected, cursor: inv.cursor }
+    }
 }
 
 impl Default for Inventory {
@@ -73,11 +100,50 @@ impl Default for Inventory {
 
 impl Inventory {
     pub fn slot(&self, index: usize) -> Option<ItemStack> {
-        self.slots[index]
+        self.slots.get(index).copied().flatten()
     }
 
     pub fn cursor(&self) -> Option<ItemStack> {
         self.cursor
+    }
+
+    /// Removes and returns any stack carried on the cursor (used when restoring a player whose
+    /// inventory was full when they left).
+    pub(crate) fn take_cursor(&mut self) -> Option<ItemStack> {
+        self.cursor.take()
+    }
+
+    pub(crate) fn set_slot(&mut self, index: usize, stack: Option<ItemStack>) {
+        if let Some(slot) = self.slots.get_mut(index) {
+            *slot = stack;
+        }
+    }
+
+    pub(crate) fn set_selected(&mut self, selected: Option<u8>) {
+        if selected.is_none_or(|s| (s as usize) < COLUMNS) {
+            self.selected = selected;
+        }
+    }
+
+    pub(crate) fn set_cursor(&mut self, cursor: Option<ItemStack>) {
+        self.cursor = cursor;
+    }
+
+    /// Whether every stack in this inventory references a valid registered item within its stack
+    /// limit (used to validate inventories received over the network).
+    pub fn is_valid(&self, items: &ItemRegistry) -> bool {
+        self.selected.is_none_or(|s| (s as usize) < COLUMNS)
+            && self.slots.iter().flatten().all(|s| s.is_valid(items))
+            && self.cursor.is_none_or(|s| s.is_valid(items))
+    }
+
+    /// Whether `action` addresses legal slot indices.
+    pub fn is_valid_action(&self, action: InventoryAction) -> bool {
+        match action {
+            InventoryAction::Select(slot) => slot.is_none_or(|s| (s as usize) < COLUMNS),
+            InventoryAction::Click { slot, .. } => (slot as usize) < SLOT_COUNT,
+            InventoryAction::DropHeld { .. } | InventoryAction::DropCursor { .. } | InventoryAction::Close => true,
+        }
     }
 
     /// The selected hotbar slot (0 to [`COLUMNS`] − 1), if any.
@@ -241,9 +307,9 @@ fn click(slot: &mut Option<ItemStack>, cursor: &mut Option<ItemStack>, button: C
         // Onto the same item: add all that fits, or one if there's room.
         (Some(s), Some(c), button) if s.item == c.item => {
             let room = items.get(s.item).max_stack.saturating_sub(s.count);
-            let wanted = if button == Click::Primary { c.count } else { 1 };
-            let (moved, rest) = c.split(wanted.min(room));
-            if moved.count > 0 {
+            if room > 0 {
+                let wanted = if button == Click::Primary { c.count } else { 1 };
+                let (moved, rest) = c.split(wanted.min(room));
                 *slot = Some(ItemStack { count: s.count + moved.count, ..s });
                 *cursor = rest;
             }

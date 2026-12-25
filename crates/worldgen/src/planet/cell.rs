@@ -93,6 +93,23 @@ pub enum Rock {
 }
 
 impl Rock {
+    pub(super) fn from_u8(v: u8) -> Option<Self> {
+        Some(match v {
+            0 => Rock::OceanCrust,
+            1 => Rock::Shield,
+            2 => Rock::Platform,
+            3 => Rock::Basin,
+            4 => Rock::FoldBelt,
+            5 => Rock::Metamorphic,
+            6 => Rock::OldOrogen,
+            7 => Rock::Volcanic,
+            8 => Rock::Rift,
+            9 => Rock::Granite,
+            10 => Rock::Basalt,
+            _ => return None,
+        })
+    }
+
     /// How easily rivers wear the rock down, relative to an average rock's: hard crystalline
     /// rock resists, soft sediments give way (the stream-power law's erodibility varies about
     /// tenfold between them on Earth).
@@ -149,11 +166,37 @@ pub enum Soil {
     BrownEarth,
 }
 
+impl Soil {
+    pub(super) fn from_u8(v: u8) -> Option<Self> {
+        Some(match v {
+            0 => Soil::None,
+            1 => Soil::Rocky,
+            2 => Soil::Tundra,
+            3 => Soil::Desert,
+            4 => Soil::Alluvial,
+            5 => Soil::Peat,
+            6 => Soil::Laterite,
+            7 => Soil::Chernozem,
+            8 => Soil::Savanna,
+            9 => Soil::Podzol,
+            10 => Soil::BrownEarth,
+            _ => return None,
+        })
+    }
+}
+
 /// The ore provinces a cell lies in (a set).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Ores(u16);
 
 impl Ores {
+    pub(super) const fn bits(self) -> u16 {
+        self.0
+    }
+
+    pub(super) const fn from_bits(bits: u16) -> Self {
+        Ores(bits & 0x7F)
+    }
     pub const NONE: Ores = Ores(0);
     /// Tin, around granite batholiths.
     pub const TIN: Ores = Ores(1 << 0);

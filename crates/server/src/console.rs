@@ -28,7 +28,7 @@ pub fn spawn() -> Receiver<ConsoleCommand> {
                         }
                     }
                     Ok(None) => {}
-                    Err(e) => println!("{e}\n{HELP}"),
+                    Err(e) => log::warn!("{e}\n{HELP}"),
                 }
             }
         })
@@ -46,7 +46,7 @@ fn parse(line: &str) -> Result<Option<ConsoleCommand>, String> {
     Ok(Some(ConsoleCommand::Engine(match words.as_slice() {
         [] => return Ok(None),
         ["help"] => {
-            println!("{HELP}");
+            log::info!("{HELP}");
             return Ok(None);
         }
         ["status"] => Command::Status,
@@ -61,4 +61,37 @@ fn parse(line: &str) -> Result<Option<ConsoleCommand>, String> {
         }
         _ => return Err(format!("unknown command `{line}`")),
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_console_commands_and_rejects_bad_input() {
+        assert!(matches!(parse(""), Ok(None)));
+        assert!(matches!(parse("   "), Ok(None)));
+        assert!(matches!(parse("stop"), Ok(Some(ConsoleCommand::Stop))));
+        assert!(matches!(parse("status"), Ok(Some(ConsoleCommand::Engine(Command::Status)))));
+        assert!(matches!(parse("save"), Ok(Some(ConsoleCommand::Engine(Command::Save)))));
+        assert!(matches!(
+            parse("get 1 -2 3"),
+            Ok(Some(ConsoleCommand::Engine(Command::GetBlock(p)))) if p == BlockPos::new(1, -2, 3)
+        ));
+        assert!(matches!(
+            parse("set 1 2 3 granite"),
+            Ok(Some(ConsoleCommand::Engine(Command::SetBlock(p, b)))) if p == BlockPos::new(1, 2, 3) && b == "granite"
+        ));
+        assert!(matches!(
+            parse("give dirt"),
+            Ok(Some(ConsoleCommand::Engine(Command::Give { item, count: 1 }))) if item == "dirt"
+        ));
+        assert!(matches!(
+            parse("give dirt 64"),
+            Ok(Some(ConsoleCommand::Engine(Command::Give { item, count: 64 }))) if item == "dirt"
+        ));
+        assert!(parse("get 1 2").is_err());
+        assert!(parse("give dirt -5").is_err());
+        assert!(parse("nonsense").is_err());
+    }
 }

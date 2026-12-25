@@ -7,12 +7,12 @@
 //! ([`Replica::pace`]). If it falls behind (a stall, or ticks dropped to catch up), it skips
 //! ahead, telling the server.
 
+use crate::chunk_codec;
 use crate::link::Link;
-use crate::protocol::{ClientMessage, InputEvent, PROTOCOL_VERSION, ServerMessage, Update};
+use crate::protocol::{BulkColumn, ClientMessage, InputEvent, PROTOCOL_VERSION, ServerMessage, Update};
 use anyhow::{Context, bail};
 use lambda_engine::replica::{Outgoing, ServerUpdate};
 use lambda_engine::{Changes, PlayerInput, Replica};
-use lambda_save::codec;
 use lambda_world::Content;
 use lambda_world::time::TICK_DURATION;
 use std::sync::Arc;
@@ -46,20 +46,20 @@ impl Remote {
             load_radius,
         };
         link.send(&hello);
-        let deadline = Instant::now() + JOIN_TIMEOUT;
-        loop {
-            match link.poll().context("joining")? {
-                Some(ServerMessage::Welcome { shape, tick, player, record }) => {
-                    log::info!("joined as {name}");
-                    let replica = Replica::new(content, shape, tick, player, name, &record);
-                    let paced_at = Instant::now();
-                    return Ok(Self { replica, link, due: tick as f64, paced_at, sent_controls: None });
+        match link.recv_timeout(JOIN_TIMEOUT).context("joining")? {
+            Some(ServerMessage::Welcome { shape, tick, player, state }) => {
+                if !state.is_valid(&content.items) {
+                    bail!("the server sent an invalid player state in Welcome");
                 }
-                Some(ServerMessage::Refused(reason)) => bail!("the server refused: {reason}"),
-                Some(ServerMessage::Update(_)) => bail!("the server sent an update before welcoming us"),
-                None if Instant::now() > deadline => bail!("the server didn't answer"),
-                None => std::thread::sleep(Duration::from_millis(2)),
+                log::info!("joined as {name}");
+                let replica = Replica::new(content, shape, tick, player, name, *state);
+                let paced_at = Instant::now();
+                Ok(Self { replica, link, due: tick as f64, paced_at, sent_controls: None })
             }
+            Some(ServerMessage::Refused(reason)) => bail!("the server refused: {reason}"),
+            Some(ServerMessage::Kicked(reason)) => bail!("the server disconnected us: {reason}"),
+            Some(ServerMessage::Update(_)) => bail!("the server sent an update before welcoming us"),
+            None => bail!("the server didn't answer"),
         }
     }
 
@@ -74,6 +74,17 @@ impl Remote {
     /// How fast to tick (1 is real time; see the module documentation).
     pub fn pace(&self) -> f64 {
         self.replica.pace()
+    }
+
+    /// Tells the server the client skipped `ticks` without simulating them (called by the frame
+    /// loop when dropping excess ticks after a stall).
+    pub fn skip_ticks(&mut self, ticks: u64) {
+        if ticks == 0 {
+            return;
+        }
+        self.replica.skip_ticks(ticks);
+        self.due = self.due.max(self.replica.clock() as f64);
+        self.paced_at = Instant::now();
     }
 
     /// Applies what the server sent, advances one tick and tells the server what the player did.
@@ -108,8 +119,14 @@ impl Remote {
         self.link.send(&ClientMessage::Input(events));
     }
 
-    /// Skips the client's clock ahead if it fell behind (the game stalled, or dropped ticks to
-    /// catch up), so it keeps pace with the server's and the lead stays put.
+    /// Notifies the server of a graceful disconnect before closing the link.
+    pub fn close(mut self) {
+        self.flush();
+        self.link.send(&ClientMessage::Bye);
+    }
+
+    /// Skips the client's clock ahead if it fell behind (a stall when the caller did not call
+    /// [`skip_ticks`](Self::skip_ticks) directly), so it keeps pace with the server's.
     fn keep_pace(&mut self) {
         let now = Instant::now();
         self.due += (now - self.paced_at).as_secs_f64() / TICK_DURATION.as_secs_f64() * self.replica.pace();
@@ -122,24 +139,74 @@ impl Remote {
     }
 
     fn receive(&mut self) -> anyhow::Result<()> {
+        // Drain any chunk columns received on the bulk stream first and acknowledge them.
+        let mut received_columns = Vec::new();
+        while let Some(bulk) = self.link.poll_bulk::<BulkColumn>().context("bulk stream from server")? {
+            let shape = self.replica.world().shape();
+            let blocks = &self.replica.content().blocks;
+            let column = chunk_codec::decode(&bulk.bytes, shape, blocks).context("a bulk column from the server")?;
+            received_columns.push(column.pos());
+            self.replica.receive_column(bulk.tick, Arc::new(column));
+        }
+        if !received_columns.is_empty() {
+            self.link.send(&ClientMessage::ReceivedColumns(received_columns));
+        }
+
         while let Some(message) = self.link.poll().context("connection to the server")? {
             match message {
                 ServerMessage::Update(update) => self.apply(*update)?,
-                ServerMessage::Refused(reason) => bail!("the server closed the connection: {reason}"),
+                ServerMessage::Kicked(reason) | ServerMessage::Refused(reason) => {
+                    bail!("the server closed the connection: {reason}")
+                }
                 ServerMessage::Welcome { .. } => bail!("the server welcomed us twice"),
             }
         }
         Ok(())
     }
 
-    /// Hands an update to the replica (which applies it when due), decoding its columns.
+    /// Validates and hands an update to the replica (which applies it when due).
     fn apply(&mut self, update: Update) -> anyhow::Result<()> {
-        let blocks = &self.replica.content().blocks;
+        let shape = self.replica.world().shape();
+        let content = self.replica.content();
+        let blocks = &content.blocks;
+        let items = &content.items;
+
+        for &pos in &update.unloaded {
+            if !shape.contains_chunk(pos) {
+                bail!("server sent out-of-bounds unloaded chunk {pos}");
+            }
+        }
+        for &(pos, state) in &update.blocks {
+            if !pos.z_in_range() || !blocks.is_valid_state(state) {
+                bail!("server sent invalid block change ({pos}, {})", state.raw());
+            }
+        }
+        if let Some(delta) = &update.inventory
+            && !delta.is_valid(items)
+        {
+            bail!("server sent invalid inventory delta");
+        }
+        for change in &update.entities {
+            if !change.is_valid(items) {
+                bail!("server sent invalid entity change");
+            }
+        }
+        if let Some(played) = &update.played
+            && !played.is_valid()
+        {
+            bail!("server sent non-finite player state in update");
+        }
+        for change in &update.players {
+            if !change.is_valid(items, blocks) {
+                bail!("server sent invalid player change");
+            }
+        }
         let columns = update
             .columns
             .iter()
-            .map(|bytes| Ok(Arc::new(codec::decode(bytes, blocks).context("a column from the server")?.0)))
+            .map(|bytes| Ok(Arc::new(chunk_codec::decode(bytes, shape, blocks).context("a column from the server")?)))
             .collect::<anyhow::Result<_>>()?;
+
         self.replica.receive(ServerUpdate {
             tick: update.tick,
             acknowledged: update.acknowledged,

@@ -100,6 +100,9 @@ fn parse_args() -> anyhow::Result<Args> {
         if v.len() != n {
             bail!("expected {n} comma-separated numbers, got `{s}`");
         }
+        if v.iter().any(|x| !x.is_finite()) {
+            bail!("expected finite numbers, got `{s}`");
+        }
         Ok(v)
     };
     let latency = |s: String| s.parse::<Latency>().map_err(|e| anyhow::anyhow!("latency `{s}`: {e}"));
@@ -151,6 +154,26 @@ fn parse_args() -> anyhow::Result<Args> {
             other => bail!("unknown argument `{other}`\n{USAGE}"),
         }
     }
+    if a.view_radius < 1 {
+        bail!("--view-radius must be at least 1, got {}", a.view_radius);
+    }
+    if a.size.0 == 0 || a.size.1 == 0 {
+        bail!("--size must be positive, got {}x{}", a.size.0, a.size.1);
+    }
+    if a.time_of_day.is_some_and(|t| !t.is_finite()) {
+        bail!("--time-of-day must be finite");
+    }
+    if a.day_of_year.is_some_and(|d| !d.is_finite()) {
+        bail!("--day-of-year must be finite");
+    }
+    if a.connect.is_some() {
+        if a.pos.is_some() {
+            bail!("--pos cannot be used with --connect (the server decides player position)");
+        }
+        if !a.give.is_empty() {
+            bail!("--give cannot be used with --connect (commands run on the server console)");
+        }
+    }
     Ok(a)
 }
 
@@ -163,7 +186,7 @@ fn main() -> anyhow::Result<()> {
     let session = match &args.connect {
         Some(address) => {
             let link = lambda_net::quic::connect(address)?.with_latency(args.upload_latency, args.download_latency);
-            Session::Remote(Remote::join(link, content, &args.name, load_radius)?)
+            Session::Remote(Box::new(Remote::join(link, content, &args.name, load_radius)?))
         }
         None => {
             let world = lambda_engine::open_or_create_world(
@@ -174,20 +197,22 @@ fn main() -> anyhow::Result<()> {
             let config = EngineConfig { spawn_radius: 0, ..EngineConfig::default() };
             let mut engine = Engine::new(content, world.save, world.meta, world.generator, config)?;
             let player = engine.join(&args.name, load_radius, Control::Local)?;
-            Session::Local { engine, player }
+            for (item, count) in args.give {
+                engine.execute(Command::Give { item, count })?;
+            }
+            if let Some(p) = args.pos {
+                engine.player_mut(player).expect("player in the game").place_eye(p);
+            }
+            Session::Local { engine: Box::new(engine), player }
         }
     };
     let mut game = Game::new(session);
-    for (item, count) in args.give {
-        game.execute(Command::Give { item, count })?;
-    }
-    if let Some(p) = args.pos {
+    if args.pos.is_some() && args.screenshot.is_some() {
         // Screenshots hold the camera where it was placed.
-        game.place_eye(p, args.screenshot.is_some())?;
+        game.set_flight(true);
     }
     if let Some((yaw, pitch)) = args.look {
-        game.camera.yaw = yaw.to_radians();
-        game.camera.pitch = pitch.to_radians();
+        game.camera.set_look(yaw.to_radians(), pitch.to_radians());
     }
     game.time_of_day_override = args.time_of_day;
     game.day_of_year_override = args.day_of_year;

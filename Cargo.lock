@@ -1514,6 +1514,7 @@ dependencies = [
  "lambda_world",
  "lambda_worldgen",
  "log",
+ "lz4_flex",
  "postcard",
  "quinn",
  "rcgen",
@@ -1557,6 +1558,7 @@ dependencies = [
 name = "lambda_world"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "ron",
  "serde",
  "thiserror 2.0.21",
@@ -1570,7 +1572,6 @@ dependencies = [
  "libm",
  "log",
  "lz4_flex",
- "postcard",
  "ron",
  "serde",
  "thiserror 2.0.21",

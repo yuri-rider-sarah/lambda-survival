@@ -198,12 +198,17 @@ impl ChunkColumn {
     pub fn modified_blocks(&self) -> impl Iterator<Item = (LocalPos, BlockState)> + '_ {
         self.sections.iter().enumerate().flat_map(|(si, section)| {
             let mask = section.modified_mask().into_iter().flat_map(|m| m.iter().copied().enumerate());
-            mask.flat_map(move |(w, word)| {
-                (0..64).filter(move |b| word & (1 << b) != 0).map(move |b| {
+            mask.flat_map(move |(w, mut bits)| {
+                std::iter::from_fn(move || {
+                    if bits == 0 {
+                        return None;
+                    }
+                    let b = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
                     let i = w * 64 + b;
                     let m = CHUNK_MASK as usize;
                     let z = MIN_Z + (si as i32) * CHUNK_SIZE + (i >> (2 * CHUNK_SHIFT)) as i32;
-                    (LocalPos::new((i & m) as u8, ((i >> CHUNK_SHIFT) & m) as u8, z), section.get(i))
+                    Some((LocalPos::new((i & m) as u8, ((i >> CHUNK_SHIFT) & m) as u8, z), section.get(i)))
                 })
             })
         })

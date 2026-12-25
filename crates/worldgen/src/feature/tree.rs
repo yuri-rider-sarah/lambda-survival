@@ -2,7 +2,7 @@
 
 use super::{Feature, Plan, Support};
 use crate::generator::Palette;
-use crate::model::{Material, Model};
+use crate::model::{Area, Material};
 use crate::rng::Rng;
 use lambda_world::BlockPos;
 use lambda_world::coords::MAX_Z;
@@ -11,7 +11,7 @@ use lambda_world::coords::MAX_Z;
 const CELL: i32 = 8;
 /// Trunks stand at least this far inside their cell, so neighbouring crowns don't touch.
 const INSET: i32 = 2;
-/// Radius of the crown's lower layers, in blocks. Also how far a tree reaches beyond its cell.
+/// Radius of the crown's lower layers, in blocks.
 const CROWN_RADIUS: i32 = 2;
 /// Chance that a cell has a tree.
 const DENSITY: f64 = 0.12;
@@ -36,14 +36,14 @@ impl Feature for Tree {
         (CROWN_RADIUS - INSET).max(0)
     }
 
-    fn plan(&self, model: &Model, palette: &Palette, x: i32, y: i32, rng: &mut Rng) -> Option<Plan> {
+    fn plan(&self, area: &Area<'_>, palette: &Palette, x: i32, y: i32, rng: &mut Rng) -> Option<Plan> {
         if !rng.chance(DENSITY) {
             return None;
         }
         let span = (CELL - 2 * INSET) as u32;
         let ax = x + INSET + rng.below(span) as i32;
         let ay = y + INSET + rng.below(span) as i32;
-        let column = model.column(ax, ay);
+        let column = area.column(ax, ay);
         let h = column.ground;
         let trunk = TRUNK_MIN + rng.below(TRUNK_EXTRA) as i32;
         // (Soil is dry ground's: never under water or on a beach.)
@@ -51,7 +51,7 @@ impl Feature for Tree {
         if column.polar || !rooted || column.alpine || h + trunk + 2 >= MAX_Z {
             return None;
         }
-        let shape = model.params().shape;
+        let shape = area.params().shape;
         let at = |dx: i32, dy: i32, z: i32| shape.canonical_block(BlockPos::new(ax + dx, ay + dy, z));
         let mut plan = Plan::default();
         plan.supports.push((at(0, 0, h - 1), Support::Soil));

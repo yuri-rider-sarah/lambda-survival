@@ -48,7 +48,7 @@ fn chunks_stream_in_and_out_and_keep_edits() {
 
     // Edit a block near the seam (x = -1 wraps to the last column).
     let pos = BlockPos::new(-1, 5, 100);
-    engine.world_mut().set_block(pos, granite).unwrap();
+    engine.set_block(pos, granite).unwrap();
 
     // Move away: the original area unloads and is saved.
     engine.update_ticket(ticket, Ticket { center: ChunkPos::new(16, 0), radius: 2 });
@@ -73,7 +73,7 @@ fn shutdown_persists_to_disk() {
         engine.add_ticket(Ticket { center: ChunkPos::new(0, -1), radius: 1 });
         tick_until_idle(&mut engine);
         let glass = engine.content().blocks.default_state_of("glass");
-        engine.world_mut().set_block(pos, glass).unwrap();
+        engine.set_block(pos, glass).unwrap();
         time = engine.meta().game_time;
         engine.shutdown().unwrap();
     }

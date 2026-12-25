@@ -1,19 +1,20 @@
-//! Background world I/O: a worker pool that loads or generates chunks, and a save thread that
-//! writes chunks and players.
+//! Background world I/O: a worker pool that loads or generates chunks (and computes their local
+//! intra-column light), and a save thread that writes chunks, players, and live world state in
+//! atomic transactions.
 //!
 //! All methods are called from the engine's thread. Chunk loads are collected by polling, so
-//! the tick never blocks on disk or generation. (Player records are small and read rarely, on
-//! joining, so they are read directly.)
+//! the tick never blocks on disk or generation.
 //!
 //! Consistency:
 //! - What is handed to [`WorldIo::save`] in one call is written in one transaction, so saved
-//!   chunks and players always agree (an item is never both in the world and in an inventory).
+//!   chunks, players, and world state always agree.
 //! - A chunk or player handed to [`WorldIo::save`] stays in memory until the save thread
 //!   confirms the write. Loading it in the meantime returns that copy instead of reading the
 //!   (possibly stale) store.
 
+use crate::world::{ColumnLight, compute_local_light};
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use lambda_save::{Batch, PlayerRecord, SaveError, WorldSave, codec, player};
+use lambda_save::{Batch, PlayerRecord, SaveError, WorldSave, WorldStateRecord, codec, player, state};
 use lambda_world::{BlockRegistry, ChunkColumn, ChunkPos};
 use lambda_worldgen::WorldGenerator;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -23,16 +24,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// Chunks gathered into one store transaction, at most (one save's chunks always go together).
+/// Chunks gathered into one store transaction, at most (one save's items always go together).
 const SAVE_BATCH: usize = 256;
-/// Attempts per batch before reporting failure.
+/// Attempts per batch inside the saver thread before reporting failure.
 const SAVE_ATTEMPTS: u32 = 3;
+/// Maximum consecutive failed save batches before surfacing a fatal save error instead of
+/// retrying forever.
+const MAX_CONSECUTIVE_SAVE_FAILURES: u32 = 5;
 
 pub(crate) enum LoadOutcome {
-    /// Read from the store.
-    Stored(ChunkColumn),
-    /// Generated (it was missing, or the stored copy was corrupt).
-    Generated(ChunkColumn),
+    /// Read from the store, with precomputed intra-column light.
+    Stored(ChunkColumn, ColumnLight),
+    /// Generated (missing or corrupt), with precomputed intra-column light.
+    Generated(ChunkColumn, ColumnLight),
     /// Couldn't be loaded; the chunk is unavailable for now.
     Failed(String),
     /// Loading must not continue (e.g. data from a newer game version).
@@ -48,12 +52,13 @@ pub(crate) struct LoadResult {
 struct SaveJob {
     chunks: Vec<(u64, Arc<ChunkColumn>)>,
     players: Vec<(u64, String, Arc<PlayerRecord>)>,
+    world_state: Option<(u64, Arc<WorldStateRecord>)>,
 }
 
-/// Something written.
 enum Saved {
     Chunk(ChunkPos),
     Player(String),
+    WorldState,
 }
 
 struct SaveDone {
@@ -72,11 +77,12 @@ pub(crate) struct WorldIo {
     workers: Vec<JoinHandle<()>>,
     saver: Option<JoinHandle<()>>,
     requested: FxHashSet<ChunkPos>,
-    /// Chunks and players handed to the save thread and not yet confirmed, with the number of
-    /// their latest submission.
+    /// Chunks, players, and world state handed to the save thread and not yet confirmed.
     saving: FxHashMap<ChunkPos, (u64, Arc<ChunkColumn>)>,
     saving_players: FxHashMap<String, (u64, Arc<PlayerRecord>)>,
+    saving_state: Option<(u64, Arc<WorldStateRecord>)>,
     next_seq: u64,
+    consecutive_save_failures: u32,
 }
 
 impl WorldIo {
@@ -133,7 +139,9 @@ impl WorldIo {
             requested: FxHashSet::default(),
             saving: FxHashMap::default(),
             saving_players: FxHashMap::default(),
+            saving_state: None,
             next_seq: 0,
+            consecutive_save_failures: 0,
         }
     }
 
@@ -174,12 +182,27 @@ impl WorldIo {
         }
     }
 
-    /// Queues chunk snapshots and player records for saving, to be written together.
-    pub fn save(&mut self, columns: Vec<Arc<ChunkColumn>>, players: Vec<(String, PlayerRecord)>) {
-        if columns.is_empty() && players.is_empty() {
+    /// Queues chunk snapshots, player records, and optional world state for atomic saving.
+    pub fn save(
+        &mut self,
+        columns: Vec<Arc<ChunkColumn>>,
+        players: Vec<(String, PlayerRecord)>,
+        world_state: Option<WorldStateRecord>,
+    ) {
+        let players: Vec<_> = players.into_iter().map(|(n, r)| (n, Arc::new(r))).collect();
+        self.save_arcs(columns, players, world_state.map(Arc::new));
+    }
+
+    fn save_arcs(
+        &mut self,
+        columns: Vec<Arc<ChunkColumn>>,
+        players: Vec<(String, Arc<PlayerRecord>)>,
+        world_state: Option<Arc<WorldStateRecord>>,
+    ) {
+        if columns.is_empty() && players.is_empty() && world_state.is_none() {
             return;
         }
-        let mut job = SaveJob { chunks: Vec::new(), players: Vec::new() };
+        let mut job = SaveJob { chunks: Vec::new(), players: Vec::new(), world_state: None };
         for column in columns {
             let seq = self.next_seq();
             self.saving.insert(column.pos(), (seq, column.clone()));
@@ -187,11 +210,17 @@ impl WorldIo {
         }
         for (name, record) in players {
             let seq = self.next_seq();
-            let record = Arc::new(record);
             self.saving_players.insert(name.clone(), (seq, record.clone()));
             job.players.push((seq, name, record));
         }
-        self.save_tx.as_ref().expect("running").send(job).expect("saver alive");
+        if let Some(ws) = world_state {
+            let seq = self.next_seq();
+            self.saving_state = Some((seq, ws.clone()));
+            job.world_state = Some((seq, ws));
+        }
+        if let Some(tx) = &self.save_tx {
+            let _ = tx.send(job);
+        }
     }
 
     fn next_seq(&mut self) -> u64 {
@@ -199,15 +228,23 @@ impl WorldIo {
         self.next_seq
     }
 
-    /// Processes save confirmations; failed saves are resubmitted.
-    pub fn poll_saved(&mut self) {
-        let (mut columns, mut players) = (Vec::new(), Vec::new());
+    /// Processes save confirmations; failed saves are resubmitted up to
+    /// [`MAX_CONSECUTIVE_SAVE_FAILURES`]. Returns `Some(error)` if saving has failed persistently.
+    pub fn poll_saved(&mut self) -> Option<String> {
+        let (mut columns, mut players, mut retry_state) = (Vec::new(), Vec::new(), None);
+        let mut saw_ok = false;
+        let mut saw_fail = false;
         for done in self.done_rx.try_iter().collect::<Vec<_>>() {
+            if done.ok {
+                saw_ok = true;
+            } else {
+                saw_fail = true;
+            }
             match done.what {
                 Saved::Chunk(pos) => {
                     let Some((seq, column)) = self.saving.get(&pos) else { continue };
                     if *seq != done.seq {
-                        continue; // a newer snapshot is pending
+                        continue;
                     }
                     if done.ok {
                         self.saving.remove(&pos);
@@ -223,33 +260,45 @@ impl WorldIo {
                     if done.ok {
                         self.saving_players.remove(&name);
                     } else {
-                        let record = (**record).clone();
-                        players.push((name, record));
+                        players.push((name, record.clone()));
+                    }
+                }
+                Saved::WorldState => {
+                    let Some((seq, ws)) = &self.saving_state else { continue };
+                    if *seq != done.seq {
+                        continue;
+                    }
+                    if done.ok {
+                        self.saving_state = None;
+                    } else {
+                        retry_state = Some(ws.clone());
                     }
                 }
             }
         }
-        if !columns.is_empty() || !players.is_empty() {
-            self.save(columns, players);
+        if saw_ok {
+            self.consecutive_save_failures = 0;
         }
+        if saw_fail {
+            self.consecutive_save_failures += 1;
+            if self.consecutive_save_failures >= MAX_CONSECUTIVE_SAVE_FAILURES {
+                return Some(format!("saving failed {MAX_CONSECUTIVE_SAVE_FAILURES} times in a row"));
+            }
+        }
+        if !columns.is_empty() || !players.is_empty() || retry_state.is_some() {
+            self.save_arcs(columns, players, retry_state);
+        }
+        None
     }
 
     pub fn pending_saves(&self) -> usize {
-        self.saving.len() + self.saving_players.len()
+        self.saving.len() + self.saving_players.len() + usize::from(self.saving_state.is_some())
     }
 
-    /// Stops loading, waits for all queued saves to finish, and returns the number of chunks and
-    /// players that could not be saved.
+    /// Stops loading, waits for all queued saves to finish, and returns the number of items
+    /// that could not be saved.
     pub fn shutdown(mut self) -> usize {
-        self.cancel.store(true, Ordering::Relaxed);
-        self.load_tx = None;
-        for w in self.workers.drain(..) {
-            let _ = w.join();
-        }
-        self.save_tx = None;
-        if let Some(saver) = self.saver.take() {
-            let _ = saver.join();
-        }
+        self.stop_threads();
         for done in self.done_rx.try_iter().filter(|d| d.ok) {
             match done.what {
                 Saved::Chunk(pos) => {
@@ -262,9 +311,32 @@ impl WorldIo {
                         self.saving_players.remove(&name);
                     }
                 }
+                Saved::WorldState => {
+                    if self.saving_state.as_ref().is_some_and(|(seq, _)| *seq == done.seq) {
+                        self.saving_state = None;
+                    }
+                }
             }
         }
         self.pending_saves()
+    }
+
+    fn stop_threads(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.load_tx = None;
+        for w in self.workers.drain(..) {
+            let _ = w.join();
+        }
+        self.save_tx = None;
+        if let Some(saver) = self.saver.take() {
+            let _ = saver.join();
+        }
+    }
+}
+
+impl Drop for WorldIo {
+    fn drop(&mut self) {
+        self.stop_threads();
     }
 }
 
@@ -275,12 +347,19 @@ fn load_or_generate(
     blocks: &BlockRegistry,
 ) -> LoadOutcome {
     let generate = || {
-        std::panic::catch_unwind(AssertUnwindSafe(|| generator.generate(pos)))
-            .map(LoadOutcome::Generated)
-            .unwrap_or_else(|_| LoadOutcome::Failed("world generator panicked".into()))
+        std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let column = generator.generate(pos);
+            let light = compute_local_light(&column, blocks);
+            (column, light)
+        }))
+        .map(|(col, light)| LoadOutcome::Generated(col, light))
+        .unwrap_or_else(|_| LoadOutcome::Failed("world generator panicked".into()))
     };
     match save.load_chunk(pos, blocks) {
-        Ok(Some(column)) => LoadOutcome::Stored(column),
+        Ok(Some(column)) => {
+            let light = compute_local_light(&column, blocks);
+            LoadOutcome::Stored(column, light)
+        }
         Ok(None) => generate(),
         // The corrupt data was quarantined by `load_chunk`; regenerating is safe.
         Err(SaveError::Corrupt(_)) => generate(),
@@ -299,9 +378,10 @@ fn save_loop(jobs: Receiver<SaveJob>, done: Sender<SaveDone>, save: &WorldSave, 
             chunks += job.chunks.len();
             batch.push(job);
         }
-        // Only the newest submission of each chunk and player needs writing.
+        // Only the newest submission of each chunk, player, and world state needs writing.
         let mut latest_chunks: FxHashMap<ChunkPos, &Arc<ChunkColumn>> = FxHashMap::default();
         let mut latest_players: FxHashMap<&str, &PlayerRecord> = FxHashMap::default();
+        let mut latest_state: Option<&WorldStateRecord> = None;
         for job in &batch {
             for (_, column) in &job.chunks {
                 latest_chunks.insert(column.pos(), column);
@@ -309,10 +389,14 @@ fn save_loop(jobs: Receiver<SaveJob>, done: Sender<SaveDone>, save: &WorldSave, 
             for (_, name, record) in &job.players {
                 latest_players.insert(name, record);
             }
+            if let Some((_, ws)) = &job.world_state {
+                latest_state = Some(ws);
+            }
         }
         let blobs = Batch {
             chunks: latest_chunks.into_iter().map(|(pos, c)| (pos, codec::encode(c, blocks))).collect(),
             players: latest_players.into_iter().map(|(name, r)| (name.to_owned(), player::encode(r))).collect(),
+            world_state: latest_state.map(state::encode),
         };
 
         let ok = (1..=SAVE_ATTEMPTS).any(|attempt| match save.store().save_batch(&blobs) {
@@ -334,6 +418,9 @@ fn save_loop(jobs: Receiver<SaveJob>, done: Sender<SaveDone>, save: &WorldSave, 
             for (seq, name, _) in job.players {
                 let _ = done.send(SaveDone { what: Saved::Player(name), seq, ok });
             }
+            if let Some((seq, _)) = job.world_state {
+                let _ = done.send(SaveDone { what: Saved::WorldState, seq, ok });
+            }
         }
     }
 }
@@ -351,7 +438,7 @@ mod tests {
         let generator: Arc<dyn WorldGenerator> = Arc::new(Hills::new(GenParams { seed: 1, shape }, &content));
         let mut io = WorldIo::new(Arc::new(WorldSave::in_memory()), generator, content.blocks.clone(), 1);
         let column = Arc::new(ChunkColumn::empty(ChunkPos::new(2, 2)));
-        io.save(vec![column.clone()], Vec::new());
+        io.save(vec![column.clone()], Vec::new(), None);
         let served = io.request(ChunkPos::new(2, 2)).expect("served from memory");
         assert!(Arc::ptr_eq(&served, &column));
         assert!(!io.is_requested(ChunkPos::new(2, 2)));
@@ -364,7 +451,7 @@ mod tests {
             flying: true,
             inventory: Default::default(),
         };
-        io.save(Vec::new(), vec![("Ann".into(), record.clone())]);
+        io.save(Vec::new(), vec![("Ann".into(), record.clone())], None);
         assert_eq!(io.load_player("Ann").unwrap(), Some(record), "served before or after the write");
         assert_eq!(io.shutdown(), 0);
     }

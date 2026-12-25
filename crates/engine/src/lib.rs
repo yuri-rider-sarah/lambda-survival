@@ -26,6 +26,7 @@ pub mod raycast;
 pub mod replica;
 mod setup;
 pub mod streaming;
+pub mod sync;
 mod upgrade;
 pub mod world;
 

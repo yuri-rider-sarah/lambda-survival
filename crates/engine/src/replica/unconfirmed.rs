@@ -16,13 +16,19 @@
 //! have them before it plays the pickups (so its states of them compare equal). Items the
 //! player took whole are hidden; what they took goes into the inventory.
 
-use super::Replica;
-use crate::action;
+use super::{Pending, Replica};
+use crate::action::{self, Action};
 use crate::entities::{EntityId, EntityState, picks_up, pickup_reach};
 use crate::player::PlayerState;
 use glam::DVec3;
 use lambda_world::ItemStack;
 use rustc_hash::FxHashMap;
+
+/// Whether a pending action's inventory effect should still be redone on top of the server's
+/// inventory. A `Break` whose block change was invalidated by server disagreement won't drop.
+fn should_redo_inventory(pending: &Pending) -> bool {
+    !matches!(pending.action, Action::Break { .. }) || !pending.blocks.is_empty()
+}
 
 impl Replica {
     /// Redoes the local player's unconfirmed actions and pickups on top of the server's state:
@@ -39,7 +45,9 @@ impl Replica {
         let mut actions = self.pending.iter().peekable();
         for &(tick, state) in &unplayed {
             while let Some(pending) = actions.next_if(|p| p.before <= tick) {
-                action::redo_on_inventory(&mut inventory, &pending.action, &self.content);
+                if should_redo_inventory(pending) {
+                    action::redo_on_inventory(&mut inventory, &pending.action, &self.content);
+                }
             }
             // The server tick it will be played in, and the end of the one before.
             let now = tick as i64 + lead;
@@ -57,7 +65,9 @@ impl Replica {
             }
         }
         for pending in actions {
-            action::redo_on_inventory(&mut inventory, &pending.action, &self.content);
+            if should_redo_inventory(pending) {
+                action::redo_on_inventory(&mut inventory, &pending.action, &self.content);
+            }
         }
         self.player.inventory = inventory;
         self.picked_up = left.into_iter().filter(|&(_, n)| n == 0).map(|(id, _)| id).collect();

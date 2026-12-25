@@ -82,7 +82,9 @@ pub(super) fn simulate(
     let routing = Stream::new(params.seed, "planet/drainage");
     let mut h: Vec<f64> = elevation.iter().map(|&e| e as f64).collect();
     let mut deposits = vec![0.0f64; n];
-    coast::shape(grid, &mut h, &mut deposits);
+    let pre_ocean = Flow::new(grid, &h, SEA_LEVEL).ocean;
+    coast::shape(grid, &pre_ocean, &mut h, &mut deposits);
+    drop(pre_ocean);
     let mut flow = Flow::new(grid, &h, SEA_LEVEL);
     flow.route(grid, &h, routing.hash2(0, 0));
     delta::build(params, grid, &flow, erosion, &mut h, &mut deposits);
@@ -147,10 +149,10 @@ pub(super) fn simulate(
 
     // Discharge, from the top of the tree down. At a lake's exit, a lake that loses more than
     // it gains closes.
+    // Compute each lake's total inflow from surrounding land and total evaporation across all
+    // its cells first, so lakes with multiple exit cells under Rho8 balance as a whole.
     let mut discharge = vec![0.0f64; n];
     let mut main_donor = vec![u32::MAX; n];
-    // Standing water: the sea, and lakes at their level. Elsewhere it is the ground itself, the
-    // same value, so that no rounding can raise it above.
     let mut water: Vec<f32> = (0..n)
         .map(|i| {
             if flow.ocean[i] {
@@ -164,19 +166,38 @@ pub(super) fn simulate(
         .collect();
     let mut salt = vec![false; n];
     let mut closed = vec![false; lakes.len()];
+    let mut lake_inflow = vec![0.0f64; lakes.len()];
+    let mut lake_net = vec![0.0f64; lakes.len()];
+    for (id, cells) in lakes.iter().enumerate() {
+        lake_net[id] = cells.iter().map(|&c| gain[c]).sum();
+    }
     for &i in flow.order.iter().rev() {
         let i = i as usize;
-        discharge[i] += gain[i];
-        let r = flow.receiver[i] as usize;
         let l = lake_of[i];
-        let leaves = l == u32::MAX || lake_of[r] != l;
-        if l != u32::MAX && leaves && discharge[i] < 0.0 {
-            closed[l as usize] = true;
-            close_lake(&lakes[l as usize], &h, &gain, discharge[i], &mut water, &mut salt);
-        }
-        // Within a lake the balance may be negative until its exit (evaporation).
-        if leaves {
-            discharge[i] = discharge[i].max(0.0);
+        let r = flow.receiver[i] as usize;
+        if l != u32::MAX {
+            // Accumulate lake balance across all cells; decide once we see an exit.
+            let leaves = lake_of[r] != l;
+            if leaves {
+                let net = lake_inflow[l as usize] + lake_net[l as usize];
+                if net < 0.0 {
+                    if !closed[l as usize] {
+                        closed[l as usize] = true;
+                        let spill = lakes[l as usize].iter().map(|&c| flow.water[c]).fold(f64::NEG_INFINITY, f64::max);
+                        close_lake(&lakes[l as usize], &h, &gain, net, spill, &mut water, &mut salt);
+                    }
+                    discharge[i] = 0.0;
+                } else {
+                    discharge[i] = (discharge[i] + gain[i]).max(0.0);
+                }
+            } else {
+                discharge[i] += gain[i];
+            }
+        } else {
+            discharge[i] += gain[i];
+            if lake_of[r] != u32::MAX {
+                lake_inflow[lake_of[r] as usize] += discharge[i];
+            }
         }
         let closed_lake = l != u32::MAX && closed[l as usize];
         if r != i && !closed_lake {
@@ -186,15 +207,22 @@ pub(super) fn simulate(
             }
         }
     }
+    // Clear discharge inside closed lakes (including dry exposed rim cells) so priority flood's
+    // uphill paths never carve rivers running uphill out of a salt basin.
+    for (id, cells) in lakes.iter().enumerate() {
+        if closed[id] {
+            for &c in cells {
+                discharge[c] = 0.0;
+                main_donor[c] = u32::MAX;
+            }
+        }
+    }
 
     let mut flow_dir: Vec<u8> = (0..n)
         .map(|i| {
             let r = flow.receiver[i] as usize;
-            let closed_here = lake_of[i] != u32::MAX && closed[lake_of[i] as usize] && lake_of[r] != lake_of[i];
-            if r == i || flow.ocean[i] || closed_here {
-                return NO_FLOW;
-            }
-            grid.neighbours(i).find(|&(_, nb)| nb == r).map_or(NO_FLOW, |(d, _)| d as u8)
+            let closed_cell = lake_of[i] != u32::MAX && closed[lake_of[i] as usize];
+            if r == i || flow.ocean[i] || closed_cell { NO_FLOW } else { flow.dir[i] }
         })
         .collect();
     let source = delta::distributaries(
@@ -268,8 +296,16 @@ fn downstream_first(grid: &Grid, flow: &[u8], ocean: &[bool]) -> Vec<u32> {
 }
 
 /// Lowers a closed lake to where evaporation balances its inflow (`deficit`, m³/s, is how far
-/// short the inflow falls at the spill level), and marks it salt.
-fn close_lake(cells: &[usize], h: &[f64], gain: &[f64], deficit: f64, water: &mut [f32], salt: &mut [bool]) {
+/// short the inflow falls at the spill level), clamped below `spill`, and marks it salt.
+fn close_lake(
+    cells: &[usize],
+    h: &[f64],
+    gain: &[f64],
+    deficit: f64,
+    spill: f64,
+    water: &mut [f32],
+    salt: &mut [bool],
+) {
     // The lake's loss at the spill level less the deficit is what the inflow makes up for.
     let loss: f64 = cells.iter().map(|&c| (-gain[c]).max(0.0)).sum();
     let inflow = (loss + deficit).max(0.0);
@@ -283,7 +319,7 @@ fn close_lake(cells: &[usize], h: &[f64], gain: &[f64], deficit: f64, water: &mu
             break;
         }
         lost += (-gain[c]).max(0.0);
-        level = h[c] + CLOSED_LAKE_DEPTH;
+        level = (h[c] + CLOSED_LAKE_DEPTH).min(spill);
     }
     for &c in cells {
         let wet = h[c] < level;
@@ -308,14 +344,15 @@ fn courses(params: GenParams, grid: &Grid, flow: &[u8], discharge: &[f64], main_
         let (x, y) = grid.center(i);
         (MEANDER * wx.get(x, y), MEANDER * wy.get(x, y))
     });
+    let mut next = vec![(0.0, 0.0); point.len()];
     for _ in 0..COURSE_SMOOTHING {
-        point = grid.field(|i| {
+        grid.field_into(&mut next, |i| {
             if !river(i) {
                 return point[i];
             }
             let (dx, dy) = OFFSETS[flow[i] as usize];
-            let down =
-                (dx as f64 + point_of(grid, &point, i, dx, dy).0, dy as f64 + point_of(grid, &point, i, dx, dy).1);
+            let p_down = point_of(grid, &point, i, dx, dy);
+            let down = (dx as f64 + p_down.0, dy as f64 + p_down.1);
             let up = match main_donor[i] {
                 u32::MAX => (-down.0, -down.1),
                 d => {
@@ -326,6 +363,7 @@ fn courses(params: GenParams, grid: &Grid, flow: &[u8], discharge: &[f64], main_
             let (x, y) = ((2.0 * point[i].0 + down.0 + up.0) / 4.0, (2.0 * point[i].1 + down.1 + up.1) / 4.0);
             (x.clamp(-limit, limit), y.clamp(-limit, limit))
         });
+        std::mem::swap(&mut point, &mut next);
     }
     let scale = grid.cell;
     point.iter().map(|&(x, y)| [(x * scale).round() as i8, (y * scale).round() as i8]).collect()

@@ -62,7 +62,13 @@ pub fn open_or_create_world(dir: &Path, new: NewWorld, content: &Content) -> any
         return Ok(OpenedWorld { save, meta, generator });
     }
     let seed = new.seed.unwrap_or_else(|| {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)
+        let mut z = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64)
+            .wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
     });
     log::info!("creating world at {} (seed {seed})", dir.display());
     let meta = WorldMeta::new("World", seed, new.shape, GENERATOR_VERSION);

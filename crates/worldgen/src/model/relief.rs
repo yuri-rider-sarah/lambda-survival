@@ -8,7 +8,7 @@
 //! continuous across cells: whatever the cells around decide is interpolated between them.
 
 use crate::GenParams;
-use crate::math::lerp;
+use crate::math::{catmull_rom, catmull_rom_slope, lerp};
 use crate::noise::Fbm2;
 use crate::planet::{CELL_SIZE, Cell};
 use crate::rng::Stream;
@@ -76,55 +76,67 @@ pub(super) struct Relief {
 }
 
 impl Relief {
-    /// The relief at `(fx, fy)` (blocks, from cell (0, 0)'s corner), for the block column
-    /// `block`, with `share` (0–1) of its detail; the detail never takes ground above the
-    /// `waterline` of standing water nearby below it.
+    /// The relief from the 4×4 planet cells `grid4` around the point (with fractional offsets
+    /// `(tx, ty)` inside the inner 2×2 cells), for block column `block`, with `share` (0–1) of
+    /// its detail; detail never drops ground from above `waterline` to below it.
     pub fn at(
-        fx: f64,
-        fy: f64,
-        cells: &dyn Fn(i64, i64) -> Cell,
+        grid4: &[[&Cell; 4]; 4],
+        (tx, ty): (f64, f64),
         detail: &Detail,
         share: f64,
         block: (i32, i32),
         waterline: Option<f64>,
     ) -> Relief {
         let size = CELL_SIZE as f64;
-        let (gx, gy) = (fx / size - 0.5, fy / size - 0.5);
-        let (x0, y0) = (gx.floor(), gy.floor());
-        let (tx, ty) = (gx - x0, gy - y0);
-        let (ix, iy) = (x0 as i64, y0 as i64);
-        // The 4 × 4 cells around: their elevations, and the inner four's sediment.
-        let mut e = [[0.0; 4]; 4];
-        let mut sediment = [[0.0; 2]; 2];
-        for (j, row) in e.iter_mut().enumerate() {
-            for (i, v) in row.iter_mut().enumerate() {
-                let c = cells(ix + i as i64 - 1, iy + j as i64 - 1);
-                *v = c.elevation as f64;
-                if (1..=2).contains(&i) && (1..=2).contains(&j) {
-                    sediment[j - 1][i - 1] = c.sediment as f64;
+        let e: [[f64; 4]; 4] = std::array::from_fn(|j| std::array::from_fn(|i| grid4[j][i].elevation as f64));
+        let sediment: [[f64; 2]; 2] =
+            std::array::from_fn(|j| std::array::from_fn(|i| grid4[j + 1][i + 1].sediment as f64));
+
+        // Compute each inner cell's 3×3 neighbourhood min, max, and mean directly, then
+        // bilinearly interpolate them so they vary continuously across cell lines.
+        let mut lo_cell = [[0.0f64; 2]; 2];
+        let mut hi_cell = [[0.0f64; 2]; 2];
+        let mut mean_cell = [[0.0f64; 2]; 2];
+        for j in 0..2 {
+            for i in 0..2 {
+                let (mut lo, mut hi, mut sum) = (f64::INFINITY, f64::NEG_INFINITY, 0.0);
+                for dj in 0..3 {
+                    for di in 0..3 {
+                        let v = e[j + dj][i + di];
+                        lo = lo.min(v);
+                        hi = hi.max(v);
+                        sum += v;
+                    }
                 }
+                lo_cell[j][i] = lo;
+                hi_cell[j][i] = hi;
+                mean_cell[j][i] = sum / 9.0;
             }
         }
-        // Each inner cell's neighbourhood (its 3 × 3 cells): lowest, highest and mean, which
-        // are interpolated between the inner cells like any of their values, so they vary
-        // continuously (a statistic of the 4 × 4 cells would jump where the next cell comes
-        // in).
         let bilinear = |v: [[f64; 2]; 2]| lerp(lerp(v[0][0], v[0][1], tx), lerp(v[1][0], v[1][1], tx), ty);
-        let around = |f: &dyn Fn(&mut dyn Iterator<Item = f64>) -> f64| {
-            bilinear(std::array::from_fn(|j| std::array::from_fn(|i| f(&mut (0..9).map(|k| e[j + k / 3][i + k % 3])))))
+        let bilinear_grad = |v: [[f64; 2]; 2]| {
+            let dx = lerp(v[0][1] - v[0][0], v[1][1] - v[1][0], ty) / size;
+            let dy = lerp(v[1][0] - v[0][0], v[1][1] - v[0][1], tx) / size;
+            [dx, dy]
         };
-        let lowest = around(&|v| v.fold(f64::INFINITY, f64::min));
-        let highest = around(&|v| v.fold(f64::NEG_INFINITY, f64::max));
-        let mean = around(&|v| v.sum::<f64>() / 9.0);
+        let lowest = bilinear(lo_cell);
+        let highest = bilinear(hi_cell);
+        let mean = bilinear(mean_cell);
 
         let rows: [f64; 4] = std::array::from_fn(|j| catmull_rom(e[j], tx));
         let rows_dx: [f64; 4] = std::array::from_fn(|j| catmull_rom_slope(e[j], tx));
-        // Within the range of the cells around: no overshoot (ridges along coasts, pits beside
-        // lakes). (Where clamped, the ground is flat.)
+        // Clamp Catmull–Rom overshoot within the neighbourhood range, keeping the bound's true
+        // bilinear gradient where clamped instead of falsely zeroing the slope.
         let smooth = catmull_rom(rows, ty);
-        let height = smooth.clamp(lowest, highest);
         let (dx, dy) = (catmull_rom(rows_dx, ty) / size, catmull_rom_slope(rows, ty) / size);
-        let mut gradient = if height == smooth { [dx, dy] } else { [0.0; 2] };
+        let (height, mut gradient) = if smooth < lowest {
+            (lowest, bilinear_grad(lo_cell))
+        } else if smooth > highest {
+            (highest, bilinear_grad(hi_cell))
+        } else {
+            (smooth, [dx, dy])
+        };
+
         let relief = highest - lowest;
         let slope = libm::sqrt(dx * dx + dy * dy).max(relief / (2.0 * size));
         // Under the sea, the detail stays well below the surface: coasts are the planet's.
@@ -136,15 +148,15 @@ impl Relief {
         // (The amplitudes change slowly: their own gradients are left out.)
         let (n, dn) = detail.fine.sample(bx, by);
         let ridged = (slope / RIDGED_SLOPE).min(1.0);
-        let shape = n + (1.0 - 2.0 * n.abs() - n) * ridged;
+        // Folded noise centred around 0 (mean of |n| is ~0.25 for gradient Fbm2).
+        let shape = n + (0.5 - 2.0 * n.abs() - n) * ridged;
         let shape_slope = 1.0 + (-2.0 * n.signum() - 1.0) * ridged;
         let mut detailed = height + amplitude * shape;
         let mut add = |k: f64, g: [f64; 2]| gradient = [gradient[0] + k * g[0], gradient[1] + k * g[1]];
         add(amplitude * shape_slope, dn);
         if rugged > 0.0 {
-            // Sharp spurs between gullies (folded noise, centred).
             let (r, dr) = detail.rugged.sample(bx, by);
-            detailed += rugged * (0.6 - 2.0 * r.abs());
+            detailed += rugged * (0.5 - 2.0 * r.abs());
             add(-2.0 * rugged * r.signum(), dr);
         }
         // Shores follow the smooth relief, not the detail's pits in low land beside the water.
@@ -156,42 +168,34 @@ impl Relief {
     }
 }
 
-/// Catmull–Rom interpolation between `p[1]` (t = 0) and `p[2]` (t = 1).
-fn catmull_rom(p: [f64; 4], t: f64) -> f64 {
-    let [a, b, c, d] = p;
-    0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (3.0 * (b - c) + d - a) * t * t * t)
-}
-
-/// The derivative of [`catmull_rom`] with respect to `t`.
-fn catmull_rom_slope(p: [f64; 4], t: f64) -> f64 {
-    let [a, b, c, d] = p;
-    0.5 * ((c - a) + 2.0 * (2.0 * a - 5.0 * b + 4.0 * c - d) * t + 3.0 * (3.0 * (b - c) + d - a) * t * t)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::planet::Planet;
-    use crate::rng::mix;
     use lambda_world::WorldShape;
 
     #[test]
     fn relief_is_continuous_across_cells() {
-        // Rugged random elevations (hills a few hundred metres high, with crests and summits).
         let params = GenParams { seed: 1, shape: WorldShape::new(64, 32).unwrap() };
         let base = Planet::simulate(params).unwrap().cell(0, 0);
         let stream = Stream::new(1, "test");
-        let cells = |x: i64, y: i64| Cell {
-            elevation: 50.0 + (mix(stream.hash2(x, y)) % 400) as f32,
+        let cell = |x: i64, y: i64| Cell {
+            elevation: 50.0 + (stream.hash2(x, y) % 400) as f32,
             sea: false,
             water: -1000.0,
             ..base
         };
         let detail = Detail::new(params, &stream);
-        let at = |fx: f64, fy: f64| Relief::at(fx, fy, &cells, &detail, 1.0, (3, 3), None);
         let size = CELL_SIZE as f64;
-        // Either side of the lines through cell centres, where the cells interpolated between
-        // change (with the detail of the same block column).
+        let at = |fx: f64, fy: f64| {
+            let (gx, gy) = (fx / size - 0.5, fy / size - 0.5);
+            let (x0, y0) = (gx.floor(), gy.floor());
+            let (ix, iy) = (x0 as i64, y0 as i64);
+            let owned: [[Cell; 4]; 4] =
+                std::array::from_fn(|j| std::array::from_fn(|i| cell(ix + i as i64 - 1, iy + j as i64 - 1)));
+            let refs: [[&Cell; 4]; 4] = std::array::from_fn(|j| std::array::from_fn(|i| &owned[j][i]));
+            Relief::at(&refs, (gx - x0, gy - y0), &detail, 1.0, (3, 3), None)
+        };
         for k in 0..200 {
             let along = 3.3 + k as f64 * 0.731;
             for (fx, fy, d) in [(5.5 * size, along, (1e-9, 0.0)), (along, 7.5 * size, (0.0, 1e-9))] {
@@ -200,15 +204,5 @@ mod tests {
                 assert!((a.slope - b.slope).abs() < 1e-6 && (a.crest - b.crest).abs() < 1e-6, "at {fx}, {fy}");
             }
         }
-    }
-
-    #[test]
-    fn catmull_rom_passes_through_its_points() {
-        let p = [1.0, 3.0, -2.0, 5.0];
-        assert_eq!(catmull_rom(p, 0.0), 3.0);
-        assert_eq!(catmull_rom(p, 1.0), -2.0);
-        let h = 1e-6;
-        let numeric = (catmull_rom(p, 0.3 + h) - catmull_rom(p, 0.3 - h)) / (2.0 * h);
-        assert!((catmull_rom_slope(p, 0.3) - numeric).abs() < 1e-6);
     }
 }

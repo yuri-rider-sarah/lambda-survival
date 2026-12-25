@@ -2,11 +2,14 @@
 
 use crate::game::{Game, Interface};
 use crate::render::{self, Renderer};
+use anyhow::bail;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// How long the view must stay fully loaded before capturing.
-const SETTLE_TIME: Duration = Duration::from_millis(300);
+/// Consecutive settled polls required before capturing.
+const SETTLE_POLLS: u32 = 3;
 /// Capture anyway after this long.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(120);
 /// Pause between update steps while waiting.
@@ -24,22 +27,33 @@ pub struct Shot<'a> {
 
 /// Waits until the view around the camera has loaded and been meshed, then captures a frame.
 pub fn screenshot(mut game: Game, view_distance: f32, shot: Shot) -> anyhow::Result<Game> {
+    let quit = Arc::new(AtomicBool::new(false));
+    let _ = ctrlc::set_handler({
+        let quit = quit.clone();
+        move || quit.store(true, Ordering::Relaxed)
+    });
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let (_, device, queue) = render::create_device(&instance, None)?;
     let size = shot.size;
     let mut renderer = Renderer::new(device, queue, render::screenshot::FORMAT, size, game.content(), view_distance);
     let start = Instant::now();
-    let mut quiet_since = Instant::now();
+    let mut settled_polls = 0u32;
     loop {
+        if quit.load(Ordering::Relaxed) {
+            let _ = game.close();
+            bail!("interrupted while waiting for view to load");
+        }
         game.update(1.0 / 60.0, Default::default())?;
         let changes = game.take_changes();
         renderer.update(game.world(), &changes, &game.camera);
-        let settled = game.is_loaded() && renderer.is_idle();
-        if !settled {
-            quiet_since = Instant::now();
-        }
-        if quiet_since.elapsed() > SETTLE_TIME {
-            break;
+        let ready = game.is_loaded() && renderer.is_idle() && renderer.view_ready(game.world(), &game.camera);
+        if ready {
+            settled_polls += 1;
+            if settled_polls >= SETTLE_POLLS {
+                break;
+            }
+        } else {
+            settled_polls = 0;
         }
         if start.elapsed() > LOAD_TIMEOUT {
             log::warn!("view did not finish loading; capturing anyway");

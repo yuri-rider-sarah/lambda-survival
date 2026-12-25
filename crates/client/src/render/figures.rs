@@ -8,8 +8,9 @@
 //! skin's pixels, which are about the size of a block's (see [`PIXEL`]). Figures are built in
 //! their own space (x right, y forward, z up, from the feet) and turned to face their yaw.
 
+use super::buffer::camera_relative;
 use super::item_models::ModelQuad;
-use super::textures::{Atlas, SKIN_SIZE, TextureSet};
+use super::textures::{SKIN_SIZE, TextureSet};
 use glam::{DVec3, Mat3, Vec2, Vec3};
 use lambda_engine::PlayerId;
 use lambda_engine::physics::{BodyState, PLAYER_HEIGHT, WALK_SPEED};
@@ -127,11 +128,10 @@ impl Figures {
         camera: DVec3,
         seconds: f64,
         shape: WorldShape,
-    ) -> (Vec<Placed<'_>>, Hand) {
+    ) -> ([Placed<'_>; 6], Hand) {
         let pose = appearance.pose;
         let stride = self.stride(id, pose.feet, seconds, shape);
-        let feet = DVec3::new(shape.delta_x_f64(camera.x, pose.feet.x), pose.feet.y - camera.y, pose.feet.z - camera.z)
-            .as_vec3();
+        let feet = camera_relative(shape, camera, pose.feet);
 
         // The body: facing the yaw, and lying face down (head forward) while lying.
         let facing = Mat3::from_rotation_z(pose.yaw - FRAC_PI_2);
@@ -169,7 +169,7 @@ impl Figures {
         let torso =
             placed(&self.body, body * Mat3::from_diagonal(BODY_SIZE), at(Vec3::Z * (HIP.z + BODY_SIZE.z / 2.0)));
         let hand = Hand { rotation: body * right_arm / PIXEL, pos: at(SHOULDER) + body * right_arm * HAND };
-        let parts = vec![
+        let parts = [
             head,
             torso,
             limb(&self.right_arm, SHOULDER, right_arm, shoulder_to_middle, LIMB_SIZE),
@@ -228,7 +228,6 @@ fn skin_box(layer: u16, (u, v): (u32, u32), size: Vec3) -> Vec<ModelQuad> {
                 corners: [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)],
                 uvs: [uv(x0, y1), uv(x1, y1), uv(x1, y0), uv(x0, y0)],
                 normal,
-                atlas: Atlas::Skins,
                 layer,
             }
         })

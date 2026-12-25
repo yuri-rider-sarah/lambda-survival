@@ -32,4 +32,9 @@
     // steepness, rivers that only cut down, shores following the smooth relief. The golden chunks with rivers changed with it (one has a river entering a
     // lake).
     (version: 7, terrain: 0x1774c708c9ee7cb4, full: 0xa51ccd358fd5afee),
+    // Fixed section-0 bedrock void, upland-lake 2×2 standing-water blending, closed-lake uphill
+    // channels, periodic metamorphic strata & province depth, cliff/strata bed alignment and
+    // rock-boundary blending, confluence river union, island-arc uplift handoff, beach formula,
+    // and compact planet.bin v4 layers.
+    (version: 8, terrain: 0x1e9d37e66c671847, full: 0x60d4bee2f8154d81),
 ]

@@ -30,28 +30,36 @@ pub fn segments(planet: &Planet) -> Vec<Segment> {
 pub fn draw(pixels: &mut [u8], size: (u32, u32), window: [f64; 4], scale: f64, rivers: &[Segment], circumference: f64) {
     let [x0, _, x1, y1] = window;
     for s in rivers {
-        // The copy of the segment nearest the window, across the seam.
-        let mid = (x0 + x1) / 2.0;
-        let shift = ((mid - s.points[0][0]) / circumference).round() * circumference;
+        let (lo_x, hi_x) =
+            s.points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p[0]), hi.max(p[0])));
         let radius = (s.width / 2.0 / scale).max(0.5);
-        let to_px = |p: [f64; 2]| ((p[0] + shift - x0) / scale, (y1 - p[1]) / scale);
-        for piece in s.points.windows(2) {
-            let (a, b) = (to_px(piece[0]), to_px(piece[1]));
-            let steps = ((b.0 - a.0).abs().max((b.1 - a.1).abs()) * 2.0).ceil().max(1.0) as usize;
-            for k in 0..=steps {
-                let t = k as f64 / steps as f64;
-                let (px, py) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
-                let r = radius.ceil() as i64;
-                for oy in -r..=r {
-                    for ox in -r..=r {
-                        let (ix, iy) = (px.floor() as i64 + ox, py.floor() as i64 + oy);
-                        if ix < 0 || iy < 0 || ix >= size.0 as i64 || iy >= size.1 as i64 {
-                            continue;
-                        }
-                        let (dx, dy) = (ix as f64 + 0.5 - px, iy as f64 + 0.5 - py);
-                        if dx * dx + dy * dy <= radius * radius {
-                            let i = (iy as usize * size.0 as usize + ix as usize) * 3;
-                            pixels[i..i + 3].copy_from_slice(&COLOR);
+        let pad = (radius + 1.0) * scale;
+        let k0 = ((x0 - pad - hi_x) / circumference).floor() as i64;
+        let k1 = ((x1 + pad - lo_x) / circumference).ceil() as i64;
+        for k in k0..=k1 {
+            let shift = k as f64 * circumference;
+            if hi_x + shift < x0 - pad || lo_x + shift > x1 + pad {
+                continue;
+            }
+            let to_px = |p: [f64; 2]| ((p[0] + shift - x0) / scale, (y1 - p[1]) / scale);
+            for piece in s.points.windows(2) {
+                let (a, b) = (to_px(piece[0]), to_px(piece[1]));
+                let steps = ((b.0 - a.0).abs().max((b.1 - a.1).abs()) * 2.0).ceil().max(1.0) as usize;
+                for step in 0..=steps {
+                    let t = step as f64 / steps as f64;
+                    let (px, py) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+                    let r = radius.ceil() as i64;
+                    for oy in -r..=r {
+                        for ox in -r..=r {
+                            let (ix, iy) = (px.floor() as i64 + ox, py.floor() as i64 + oy);
+                            if ix < 0 || iy < 0 || ix >= size.0 as i64 || iy >= size.1 as i64 {
+                                continue;
+                            }
+                            let (dx, dy) = (ix as f64 + 0.5 - px, iy as f64 + 0.5 - py);
+                            if dx * dx + dy * dy <= radius * radius {
+                                let i = (iy as usize * size.0 as usize + ix as usize) * 3;
+                                pixels[i..i + 3].copy_from_slice(&COLOR);
+                            }
                         }
                     }
                 }

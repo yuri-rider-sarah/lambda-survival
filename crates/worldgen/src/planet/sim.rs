@@ -14,7 +14,10 @@ pub(super) fn simulate(params: GenParams, grid: Grid) -> Planet {
     log::debug!("climate: {:.2} s", t.elapsed().as_secs_f64());
     let t = std::time::Instant::now();
     let rain = grid.resample(&first.grid, &first.precipitation);
+    drop(first);
     let eroded = erosion::erode(&grid, params, &tect.level, &tect.uplift, &rain, &tect.rock);
+    drop(rain);
+    let (rock, plate) = (tect.rock, tect.plate);
     log::debug!("erosion: {:.2} s", t.elapsed().as_secs_f64());
     let t = std::time::Instant::now();
     let global = climate::simulate(&grid, &eroded.elevation);
@@ -30,6 +33,7 @@ pub(super) fn simulate(params: GenParams, grid: Grid) -> Planet {
         &soils::SoilInput {
             elevation: &drained.ground,
             erosion: &eroded.erosion_rate,
+            sea: &drained.sea,
             water: &drained.water,
             sediment: &drained.sediment,
             temperature: &climate.temperature,
@@ -41,21 +45,22 @@ pub(super) fn simulate(params: GenParams, grid: Grid) -> Planet {
         params,
         &grid,
         &ores::OreInput {
-            rock: &tect.rock,
+            rock: &rock,
             soil: &soil,
             sediment: &drained.sediment,
             salt: &drained.salt,
             discharge: &drained.discharge,
             order: &drained.order,
             flow: &drained.flow,
+            source: &drained.source,
             precipitation: &climate.precipitation,
         },
     );
     log::debug!("soils and ores: {:.2} s", t.elapsed().as_secs_f64());
     let layers = Layers::quantise(Fields {
         elevation: drained.ground,
-        rock: tect.rock,
-        plate: tect.plate.iter().map(|&p| p as u16).collect(),
+        rock,
+        plate: plate.iter().map(|&p| p as u16).collect(),
         sediment: drained.sediment,
         climate: global,
         sea: drained.sea,

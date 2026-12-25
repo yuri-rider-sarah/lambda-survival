@@ -9,7 +9,39 @@ use lambda_world::BlockPos;
 
 /// How far up the surface is looked for (blocks). Water deeper than this is treated as roofed
 /// over, which only matters for the light reaching the camera and the view of the sky.
-const MAX_SURFACE_SEARCH: i32 = 64;
+pub const MAX_SURFACE_SEARCH: i32 = 64;
+
+/// Sentinel `water_depth` passed to shaders for roofed underwater positions (matches
+/// `WATER_ROOFED` in `shaders/water.wgsl`).
+pub const WATER_ROOFED_DEPTH: f32 = 62.0;
+
+/// Scans upwards from `pos` to find the liquid surface above it.
+///
+/// Returns `None` if `pos` is not inside a liquid; otherwise returns
+/// `Some((open_surface_depth, sky_light))` where `open_surface_depth` is `Some(depth)` if an
+/// open (non-opaque) surface was found within `max_search` blocks above, or `None` if roofed
+/// over / deeper than `max_search`, and `sky_light` is the sky light at that open surface (or
+/// at `pos` when roofed).
+pub fn water_surface_above(world: &World, pos: DVec3, max_search: i32) -> Option<(Option<f32>, u8, u8)> {
+    let blocks = world.blocks();
+    let is_liquid = |p: BlockPos| world.block_at(p).is_some_and(|s| blocks.is_liquid(s));
+    let cell = BlockPos::new(pos.x.floor() as i32, pos.y.floor() as i32, pos.z.floor() as i32);
+    if !is_liquid(cell) {
+        return None;
+    }
+    let packed = world.light(cell);
+    let block_light = packed as u8;
+    let mut sky_light = (packed >> 8) as u8;
+    let Some(above) = (1..=max_search).map(|dz| cell.offset(0, 0, dz)).find(|&p| !is_liquid(p)) else {
+        return Some((None, sky_light, block_light));
+    };
+    if world.block_at(above).is_some_and(|s| !blocks.is_opaque(s)) {
+        sky_light = (world.light(above) >> 8) as u8;
+        Some((Some((above.z as f64 - pos.z) as f32), sky_light, block_light))
+    } else {
+        Some((None, sky_light, block_light))
+    }
+}
 
 /// What the camera is immersed in.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
@@ -29,23 +61,12 @@ pub struct WaterView {
 impl WaterView {
     /// The view from a camera at `eye`.
     pub fn at(world: &World, eye: DVec3) -> Self {
-        let blocks = world.blocks();
-        let is_liquid = |p: BlockPos| world.block_at(p).is_some_and(|s| blocks.is_liquid(s));
-        let cell = BlockPos::new(eye.x.floor() as i32, eye.y.floor() as i32, eye.z.floor() as i32);
-        if !is_liquid(cell) {
-            return Self::default();
+        match water_surface_above(world, eye, MAX_SURFACE_SEARCH) {
+            None => Self::default(),
+            Some((surface_depth, sky_light, block_light)) => {
+                Self { in_water: true, surface_depth, sky_light, block_light }
+            }
         }
-        let packed = world.light(cell);
-        let mut view =
-            Self { in_water: true, surface_depth: None, sky_light: (packed >> 8) as u8, block_light: packed as u8 };
-        let Some(above) = (1..=MAX_SURFACE_SEARCH).map(|dz| cell.offset(0, 0, dz)).find(|&p| !is_liquid(p)) else {
-            return view;
-        };
-        if world.block_at(above).is_some_and(|s| !blocks.is_opaque(s)) {
-            view.surface_depth = Some((above.z as f64 - eye.z) as f32);
-            view.sky_light = (world.light(above) >> 8) as u8;
-        }
-        view
     }
 
     /// `Globals::water` (see `shaders/common.wgsl`).

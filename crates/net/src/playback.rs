@@ -17,14 +17,19 @@
 //! `timing`).
 
 use crate::protocol::InputEvent;
+use lambda_engine::sync::{MAX_HISTORY_TICKS, PLAYBACK_MARGIN};
 use lambda_engine::{Action, PlayerInput};
 use std::collections::VecDeque;
 
-/// How long (server ticks) the next tick waits before playback resumes after a pause.
-const PLAYBACK_MARGIN: u64 = 2;
 /// Most of a client's ticks queued for playback (10 s): a client further ahead than that is
 /// disconnected.
-const MAX_QUEUED_TICKS: usize = 600;
+const MAX_QUEUED_TICKS: usize = MAX_HISTORY_TICKS;
+/// Most total events (`Tick`, `Same`, `Skip`, `Action`) queued before disconnecting.
+const MAX_QUEUED_EVENTS: usize = 2048;
+/// Largest single `Skip` jump accepted from a client (prevents timeline overflow / DoS).
+const MAX_SKIP_TICKS: u64 = MAX_HISTORY_TICKS as u64;
+/// Most actions accepted in a single server tick.
+const MAX_ACTIONS_PER_TICK: usize = 16;
 
 /// What to play back, in order.
 #[derive(Debug, PartialEq)]
@@ -76,9 +81,14 @@ impl Playback {
     }
 
     /// Takes in what the client sent, received at server tick `now`. Fails if the client is too
-    /// far ahead.
+    /// far ahead or sends invalid skip/flood events.
     pub fn receive(&mut self, events: Vec<InputEvent>, now: u64) -> Result<(), String> {
         for event in events {
+            if let InputEvent::Skip(ticks) = event
+                && ticks > MAX_SKIP_TICKS
+            {
+                return Err(format!("skip of {ticks} ticks exceeds limit {MAX_SKIP_TICKS}"));
+            }
             if matches!(event, InputEvent::Tick(_) | InputEvent::Same) {
                 self.queued_ticks += 1;
             }
@@ -86,6 +96,9 @@ impl Playback {
         }
         if self.queued_ticks > MAX_QUEUED_TICKS {
             return Err(format!("more than {MAX_QUEUED_TICKS} ticks ahead of playback"));
+        }
+        if self.queue.len() > MAX_QUEUED_EVENTS {
+            return Err(format!("more than {MAX_QUEUED_EVENTS} events queued"));
         }
         Ok(())
     }
@@ -95,14 +108,22 @@ impl Playback {
     pub fn steps(&mut self, now: u64) -> Vec<Step> {
         let mut steps = Vec::new();
         let mut ticked = false;
+        let mut actions = 0usize;
         while let Some(&(arrived, ref event)) = self.queue.front() {
             match *event {
                 InputEvent::Tick(_) | InputEvent::Same if ticked => break,
                 InputEvent::Tick(_) | InputEvent::Same if now < self.due(arrived) => break,
+                // Once playback has started, don't execute actions while paused waiting for the
+                // next tick (keeps actions aligned with the client's tick timeline).
+                InputEvent::Action { .. } if self.played.is_some() && !self.running && !ticked => break,
+                InputEvent::Action { .. } if actions >= MAX_ACTIONS_PER_TICK => break,
                 InputEvent::Tick(controls) => self.controls = controls,
                 InputEvent::Same => {}
                 InputEvent::Skip(ticks) => self.next_tick = self.next_tick.saturating_add(ticks),
-                InputEvent::Action { seq, action } => steps.push(Step::Action { seq, action }),
+                InputEvent::Action { seq, action } => {
+                    actions += 1;
+                    steps.push(Step::Action { seq, action });
+                }
             }
             if matches!(event, InputEvent::Tick(_) | InputEvent::Same) {
                 self.played = Some(PlayedTick { tick: self.next_tick, at: now, wait: now - arrived });
@@ -129,8 +150,11 @@ impl Playback {
     /// tick, unless the client skipped ticks), and after a pause, not before it has waited the
     /// margin.
     fn due(&self, arrived: u64) -> u64 {
-        let by_lead = self.played.map_or(0, |p| (self.next_tick as i64 + p.at as i64 - p.tick as i64).max(0) as u64);
-        if self.running { by_lead } else { by_lead.max(arrived + PLAYBACK_MARGIN) }
+        let by_lead = self.played.map_or(0, |p| {
+            let lead = p.at as i128 - p.tick as i128;
+            (self.next_tick as i128 + lead).clamp(0, u64::MAX as i128) as u64
+        });
+        if self.running { by_lead } else { by_lead.max(arrived.saturating_add(PLAYBACK_MARGIN)) }
     }
 }
 

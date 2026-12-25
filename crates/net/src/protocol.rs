@@ -1,21 +1,24 @@
 //! The messages between a client and the server (design doc §12).
 //!
-//! A connection starts with [`ClientMessage::Hello`], answered by [`ServerMessage::Welcome`] or
-//! [`ServerMessage::Refused`]. After that the client sends its player's controls for every tick
-//! it simulates, and its actions, in order ([`InputEvent`]); the server plays them back in that
-//! order (`playback`), and sends one [`Update`] per tick. Everything travels reliably and in
-//! order.
+//! Over QUIC, the control stream begins with an unversioned 8-byte header ([`WIRE_MAGIC`] plus
+//! [`PROTOCOL_VERSION`]) so version mismatches always produce a clean refusal even if message
+//! schemas change. After that, a connection starts with [`ClientMessage::Hello`], answered by
+//! [`ServerMessage::Welcome`] or [`ServerMessage::Refused`]. The client sends its player's
+//! controls for every tick it simulates, and its actions, in order ([`InputEvent`]); the server
+//! plays them back in that order (`playback`), sends one [`Update`] per tick on the control
+//! stream, and streams new chunk columns ([`BulkColumn`]) on a separate lower-priority bulk
+//! stream so chunk transfers never stall tick updates.
 //!
-//! Messages carry runtime block and item ids, so the handshake checks that both sides have the
-//! same content ([`lambda_world::Content::fingerprint`]). Columns are sent in the save format,
-//! which names its blocks.
+//! Messages and wire columns carry runtime block and item ids, so the handshake checks that
+//! both sides have the same content ([`lambda_world::Content::fingerprint`]).
 
-use lambda_engine::inventory::Inventory;
-use lambda_engine::replica::{EntityChange, Played, PlayerChange};
+use lambda_engine::sync::{TickUpdate, WelcomePlayer};
 use lambda_engine::{Action, PlayerId, PlayerInput};
-use lambda_save::PlayerRecord;
-use lambda_world::{BlockPos, BlockState, ChunkPos, WorldShape};
+use lambda_world::{ChunkPos, WorldShape};
 use serde::{Deserialize, Serialize};
+
+/// Unversioned 4-byte wire magic prefix written at the start of every QUIC control stream.
+pub const WIRE_MAGIC: [u8; 4] = *b"LSUR";
 
 /// Development protocol versions are this and up; released ones are below.
 const DEV_PROTOCOL: u32 = 1 << 31;
@@ -24,7 +27,7 @@ const DEV_PROTOCOL: u32 = 1 << 31;
 /// number below [`DEV_PROTOCOL`]. Between releases, every commit that changes the messages
 /// sets it to a new value in the development range (any value not used lately; they needn't be
 /// unique, as no release uses them), and the release sets it to the next released number.
-pub const PROTOCOL_VERSION: u32 = DEV_PROTOCOL + 7;
+pub const PROTOCOL_VERSION: u32 = DEV_PROTOCOL + 8;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ClientMessage {
@@ -39,6 +42,12 @@ pub enum ClientMessage {
     },
     /// What the player did since the last message, in order.
     Input(Vec<InputEvent>),
+    /// Acknowledges receipt of chunk columns sent on the bulk stream so the server can flush
+    /// any block edits that happened while those columns were in flight and start syncing
+    /// entities in them.
+    ReceivedColumns(Vec<ChunkPos>),
+    /// Graceful disconnect initiated by the client.
+    Bye,
 }
 
 /// What a client's player did, in the order it happened. The client's ticks are numbered on
@@ -57,36 +66,23 @@ pub enum InputEvent {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ServerMessage {
-    /// The player is in the game, as saved (or new), at server tick `tick`.
-    Welcome { shape: WorldShape, tick: u64, player: PlayerId, record: PlayerRecord },
-    /// The player can't join, and why.
+    /// The player is in the game, as restored (or new), at server tick `tick`.
+    Welcome { shape: WorldShape, tick: u64, player: PlayerId, state: Box<WelcomePlayer> },
+    /// The player could not join (during handshake), and why.
     Refused(String),
+    /// The server disconnected an already-joined player (shutdown, protocol violation, etc.).
+    Kicked(String),
     /// What happened in a tick.
     Update(Box<Update>),
 }
 
-/// What changed in the client's view during server tick `tick` (states are as of its end).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Update {
-    /// The server tick it is about. Everything in it happened in that tick (the client's ticks
-    /// played back, its actions processed), and states are as of the tick's end.
+/// What changed in the client's view during one server tick, as of its end.
+pub type Update = TickUpdate<Vec<u8>>;
+
+/// A wire-encoded chunk column sent over the lower-priority bulk stream, tagged with the server
+/// tick at which it was snapshotted so the client orders it cleanly with [`Update`]s.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BulkColumn {
     pub tick: u64,
-    /// Columns entering the view, encoded as in saves (`lambda_save::codec`).
-    pub columns: Vec<Vec<u8>>,
-    /// Columns leaving the view.
-    pub unloaded: Vec<ChunkPos>,
-    /// Block changes in the view, in order.
-    pub blocks: Vec<(BlockPos, BlockState)>,
-    /// The player's inventory, if it changed.
-    pub inventory: Option<Inventory>,
-    pub entities: Vec<EntityChange>,
-    /// Actions refused this tick.
-    pub rejected: Vec<u32>,
-    /// The client's actions up to this one have been processed.
-    pub acknowledged: u32,
-    /// How far the client's ticks have been played back, and the player's state there; `None`
-    /// if unchanged.
-    pub played: Option<Played>,
-    /// Other players in view: entering, how they look (when that changed), leaving.
-    pub players: Vec<PlayerChange>,
+    pub bytes: Vec<u8>,
 }

@@ -4,29 +4,36 @@
 mod strata;
 
 use crate::generator::Palette;
-use crate::model::{Column, Cover, Material, Model};
+use crate::model::{Area, Column, Cover, Material};
 use lambda_world::coords::{CHUNK_SIZE, MAX_Z, MIN_Z};
 use lambda_world::{BlockState, ChunkColumn, LocalPos};
-pub(crate) use strata::Strata;
 
-pub(crate) fn generate(col: &mut ChunkColumn, model: &Model, strata: &Strata, b: &Palette) {
-    let columns = model.columns(col.pos());
+pub(crate) use strata::{BED_THICKNESS, BED_UNDULATION, Strata, UNDULATION_WAVELENGTH};
+
+pub(crate) fn generate(col: &mut ChunkColumn, area: &Area<'_>, strata: &Strata, b: &Palette) {
+    let columns = area.chunk_columns(col.pos());
     let origin = col.pos().origin(0);
     let n = CHUNK_SIZE as usize;
-    let profiles: Vec<Profile> = columns
+    let profiles: Vec<Option<Profile>> = columns
         .iter()
         .enumerate()
-        .map(|(k, c)| Profile::new(c, strata, origin.x + (k % n) as i32, origin.y + (k / n) as i32, b))
+        .map(|(k, c)| {
+            (!c.polar).then(|| Profile::new(c, strata, origin.x + (k % n) as i32, origin.y + (k / n) as i32, b))
+        })
         .collect();
 
-    // Whole sections of one rock where every column has it, from the bottom up.
+    // Whole sections of one rock (or polar ice) from the bottom up, where every column shares it.
     let basement = |c: &Column| if c.polar { b.polar_ice } else { strata.basement(c.rock, b) };
     let fill = basement(&columns[0]);
     let top_of_fill = if columns.iter().all(|c| basement(c) == fill) {
         profiles
             .iter()
             .zip(&columns)
-            .map(|(p, c)| if c.polar { MAX_Z } else { p.basement_top() })
+            .map(|(p, c)| match p {
+                Some(p) => p.basement_top(),
+                None if c.polar => MAX_Z,
+                None => MIN_Z,
+            })
             .min()
             .unwrap_or(MIN_Z)
     } else {
@@ -34,11 +41,11 @@ pub(crate) fn generate(col: &mut ChunkColumn, model: &Model, strata: &Strata, b:
     };
     let mut first_z = MIN_Z;
     for (i, s) in col.sections_mut().iter_mut().enumerate() {
-        let (bottom, top) = (MIN_Z + i as i32 * CHUNK_SIZE, MIN_Z + (i as i32 + 1) * CHUNK_SIZE);
-        if i > 0 && top <= top_of_fill {
+        let top = MIN_Z + (i as i32 + 1) * CHUNK_SIZE;
+        if top <= top_of_fill {
             s.fill(fill);
             first_z = top;
-        } else if bottom > MIN_Z {
+        } else {
             break;
         }
     }
@@ -47,14 +54,11 @@ pub(crate) fn generate(col: &mut ChunkColumn, model: &Model, strata: &Strata, b:
         let local = |z| LocalPos::new((k % n) as u8, (k / n) as u8, z);
         col.set_natural(local(MIN_Z), b.bedrock);
         for z in first_z.max(MIN_Z + 1)..MAX_Z {
-            let state = if c.polar {
-                b.polar_ice
-            } else if z < c.ground {
-                p.ground_at(z, strata, b)
-            } else if z < c.water {
-                b.water
-            } else {
-                break;
+            let state = match p {
+                None => b.polar_ice,
+                Some(p) if z < c.ground => p.ground_at(z, strata, b),
+                Some(_) if z < c.water => b.water,
+                Some(_) => break,
             };
             col.set_natural(local(z), state);
         }
@@ -95,7 +99,7 @@ impl Profile {
         }
     }
 
-    /// The lowest height above the basement.
+    /// The lowest height above the uniform basement.
     fn basement_top(&self) -> i32 {
         self.strata.base(self.sediment_bottom)
     }

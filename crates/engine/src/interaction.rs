@@ -32,18 +32,20 @@ pub fn target(world: &impl BlockSource, blocks: &BlockRegistry, eye: DVec3, dir:
     raycast(eye, dir, REACH, |p| world.block_at(p).is_some_and(|s| is_targetable(blocks, s)))
 }
 
-/// Whether some point of the block at `pos` is within [`REACH`] of `eye`.
+/// Whether some point of the block at `pos` is within [`REACH`] of `eye` (with a small
+/// tolerance so a hit right at `REACH` from `raycast` never fails due to 1-ULP rounding).
 pub fn in_reach(shape: WorldShape, eye: DVec3, pos: BlockPos) -> bool {
+    const REACH_EPS: f64 = 1e-6;
     let min = DVec3::new(eye.x + shape.delta_x_f64(eye.x, pos.x as f64), pos.y as f64, pos.z as f64);
     let nearest = eye.clamp(min, min + DVec3::ONE);
-    nearest.distance_squared(eye) <= REACH * REACH
+    let limit = REACH + REACH_EPS;
+    nearest.distance_squared(eye) <= limit * limit
 }
 
 /// Where placing `block` against `face` of the block at `target` puts it, and in what state.
 /// The target itself is replaced if it is replaceable (tall grass); otherwise the block goes
-/// next to it, where it must replace something replaceable (air, water). Blocks with an `axis`
-/// property are turned to the face's axis (a log placed against a wall lies along the wall's
-/// normal). `None` if it can't be placed.
+/// next to it, where it must replace something replaceable (air, water) and lie within the
+/// world's height range. Blocks with an `axis` property are turned to the face's axis.
 pub fn placement(
     world: &impl BlockSource,
     blocks: &BlockRegistry,
@@ -53,7 +55,7 @@ pub fn placement(
 ) -> Option<(BlockPos, BlockState)> {
     let replaceable = |p| world.block_at(p).is_some_and(|s| blocks.def_of(s).replaceable);
     let pos = if replaceable(target) { target } else { face.neighbor(target) };
-    if !replaceable(pos) {
+    if !pos.z_in_range() || !replaceable(pos) {
         return None;
     }
     let state = blocks.block_type(block).default_state();

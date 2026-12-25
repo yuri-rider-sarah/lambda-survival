@@ -32,11 +32,17 @@ impl ItemStack {
         Self { item, count }
     }
 
-    /// Splits off up to `count` items. Returns them and what is left (if anything).
+    /// Splits off up to `count` items (must be at least 1). Returns them and what is left.
     pub fn split(self, count: u16) -> (ItemStack, Option<ItemStack>) {
+        debug_assert!(count > 0);
         let taken = count.min(self.count);
         let rest = self.count - taken;
         (ItemStack { count: taken, ..self }, (rest > 0).then_some(ItemStack { count: rest, ..self }))
+    }
+
+    /// Whether the stack names a registered item with a legal non-zero count.
+    pub fn is_valid(self, items: &ItemRegistry) -> bool {
+        self.count > 0 && items.is_valid_item(self.item) && self.count <= items.get(self.item).max_stack
     }
 }
 
@@ -93,6 +99,8 @@ pub enum ItemRegistryError {
     Name(#[from] NameError),
     #[error("item `{0}`: max_stack must be at least 1")]
     BadStack(String),
+    #[error("too many items (limit {})", u16::MAX)]
+    TooManyItems,
 }
 
 #[derive(Debug)]
@@ -134,10 +142,15 @@ impl ItemRegistry {
     }
 
     fn add(&mut self, ty: ItemType, aliases: &[String]) -> Result<ItemId, ItemRegistryError> {
-        let id = ItemId(self.types.len() as u16);
+        let id = ItemId(u16::try_from(self.types.len()).map_err(|_| ItemRegistryError::TooManyItems)?);
         self.names.insert(&ty.id, aliases, id)?;
         self.types.push(ty);
         Ok(id)
+    }
+
+    #[inline]
+    pub fn is_valid_item(&self, id: ItemId) -> bool {
+        id.index() < self.types.len()
     }
 
     pub fn get(&self, id: ItemId) -> &ItemType {

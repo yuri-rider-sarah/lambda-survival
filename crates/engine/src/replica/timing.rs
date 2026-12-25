@@ -24,6 +24,7 @@
 //! report into a sample of the delay alone, which pacing doesn't change, and the wait of the
 //! next tick it sends follows from the delay and the drift now.
 
+use crate::sync::MAX_HISTORY_TICKS;
 use std::collections::VecDeque;
 
 /// How long the delay of a late arrival counts (ticks): the pace aims for the latest arrival in
@@ -39,15 +40,20 @@ const MAX_PACE_CHANGE: f64 = 0.05;
 /// Differences from [`TARGET_WAIT`] up to this are left alone (ticks), so that the clock runs
 /// at real time when close enough rather than following every tick of rounding.
 const PACE_DEADBAND: f64 = 0.5;
-/// Most ticks remembered while they wait to be reported played.
-const MAX_UNPLAYED: usize = 600;
 
 #[derive(Default)]
 pub(super) struct Timing {
     /// `S − C` of the last tick the server played (0 until it has played one).
     lead: i64,
+    /// Client tick last reported played (prevents repeated teleport updates while paused from
+    /// skewing `lead` or `delays`).
+    last_played_tick: Option<u64>,
     /// How far pacing has moved the clock behind real time (ticks; negative: ahead).
     drift: f64,
+    /// Real time at the start of the most recently ticked client tick.
+    last_tick_real: f64,
+    /// Value of `Replica::clock()` immediately after the most recently ticked client tick.
+    last_tick_clock: u64,
     /// The ticks sent and not yet reported played: (client tick, `drift` when it was sent).
     unplayed: VecDeque<(u64, f64)>,
     /// Recent delays of ticks to the server, without the drift: (client tick when learned,
@@ -62,10 +68,17 @@ impl Timing {
         self.lead
     }
 
-    /// Real time (ticks, on the client's clock's scale) at client time `clock`: the clock less
-    /// what pacing moved it by.
-    pub fn real(&self, clock: f64) -> f64 {
-        clock + self.drift
+    /// Real time (ticks, on the client's clock's scale) at integer tick `tick` (at the start of
+    /// that tick, before `ticked` advances `drift`).
+    pub fn real_at_tick(&self, tick: u64) -> f64 {
+        tick as f64 + self.drift
+    }
+
+    /// Real time (ticks) at fractional render clock `clock` (in `[clock_after_tick,
+    /// clock_after_tick + 1)`), aligned with the start of the tick just simulated and scaled by
+    /// the current pacing rate.
+    pub fn real_for_render(&self, clock: f64) -> f64 {
+        self.last_tick_real + (clock - self.last_tick_clock as f64) / self.rate()
     }
 
     /// How fast the client's clock should run (1 is real time).
@@ -84,7 +97,9 @@ impl Timing {
 
     /// The client simulated its tick `tick` and sent its controls (at the current rate).
     pub fn ticked(&mut self, tick: u64) {
-        if self.unplayed.len() == MAX_UNPLAYED {
+        self.last_tick_real = tick as f64 + self.drift;
+        self.last_tick_clock = tick + 1;
+        if self.unplayed.len() == MAX_HISTORY_TICKS {
             self.unplayed.pop_front();
         }
         self.unplayed.push_back((tick, self.drift));
@@ -103,11 +118,17 @@ impl Timing {
     /// The server played the client's tick `tick` at its tick `at`, after it waited `wait`
     /// ticks there; learned at client tick `now`.
     pub fn played(&mut self, tick: u64, at: u64, wait: u64, now: u64) {
-        self.lead = at as i64 - tick as i64;
+        // Ignore repeated reports of the same client tick (e.g. a server-side teleport while
+        // playback is paused): those aren't new playback progress.
+        if self.last_played_tick == Some(tick) {
+            return;
+        }
+        self.last_played_tick = Some(tick);
+        self.lead = (at as i128 - tick as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
         while self.unplayed.front().is_some_and(|&(t, _)| t < tick) {
             self.unplayed.pop_front();
         }
-        if let Some(&(_, drift)) = self.unplayed.front().filter(|&&(t, _)| t == tick) {
+        if let Some((_, drift)) = self.unplayed.pop_front_if(|&mut (t, _)| t == tick) {
             let arrived = at as f64 - wait as f64;
             self.delays.push_back((now, arrived - tick as f64 - drift));
         }
@@ -120,10 +141,8 @@ impl Timing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::PLAYBACK_MARGIN;
 
-    /// How long the server holds a tick that arrived while playback was paused (as the
-    /// server's playback does).
-    const RESUME_MARGIN: u64 = 2;
     /// Simulation steps per tick of real time.
     const STEPS: u64 = 16;
 
@@ -168,7 +187,7 @@ mod tests {
                     queue.push_back((server, to_server.pop_front().unwrap().1));
                 }
                 match queue.front() {
-                    Some(&(arrived, tick)) if running || server >= arrived + RESUME_MARGIN => {
+                    Some(&(arrived, tick)) if running || server >= arrived + PLAYBACK_MARGIN => {
                         queue.pop_front();
                         running = true;
                         run.wait = server - arrived;

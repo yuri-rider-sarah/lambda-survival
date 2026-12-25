@@ -2,9 +2,10 @@
 //! height changes (standing up from swimming, say), the eyes glide to their new height instead
 //! of jumping.
 
-use crate::physics::{self, Body, BodyState, MoveIntent, UpDown};
+use crate::physics::{self, Body, BodyState, MoveIntent, PLAYER_HALF_WIDTH, UpDown};
 use crate::world::World;
 use glam::{DVec2, DVec3};
+use lambda_world::coords::{MAX_Z, MIN_Z};
 use serde::{Deserialize, Serialize};
 
 /// Free-flight speeds (blocks/s).
@@ -12,6 +13,11 @@ const FLY_SPEED: f64 = 12.0;
 const FLY_SPEED_FAST: f64 = 60.0;
 /// Time constant of the eyes gliding to their new height after it changes (seconds).
 const EYE_HEIGHT_SMOOTHING: f64 = 0.08;
+/// Below this offset (blocks), `eye_lag` snaps to zero so standing still doesn't mutate
+/// `PlayerState` for a minute after crouching.
+const EYE_LAG_EPSILON: f64 = 1e-5;
+/// Ceiling for free flight above `MAX_Z` (blocks).
+const FLY_MAX_Z_MARGIN: f64 = 256.0;
 
 /// Movement controls. Horizontal movement is relative to where the player looks; what up and
 /// down mean depends on the movement mode and the body's state.
@@ -92,13 +98,15 @@ impl Movement {
         let (sin, cos) = libm::sincos(yaw as f64);
         let forward = DVec2::new(cos, sin);
         let right = DVec2::new(sin, -cos);
-        let direction = (forward * input.forward as f64 + right * input.right as f64).normalize_or_zero();
+        // Clamp length instead of normalizing so fractional/analog input speeds work.
+        let direction = (forward * input.forward as f64 + right * input.right as f64).clamp_length_max(1.0);
 
         match self.mode {
             MoveMode::Fly => {
                 let speed = if input.fast { FLY_SPEED_FAST } else { FLY_SPEED };
-                let velocity = direction.extend(input.vertical.net() as f64).normalize_or_zero() * speed;
+                let velocity = direction.extend(input.vertical.net() as f64).clamp_length_max(1.0) * speed;
                 self.body.pos += velocity * dt;
+                self.body.pos.z = self.body.pos.z.clamp(MIN_Z as f64, MAX_Z as f64 + FLY_MAX_Z_MARGIN);
             }
             MoveMode::Walk => {
                 // Wait for the ground to arrive before simulating.
@@ -113,11 +121,15 @@ impl Movement {
                     self.eye_lag = eye - self.body.pos.z - self.body.eye_height();
                 }
                 self.eye_lag *= libm::exp(-dt / EYE_HEIGHT_SMOOTHING);
+                if self.eye_lag.abs() < EYE_LAG_EPSILON {
+                    self.eye_lag = 0.0;
+                }
             }
         }
         let shape = world.shape();
         self.body.pos.x = shape.wrap_x_f64(self.body.pos.x);
-        let (min_y, max_y) = (shape.min_block_y() as f64 + 1.0, shape.max_block_y() as f64 - 1.0);
+        let (min_y, max_y) =
+            (shape.min_block_y() as f64 + PLAYER_HALF_WIDTH, shape.max_block_y() as f64 - PLAYER_HALF_WIDTH);
         self.body.pos.y = self.body.pos.y.clamp(min_y, max_y);
     }
 }

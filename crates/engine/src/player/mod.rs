@@ -23,7 +23,7 @@ pub use hands::{Breaking, HandInput};
 pub use movement::{MoveInput, MoveMode};
 
 use crate::action::{self, Action, Refusal, Sim};
-use crate::entities::Entities;
+use crate::entities::{Entities, EntityId};
 use crate::interaction;
 use crate::inventory::{Inventory, InventoryAction};
 use crate::physics::{Body, BodyState};
@@ -32,7 +32,7 @@ use crate::world::World;
 use glam::DVec3;
 use hands::Hands;
 use lambda_world::time::TICK_DURATION;
-use lambda_world::{Content, ItemId, ItemRegistry, ItemStack};
+use lambda_world::{BlockRegistry, Content, ItemId, ItemRegistry, ItemStack};
 use movement::Movement;
 use serde::{Deserialize, Serialize};
 use std::f32::consts::FRAC_PI_2;
@@ -114,6 +114,23 @@ impl Pose {
         let (sp, cp) = libm::sincos(self.pitch as f64);
         DVec3::new(cp * cy, cp * sy, sp)
     }
+
+    /// Whether all floating-point fields and any breaking block state are valid.
+    pub fn is_valid(&self, blocks: &BlockRegistry) -> bool {
+        self.feet.is_finite()
+            && self.eye.is_finite()
+            && self.yaw.is_finite()
+            && self.pitch.is_finite()
+            && self.swing.is_none_or(|s| s.is_finite())
+            && self.breaking.is_none_or(|b| blocks.is_valid_state(b.block))
+    }
+}
+
+impl Appearance {
+    /// Whether this appearance contains only finite coordinates and registered block/item ids.
+    pub fn is_valid(&self, items: &ItemRegistry, blocks: &BlockRegistry) -> bool {
+        self.pose.is_valid(blocks) && self.held.is_none_or(|id| items.is_valid_item(id))
+    }
 }
 
 /// Everything about a player that their simulation carries from one tick to the next (body,
@@ -135,6 +152,16 @@ impl PlayerState {
     /// Height of the body's box (blocks).
     pub fn height(&self) -> f64 {
         self.movement.body.height()
+    }
+
+    /// Whether all floating-point fields are finite (for validating network messages).
+    pub fn is_finite(&self) -> bool {
+        let b = &self.movement.body;
+        b.pos.is_finite()
+            && b.vel.is_finite()
+            && b.half_width.is_finite()
+            && b.wall.is_finite()
+            && b.submersion.is_finite()
     }
 }
 
@@ -177,7 +204,7 @@ impl Player {
         &self.name
     }
 
-    pub(crate) fn control(&self) -> Control {
+    pub fn control(&self) -> Control {
         self.control
     }
 
@@ -268,9 +295,33 @@ impl Player {
         actions
     }
 
-    /// Checks an action and carries it out. Breaking and placing must be what the hands did in
-    /// the last tick.
-    pub(crate) fn act(&mut self, action: Action, sim: &mut Sim) -> Result<(), Refusal> {
+    /// Runtime snapshot sent in `Welcome` when this player joins a server.
+    pub fn welcome(&self) -> crate::sync::WelcomePlayer {
+        crate::sync::WelcomePlayer {
+            state: self.state(),
+            yaw: self.input.yaw,
+            pitch: self.input.pitch,
+            inventory: self.inventory.clone(),
+        }
+    }
+
+    /// Restores a runtime snapshot received in multiplayer `Welcome`.
+    pub(crate) fn restore_runtime(&mut self, state: PlayerState, yaw: f32, pitch: f32, inventory: Inventory) {
+        let fly = state.movement.mode == MoveMode::Fly;
+        self.movement = state.movement;
+        self.hands = state.hands;
+        self.set_input(PlayerInput {
+            movement: MoveInput { fly, ..MoveInput::default() },
+            yaw,
+            pitch,
+            ..PlayerInput::default()
+        });
+        self.inventory = inventory;
+    }
+
+    /// Checks an action and carries it out, returning any entities it spawned. Breaking and
+    /// placing must be what the hands did in the last tick.
+    pub(crate) fn act(&mut self, action: Action, sim: &mut Sim) -> Result<Vec<EntityId>, Refusal> {
         let result = self.take_hand_action(action).and_then(|()| action::apply(self, action, sim));
         if let Err(refusal) = result {
             log::debug!("{}: refused {action:?}: {refusal}", self.name);
@@ -305,23 +356,30 @@ impl Player {
         self.inventory.add(stack, items)
     }
 
-    /// Puts a stack into the inventory, dropping what doesn't fit at the player's feet.
-    pub(crate) fn give_or_drop(&mut self, stack: ItemStack, world: &World, entities: &mut Entities, content: &Content) {
-        if let Some(rest) = self.give(stack, &content.items) {
-            entities.drop_item_at_feet(world, &content.blocks, rest, &self.pose());
-        }
+    /// Puts a stack into the inventory, dropping what doesn't fit at the player's feet and
+    /// returning the spawned item entity id if any.
+    pub(crate) fn give_or_drop(
+        &mut self,
+        stack: ItemStack,
+        world: &World,
+        entities: &mut Entities,
+        content: &Content,
+    ) -> Option<EntityId> {
+        let rest = self.give(stack, &content.items)?;
+        Some(entities.drop_item_at_feet(world, &content.blocks, rest, &self.pose()))
     }
 
-    /// Applies an inventory action (already checked), throwing or dropping what comes out.
-    pub(crate) fn act_on_inventory(&mut self, action: InventoryAction, sim: &mut Sim) {
+    /// Applies an inventory action (already checked), throwing or dropping what comes out and
+    /// returning the spawned entity id if any.
+    pub(crate) fn act_on_inventory(&mut self, action: InventoryAction, sim: &mut Sim) -> Option<EntityId> {
         let pose = self.pose();
         match self.inventory.apply(action, &sim.content.items) {
             // Closing the screen puts the carried stack back; what doesn't fit is dropped.
             Some(rest) if action == InventoryAction::Close => {
-                sim.entities.drop_item_at_feet(sim.world, &sim.content.blocks, rest, &pose)
+                Some(sim.entities.drop_item_at_feet(sim.world, &sim.content.blocks, rest, &pose))
             }
-            Some(thrown) => sim.entities.throw_item(sim.world.shape(), thrown, &pose),
-            None => {}
+            Some(thrown) => Some(sim.entities.throw_item(sim.world.shape(), thrown, &pose)),
+            None => None,
         }
     }
 }

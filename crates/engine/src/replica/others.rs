@@ -10,22 +10,11 @@
 //! before.
 
 use crate::player::{Appearance, PlayerId, Pose};
+use crate::sync::PlayerChange;
 use glam::DVec3;
 use lambda_world::WorldShape;
 use rustc_hash::FxHashMap;
-use serde::{Deserialize, Serialize};
 use std::f32::consts::{PI, TAU};
-
-/// A change to another player, as the server reports it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum PlayerChange {
-    /// Another player came into view (or joined).
-    Entered { id: PlayerId, name: String },
-    /// How a player in view looks now (as of the update's tick).
-    Seen { id: PlayerId, appearance: Appearance },
-    /// A player left the view (or the game).
-    Left(PlayerId),
-}
 
 /// The other players in view.
 #[derive(Default)]
@@ -72,7 +61,7 @@ impl Others {
         let shown = |other: &Other| {
             let after = other.after?;
             Some(match other.before {
-                Some(before) => lerp(before, after, progress as f32, shape),
+                Some(before) => lerp(before, after, progress, shape),
                 None => after,
             })
         };
@@ -86,22 +75,25 @@ impl Others {
 
 /// Between two appearances, `alpha` (0–1) of the way from `a` to `b`. What can't be blended
 /// (body state, hands, held item) is the nearer one's.
-fn lerp(a: Appearance, b: Appearance, alpha: f32, shape: WorldShape) -> Appearance {
+fn lerp(a: Appearance, b: Appearance, alpha: f64, shape: WorldShape) -> Appearance {
+    let alpha32 = alpha as f32;
     let near = if alpha < 0.5 { a } else { b };
     let point = |p: DVec3, q: DVec3| {
         // The short way round, in case they crossed the world seam.
         let d = DVec3::new(shape.delta_x_f64(p.x, q.x), q.y - p.y, q.z - p.z);
-        p + d * alpha as f64
+        let mut r = p + d * alpha;
+        r.x = shape.wrap_x_f64(r.x);
+        r
     };
     let (p, q) = (a.pose, b.pose);
     let turn = (q.yaw - p.yaw + PI).rem_euclid(TAU) - PI;
     let pose = Pose {
         feet: point(p.feet, q.feet),
         eye: point(p.eye, q.eye),
-        yaw: p.yaw + turn * alpha,
-        pitch: p.pitch + (q.pitch - p.pitch) * alpha,
+        yaw: p.yaw + turn * alpha32,
+        pitch: p.pitch + (q.pitch - p.pitch) * alpha32,
         swing: match (p.swing, q.swing) {
-            (Some(s), Some(t)) if t >= s => Some(s + (t - s) * alpha),
+            (Some(s), Some(t)) if t >= s => Some(s + (t - s) * alpha32),
             _ => near.pose.swing,
         },
         ..near.pose

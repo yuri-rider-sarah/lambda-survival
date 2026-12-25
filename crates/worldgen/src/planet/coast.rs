@@ -24,19 +24,34 @@ const BEACH_HEIGHT: f64 = 1.0;
 const PASSES: usize = 3;
 
 /// Reshapes the coasts of the ground `h` (m), recording what was laid down in `sediment` (m).
-pub(super) fn shape(grid: &Grid, h: &mut [f64], sediment: &mut [f64]) {
+/// Only cells connected to the open `ocean` count as sea, so inland basins below sea level
+/// aren't mistaken for coasts.
+pub(super) fn shape(grid: &Grid, ocean: &[bool], h: &mut [f64], sediment: &mut [f64]) {
     let r = (REACH / grid.cell).round().max(1.0) as usize;
-    for _ in 0..PASSES {
-        let sea: Vec<f32> = h.iter().map(|&e| (e < SEA_LEVEL) as u32 as f32).collect();
-        let share = box_mean(grid, &sea, r);
+    let mut sea_mask: Vec<f32> = ocean.iter().map(|&o| o as u32 as f32).collect();
+    for pass in 0..PASSES {
+        if pass > 0 {
+            for i in 0..h.len() {
+                // Only cells that were ocean or got cut into a coastal platform are sea.
+                if h[i] < SEA_LEVEL && (ocean[i] || sea_mask[i] > 0.0) {
+                    sea_mask[i] = 1.0;
+                } else if h[i] >= SEA_LEVEL {
+                    sea_mask[i] = 0.0;
+                }
+            }
+        }
+        let share = box_mean(grid, &sea_mask, r);
         for i in 0..h.len() {
             let above = h[i] - SEA_LEVEL;
             if (0.0..CLIFF_HEIGHT).contains(&above) && share[i] as f64 > EXPOSED {
                 h[i] = SEA_LEVEL - PLATFORM_DEPTH;
-            } else if (-INLET_DEPTH..0.0).contains(&above) && 1.0 - share[i] as f64 > SHELTERED {
+                sediment[i] = 0.0;
+                sea_mask[i] = 1.0;
+            } else if sea_mask[i] > 0.0 && (-INLET_DEPTH..0.0).contains(&above) && 1.0 - share[i] as f64 > SHELTERED {
                 let fill = SEA_LEVEL + BEACH_HEIGHT - h[i];
                 h[i] += fill;
                 sediment[i] += fill;
+                sea_mask[i] = 0.0;
             }
         }
     }

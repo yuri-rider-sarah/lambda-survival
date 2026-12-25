@@ -6,8 +6,12 @@ use lambda_world::{BlockRegistry, BlockState, ChunkColumn, ChunkPos, LocalPos, S
 
 /// Edge length of a padded section.
 pub const PAD: usize = CHUNK_SIZE as usize + 2;
-/// Deepest water depth tracked (blocks): water deeper than this counts as this deep.
-pub const MAX_WATER_DEPTH: u8 = 62;
+/// Deepest open-surface water depth tracked (blocks): depths `0..=MAX_WATER_DEPTH` fit in the
+/// 6-bit vertex field (`1..=62`), leaving `63` for [`ROOFED_WATER`].
+pub const MAX_WATER_DEPTH: u8 = 61;
+/// Sentinel value in `liquid_above` and the 6-bit vertex `water` field indicating that the
+/// liquid column is roofed over by an opaque block (or deeper than [`MAX_WATER_DEPTH`]).
+pub const ROOFED_WATER: u8 = 63;
 
 /// Blocks and light of a section and its 1-block border. Coordinates run from −1 to
 /// `CHUNK_SIZE` on each axis.
@@ -15,9 +19,11 @@ pub struct PaddedSection {
     pub pos: SectionPos,
     blocks: Vec<BlockState>,
     light: Vec<u16>,
-    /// Per (x, y) of the padded area: liquid blocks stacked directly above it, up to
-    /// [`MAX_WATER_DEPTH`].
+    /// Per (x, y) of the padded area: liquid blocks stacked directly above the top border
+    /// (`0..=MAX_WATER_DEPTH`), or [`ROOFED_WATER`] if capped by an opaque block or deeper.
     liquid_above: Vec<u8>,
+    /// Whether any block in the padded volume is a liquid (lets the mesher skip depth scans).
+    has_liquid: bool,
 }
 
 impl PaddedSection {
@@ -37,11 +43,17 @@ impl PaddedSection {
         self.light[Self::index(x, y, z)]
     }
 
-    /// Number of liquid blocks stacked directly above the padded area at `(x, y)` (capped at
-    /// [`MAX_WATER_DEPTH`]).
+    /// Number of liquid blocks stacked directly above the padded area at `(x, y)` (or
+    /// [`ROOFED_WATER`] if roofed over / deeper than [`MAX_WATER_DEPTH`]).
     #[inline]
     pub fn liquid_above(&self, x: i32, y: i32) -> u8 {
         self.liquid_above[(y + 1) as usize * PAD + (x + 1) as usize]
+    }
+
+    /// Whether the padded snapshot contains any liquid blocks at all.
+    #[inline]
+    pub fn has_liquid(&self) -> bool {
+        self.has_liquid
     }
 
     /// Whether every block of the section proper (not the border) is air.
@@ -64,29 +76,33 @@ impl PaddedSection {
                 }
             }
         }
-        Self { pos, blocks, light, liquid_above: vec![0; PAD * PAD] }
+        Self { pos, blocks, light, liquid_above: vec![0; PAD * PAD], has_liquid: true }
     }
 }
 
 /// Liquid blocks stacked upwards from `z` at `(x, y)` in `column`, up to [`MAX_WATER_DEPTH`].
-/// Skips whole sections of liquid at once.
+/// Returns [`ROOFED_WATER`] if the column hits an opaque ceiling or exceeds [`MAX_WATER_DEPTH`].
+/// Skips whole uniform liquid sections at once.
 fn liquid_stack(blocks: &BlockRegistry, column: &ChunkColumn, x: u8, y: u8, mut z: i32) -> u8 {
     let mut count = 0;
     let sections = column.sections();
-    while count < MAX_WATER_DEPTH as i32 && z < MAX_Z {
+    while count <= MAX_WATER_DEPTH as i32 && z < MAX_Z {
         let in_section = (z - MIN_Z) & CHUNK_MASK;
         let section = &sections[((z - MIN_Z) >> CHUNK_SHIFT) as usize];
         if in_section == 0 && section.as_uniform().is_some_and(|s| blocks.is_liquid(s)) {
             count += CHUNK_SIZE;
             z += CHUNK_SIZE;
-        } else if blocks.is_liquid(column.get(LocalPos::new(x, y, z))) {
+            continue;
+        }
+        let state = column.get(LocalPos::new(x, y, z));
+        if blocks.is_liquid(state) {
             count += 1;
             z += 1;
         } else {
-            break;
+            return if blocks.is_opaque(state) { ROOFED_WATER } else { count as u8 };
         }
     }
-    count.min(MAX_WATER_DEPTH as i32) as u8
+    if count > MAX_WATER_DEPTH as i32 { ROOFED_WATER } else { count as u8 }
 }
 
 /// Light above the world's height range (below it, there is none).
@@ -97,6 +113,7 @@ const ABOVE_WORLD_LIGHT: u16 = FULL_SKY;
 pub fn padded_section(world: &World, pos: SectionPos) -> PaddedSection {
     let mut blocks = vec![BlockState::AIR; PAD * PAD * PAD];
     let mut light = vec![0u16; PAD * PAD * PAD];
+    let block_reg = world.blocks();
     let shape = world.shape();
     let columns: [[Option<(&ChunkColumn, &ColumnLight)>; 3]; 3] = std::array::from_fn(|dy| {
         std::array::from_fn(|dx| {
@@ -106,6 +123,7 @@ pub fn padded_section(world: &World, pos: SectionPos) -> PaddedSection {
         })
     });
     let base_z = MIN_Z + pos.index as i32 * CHUNK_SIZE;
+    let mut has_liquid = false;
     for z in -1..=CHUNK_SIZE {
         let wz = base_z + z;
         let out_of_range = !(MIN_Z..MAX_Z).contains(&wz);
@@ -120,8 +138,12 @@ pub fn padded_section(world: &World, pos: SectionPos) -> PaddedSection {
                 match row[((x + CHUNK_SIZE) >> CHUNK_SHIFT) as usize] {
                     Some((b, l)) => {
                         let local = LocalPos::new((x & CHUNK_MASK) as u8, (y & CHUNK_MASK) as u8, wz);
-                        blocks[i] = b.get(local);
+                        let state = b.get(local);
+                        blocks[i] = state;
                         light[i] = l.get(local);
+                        if !has_liquid && block_reg.is_liquid(state) {
+                            has_liquid = true;
+                        }
                     }
                     None => light[i] = ABOVE_WORLD_LIGHT,
                 }
@@ -130,14 +152,20 @@ pub fn padded_section(world: &World, pos: SectionPos) -> PaddedSection {
     }
     let top = base_z + CHUNK_SIZE + 1;
     let mut liquid_above = vec![0u8; PAD * PAD];
-    for y in -1..=CHUNK_SIZE {
-        let row = &columns[((y + CHUNK_SIZE) >> CHUNK_SHIFT) as usize];
-        for x in -1..=CHUNK_SIZE {
-            if let Some((b, _)) = row[((x + CHUNK_SIZE) >> CHUNK_SHIFT) as usize] {
-                let (lx, ly) = ((x & CHUNK_MASK) as u8, (y & CHUNK_MASK) as u8);
-                liquid_above[(y + 1) as usize * PAD + (x + 1) as usize] = liquid_stack(world.blocks(), b, lx, ly, top);
+    if has_liquid {
+        for y in -1..=CHUNK_SIZE {
+            let row = &columns[((y + CHUNK_SIZE) >> CHUNK_SHIFT) as usize];
+            for x in -1..=CHUNK_SIZE {
+                // Only scan columns that actually have liquid at the top border.
+                if !block_reg.is_liquid(blocks[PaddedSection::index(x, y, CHUNK_SIZE)]) {
+                    continue;
+                }
+                if let Some((b, _)) = row[((x + CHUNK_SIZE) >> CHUNK_SHIFT) as usize] {
+                    let (lx, ly) = ((x & CHUNK_MASK) as u8, (y & CHUNK_MASK) as u8);
+                    liquid_above[(y + 1) as usize * PAD + (x + 1) as usize] = liquid_stack(block_reg, b, lx, ly, top);
+                }
             }
         }
     }
-    PaddedSection { pos, blocks, light, liquid_above }
+    PaddedSection { pos, blocks, light, liquid_above, has_liquid }
 }

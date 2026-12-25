@@ -1,5 +1,11 @@
 // The block the player aims at: its outline, and cracks while it is being broken.
+// Reads only `view_proj` from the shared Globals uniform buffer.
 
+struct SelectionGlobals {
+    view_proj: mat4x4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> g: SelectionGlobals;
 @group(0) @binding(1) var block_textures: texture_2d_array<f32>;
 @group(0) @binding(2) var block_sampler: sampler;
 

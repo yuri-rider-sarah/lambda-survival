@@ -40,6 +40,7 @@ pub(super) struct SoilInput<'a> {
     pub elevation: &'a [f32],
     /// Rate at which the ground erodes (m/yr).
     pub erosion: &'a [f32],
+    pub sea: &'a [bool],
     pub water: &'a [f32],
     pub sediment: &'a [f32],
     pub temperature: &'a [f32],
@@ -75,14 +76,12 @@ pub(super) fn simulate(grid: &Grid, input: &SoilInput) -> Vec<Soil> {
 fn rules(grid: &Grid, input: &SoilInput) -> Vec<Soil> {
     grid.field(|i| {
         let e = input.elevation[i] as f64;
-        if e < 0.0 && input.water[i] >= 0.0 || input.water[i] > input.elevation[i] {
+        if input.sea[i] || input.water[i] > input.elevation[i] {
             return Soil::None;
         }
         let slope = grid
             .neighbours(i)
-            .map(|(d, n)| {
-                (e - input.elevation[n] as f64).abs() / (super::grid::STEP[d] as f64 * super::CELL_SIZE as f64)
-            })
+            .map(|(d, n)| (e - input.elevation[n] as f64).abs() / (super::grid::STEP[d] as f64 * grid.cell))
             .fold(0.0, f64::max);
         let t = input.temperature[i] as f64;
         let summer = t + input.swing[i] as f64;

@@ -8,7 +8,7 @@
 //! repeat rates are checked, by the same simulation that produced them. The changes an accepted action makes are
 //! recorded like any others (see [`crate::world::Changes`]).
 
-use crate::entities::Entities;
+use crate::entities::{Entities, EntityId};
 use crate::interaction;
 use crate::inventory::{Expected, Inventory, InventoryAction};
 use crate::player::{Player, PlayerId, Pose};
@@ -53,24 +53,24 @@ pub(crate) struct Sim<'a> {
     pub poses: &'a [(PlayerId, Pose)],
 }
 
-/// Checks an action and carries it out.
-pub(crate) fn apply(player: &mut Player, action: Action, sim: &mut Sim) -> Result<(), Refusal> {
+/// Checks an action and carries it out. Returns any entities spawned by the action.
+pub(crate) fn apply(player: &mut Player, action: Action, sim: &mut Sim) -> Result<Vec<EntityId>, Refusal> {
     match action {
         Action::Break { pos, block } => break_block(player, pos, block, sim),
         Action::Place { target, face, pos, block, replaced, slot } => {
-            place_block(player, Placing { target, face, pos, block, replaced, slot }, sim)
+            place_block(player, Placing { target, face, pos, block, replaced, slot }, sim)?;
+            Ok(Vec::new())
         }
         Action::Inventory { action, expected } => {
-            if player.inventory.expected(action) != expected {
+            if !player.inventory.is_valid_action(action) || player.inventory.expected(action) != expected {
                 return Err(Refusal::Unexpected);
             }
-            player.act_on_inventory(action, sim);
-            Ok(())
+            Ok(player.act_on_inventory(action, sim).into_iter().collect())
         }
     }
 }
 
-fn break_block(player: &mut Player, pos: BlockPos, block: BlockState, sim: &mut Sim) -> Result<(), Refusal> {
+fn break_block(player: &mut Player, pos: BlockPos, block: BlockState, sim: &mut Sim) -> Result<Vec<EntityId>, Refusal> {
     let blocks = &sim.content.blocks;
     if sim.world.block(pos) != Ok(block) {
         return Err(Refusal::Unexpected);
@@ -83,10 +83,13 @@ fn break_block(player: &mut Player, pos: BlockPos, block: BlockState, sim: &mut 
     }
     let after = flooding_liquid(sim.world, sim.content, pos).unwrap_or(BlockState::AIR);
     sim.world.set_block(pos, after).expect("block was readable");
-    if let Some(drop) = interaction::drops(sim.content, block) {
-        player.give_or_drop(drop, sim.world, sim.entities, sim.content);
+    let mut spawned = Vec::new();
+    if let Some(drop) = interaction::drops(sim.content, block)
+        && let Some(id) = player.give_or_drop(drop, sim.world, sim.entities, sim.content)
+    {
+        spawned.push(id);
     }
-    Ok(())
+    Ok(spawned)
 }
 
 struct Placing {
@@ -146,8 +149,10 @@ pub(crate) fn redo_on_inventory(inventory: &mut Inventory, action: &Action, cont
                 inventory.take_held(1);
             }
         }
-        Action::Inventory { action, .. } => {
-            inventory.apply(action, &content.items);
+        Action::Inventory { action, expected } => {
+            if inventory.is_valid_action(action) && inventory.expected(action) == expected {
+                inventory.apply(action, &content.items);
+            }
         }
     }
 }

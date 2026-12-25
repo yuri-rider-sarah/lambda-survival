@@ -1,7 +1,7 @@
 //! The block registry: assigns runtime ids to block types and states.
 
 use super::{BlockDef, BlockShape, BlockState, BlockTypeId, LIGHT_STEPS, RenderLayer};
-use crate::names::{NameError, NameTable};
+use crate::names::{NameError, NameTable, is_valid_id};
 use std::fmt::Write as _;
 
 #[derive(Debug, thiserror::Error)]
@@ -14,8 +14,12 @@ pub enum BlockRegistryError {
     EmptyProperty { block: String, property: String },
     #[error("block `{block}`: duplicate property `{property}`")]
     DuplicateProperty { block: String, property: String },
+    #[error("block `{block}`: duplicate value `{value}` for property `{property}`")]
+    DuplicatePropertyValue { block: String, property: String, value: String },
     #[error("block `{0}`: light and light_absorption must be 0–15")]
     BadLight(String),
+    #[error("block `{0}`: hardness must be finite")]
+    BadHardness(String),
     #[error("block `{0}` cannot be both solid and liquid")]
     SolidLiquid(String),
     #[error("block `{0}` is opaque, so its render layer must be Solid")]
@@ -112,15 +116,33 @@ impl BlockRegistry {
         if def.light > 15 || !(0.0..=15.0).contains(&def.light_absorption) {
             return Err(BlockRegistryError::BadLight(def.id));
         }
+        if !def.hardness.is_finite() {
+            return Err(BlockRegistryError::BadHardness(def.id));
+        }
 
         let mut strides = Vec::with_capacity(def.properties.len());
         let mut count: u32 = 1;
         for (i, (name, values)) in def.properties.iter().enumerate() {
+            if !is_valid_id(name) {
+                return Err(BlockRegistryError::Name(NameError::Invalid(name.clone())));
+            }
             if values.is_empty() {
                 return Err(BlockRegistryError::EmptyProperty { block: def.id.clone(), property: name.clone() });
             }
             if def.properties[..i].iter().any(|(n, _)| n == name) {
                 return Err(BlockRegistryError::DuplicateProperty { block: def.id.clone(), property: name.clone() });
+            }
+            for (j, value) in values.iter().enumerate() {
+                if !is_valid_id(value) {
+                    return Err(BlockRegistryError::Name(NameError::Invalid(value.clone())));
+                }
+                if values[..j].iter().any(|v| v == value) {
+                    return Err(BlockRegistryError::DuplicatePropertyValue {
+                        block: def.id.clone(),
+                        property: name.clone(),
+                        value: value.clone(),
+                    });
+                }
             }
             strides.push(count as u16);
             count = count
@@ -178,6 +200,11 @@ impl BlockRegistry {
 
     pub fn state_count(&self) -> usize {
         self.states.len()
+    }
+
+    #[inline]
+    pub fn is_valid_state(&self, state: BlockState) -> bool {
+        state.index() < self.states.len()
     }
 
     pub fn block_type(&self, id: BlockTypeId) -> &BlockType {

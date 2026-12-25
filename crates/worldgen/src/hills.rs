@@ -1,6 +1,8 @@
 //! A cheap generator for tests: rolling hills, a sea, polar walls, and nothing that needs a
 //! planet. Not for real worlds.
 
+use crate::model::{POLAR_WALL_WIDTH, SEA_LEVEL};
+use crate::rng::Stream;
 use crate::{GenParams, PlayerBlocks, WorldGenerator};
 use lambda_world::coords::{CHUNK_SIZE, MAX_Z, MIN_Z};
 use lambda_world::{BlockPos, BlockState, ChunkColumn, ChunkPos, Content, LocalPos};
@@ -8,11 +10,8 @@ use std::f64::consts::TAU;
 
 /// Version recorded in the columns it makes.
 const VERSION: u32 = 1;
-const SEA_LEVEL: i32 = 0;
 /// Where new players appear: the block their feet are in, above the hills.
 const SPAWN: BlockPos = BlockPos::new(16, 16, 40);
-/// Width of the polar wall, in blocks.
-const WALL_WIDTH: i32 = 32;
 
 struct Palette {
     bedrock: BlockState,
@@ -43,15 +42,8 @@ impl Hills {
             sand: s("sand"),
             water: s("water"),
         };
-        // Seed-dependent phases (splitmix64) so different seeds differ.
-        let mut x = params.seed;
-        let phase = std::array::from_fn(|_| {
-            x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = x;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            (z ^ (z >> 31)) as f64 / u64::MAX as f64 * TAU
-        });
+        let mut rng = Stream::new(params.seed, "hills/phase").rng2(0, 0);
+        let phase = std::array::from_fn(|_| rng.unit() * TAU);
         Self { params, b, phase }
     }
 
@@ -97,12 +89,12 @@ impl WorldGenerator for Hills {
 
         for ly in 0..CHUNK_SIZE as u8 {
             let y = origin.y + ly as i32;
-            let polar = y < shape.min_block_y() + WALL_WIDTH || y >= shape.max_block_y() - WALL_WIDTH;
+            let polar = y < shape.min_block_y() + POLAR_WALL_WIDTH || y >= shape.max_block_y() - POLAR_WALL_WIDTH;
             for lx in 0..CHUNK_SIZE as u8 {
                 let x = origin.x + lx as i32;
                 col.set_natural(LocalPos::new(lx, ly, MIN_Z), b.bedrock);
                 if polar {
-                    for z in first_z..MAX_Z {
+                    for z in MIN_Z + 1..MAX_Z {
                         col.set_natural(LocalPos::new(lx, ly, z), b.polar_ice);
                     }
                     continue;

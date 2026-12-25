@@ -5,14 +5,14 @@
 //! with the light levels of the block it is in (like terrain, see `shaders/models.wgsl`).
 
 use super::Scene;
+use super::buffer::{DynamicBuffer, camera_relative_dvec3};
 use super::figures::{Figures, Hand};
 use super::item_models::{ItemModel, ItemModels, ModelQuad};
-use super::textures::Atlas;
+use super::underwater::{MAX_SURFACE_SEARCH, WATER_ROOFED_DEPTH, water_surface_above};
 use crate::camera::Camera;
 use glam::{DVec3, Mat3, Quat, Vec3};
 use lambda_engine::World;
-use lambda_engine::physics::PLAYER_HEIGHT;
-use lambda_engine::physics::{BlockSource, ITEM_HALF_SIZE};
+use lambda_engine::physics::{ITEM_HALF_SIZE, PLAYER_HEIGHT};
 use lambda_engine::world::MAX_LIGHT;
 use lambda_world::time::TICKS_PER_SECOND;
 use lambda_world::{BlockPos, ItemId};
@@ -42,8 +42,6 @@ const FIGURE_HELD_SPRITE_SIZE: f32 = 0.45;
 /// middle.
 const FIGURE_HELD_SPRITE_TILT: f32 = 2.0;
 const FIGURE_HELD_SPRITE_GRIP: f32 = 0.3;
-/// Deepest water above an item looked through for its depth (blocks).
-const MAX_WATER_SEARCH: i32 = 64;
 
 /// The held item, in view space (x right, y forward, z up, metres from the eyes): where it sits
 /// at rest, and its size for blocks and for flat items.
@@ -62,10 +60,6 @@ const HELD_SPRITE_LEAN: f32 = 0.35;
 /// deepest point.
 const SWING_ANGLE: f32 = 0.9;
 const SWING_DROP: f32 = 0.18;
-
-/// Set in a vertex's layer when it is a layer of the skin array rather than the block array
-/// (`SKIN_LAYER` in `shaders/models.wgsl`).
-const SKIN_LAYER: u32 = 1 << 16;
 
 /// Vertex of `shaders/models.wgsl`.
 #[repr(C)]
@@ -88,14 +82,21 @@ pub struct HeldItem {
 }
 
 pub struct ModelPass {
-    pipeline: wgpu::RenderPipeline,
+    block_opaque: wgpu::RenderPipeline,
+    block_translucent: wgpu::RenderPipeline,
+    skin_opaque: wgpu::RenderPipeline,
     models: Arc<ItemModels>,
     figures: Figures,
-    buffer: wgpu::Buffer,
-    capacity: usize,
-    /// Vertices of the models in the world, and of the held item.
-    world: Range<u32>,
-    held: Range<u32>,
+    buffer: DynamicBuffer<ItemVertex>,
+    /// Reusable per-bucket staging lists packed into `buffer` each frame.
+    skins_tmp: Vec<ItemVertex>,
+    translucent_tmp: Vec<ItemVertex>,
+    /// Vertex ranges in `buffer`.
+    world_blocks_opaque: Range<u32>,
+    world_skins: Range<u32>,
+    world_blocks_translucent: Range<u32>,
+    held_opaque: Range<u32>,
+    held_translucent: Range<u32>,
 }
 
 impl ModelPass {
@@ -107,45 +108,64 @@ impl ModelPass {
         models: Arc<ItemModels>,
         figures: Figures,
     ) -> Self {
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("models"),
-            layout: Some(layout),
-            vertex: wgpu::VertexState {
-                module: shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<ItemVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x3, 1 => Float32x2, 2 => Float32x3, 3 => Float32x2, 4 => Float32, 5 => Uint32
-                    ],
-                })],
-            },
-            // Sprites are seen from both sides; models are small, so culling saves little.
-            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: super::DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(format.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        let capacity = 4096;
-        Self { pipeline, models, figures, buffer: vertex_buffer(device, capacity), capacity, world: 0..0, held: 0..0 }
+        let make_pipeline = |label: &str, fs: &str, blend: Option<wgpu::BlendState>, depth_write: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<ItemVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x3, 1 => Float32x2, 2 => Float32x3, 3 => Float32x2, 4 => Float32, 5 => Uint32
+                        ],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: super::DEPTH_FORMAT,
+                    depth_write_enabled: Some(depth_write),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        Self {
+            block_opaque: make_pipeline("models_block", "fs_block", None, true),
+            block_translucent: make_pipeline(
+                "models_block_translucent",
+                "fs_block_translucent",
+                Some(wgpu::BlendState::ALPHA_BLENDING),
+                false,
+            ),
+            skin_opaque: make_pipeline("models_skin", "fs_skin", None, true),
+            models,
+            figures,
+            buffer: DynamicBuffer::new(device, "item vertices", wgpu::BufferUsages::VERTEX, 4096),
+            skins_tmp: Vec::new(),
+            translucent_tmp: Vec::new(),
+            world_blocks_opaque: 0..0,
+            world_skins: 0..0,
+            world_blocks_translucent: 0..0,
+            held_opaque: 0..0,
+            held_translucent: 0..0,
+        }
     }
 
-    /// Builds this frame's vertices.
+    /// Builds this frame's vertices, partitioned by texture array and blend mode.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -154,16 +174,20 @@ impl ModelPass {
         camera: &Camera,
         scene: &Scene,
     ) {
-        let mut vertices = Vec::new();
+        self.buffer.clear();
+        self.skins_tmp.clear();
+        self.translucent_tmp.clear();
+
         let shape = world.shape();
         let seconds = (scene.clock / TICKS_PER_SECOND as f64) as f32;
         for (_, item) in &scene.items {
             let pos = item.pos();
-            let rel = DVec3::new(shape.delta_x_f64(camera.pos.x, pos.x), pos.y - camera.pos.y, pos.z - camera.pos.z);
+            let rel = camera_relative_dvec3(shape, camera.pos, pos);
             if rel.length_squared() > LOOSE_VIEW_DISTANCE * LOOSE_VIEW_DISTANCE {
                 continue;
             }
-            let size = match self.models.get(item.stack().item) {
+            let model = self.models.get(item.stack().item);
+            let size = match model {
                 ItemModel::Cube { .. } => LOOSE_BLOCK_SIZE,
                 ItemModel::Sprite { .. } => LOOSE_SPRITE_SIZE,
             };
@@ -173,104 +197,151 @@ impl ModelPass {
             let bob = LOOSE_BOB_HEIGHT * (0.5 + 0.5 * (seconds * LOOSE_BOB_RATE * TAU + phase).sin());
             let center = rel.as_vec3() + Vec3::Z * (size / 2.0 + bob);
             let light = Lighting::at(world, pos + DVec3::Z * ITEM_HALF_SIZE);
-            self.push_model(&mut vertices, item.stack().item, Mat3::from_quat(spin) * size, center, light);
+            let quads = self.models.quads(item.stack().item);
+            let linear = Mat3::from_quat(spin) * size;
+            if model.is_translucent() {
+                push_quads_vec(&mut self.translucent_tmp, quads, linear, center, light);
+            } else {
+                push_quads_buf(&mut self.buffer, quads, linear, center, light);
+            }
         }
-        self.push_figures(&mut vertices, world, camera, scene);
-        let world_end = vertices.len() as u32;
+        self.push_figures(world, camera, scene);
+
+        let opaque_end = self.buffer.len() as u32;
+        self.world_blocks_opaque = 0..opaque_end;
+
+        let skins_start = self.buffer.len() as u32;
+        self.buffer.extend(self.skins_tmp.iter().copied());
+        self.world_skins = skins_start..self.buffer.len() as u32;
+
+        let trans_start = self.buffer.len() as u32;
+        self.buffer.extend(self.translucent_tmp.iter().copied());
+        self.world_blocks_translucent = trans_start..self.buffer.len() as u32;
+
+        self.held_opaque = 0..0;
+        self.held_translucent = 0..0;
         if let Some(held) = scene.held {
-            let (transform, offset) = held_transform(camera, self.models.get(held.item), held.swing);
+            let model = self.models.get(held.item);
+            let (transform, offset) = held_transform(camera, model, held.swing);
             let light = Lighting::at(world, camera.pos);
-            self.push_model(&mut vertices, held.item, transform, offset, light);
+            let start = self.buffer.len() as u32;
+            push_quads_buf(&mut self.buffer, self.models.quads(held.item), transform, offset, light);
+            let range = start..self.buffer.len() as u32;
+            if model.is_translucent() {
+                self.held_translucent = range;
+            } else {
+                self.held_opaque = range;
+            }
         }
-        self.world = 0..world_end;
-        self.held = world_end..vertices.len() as u32;
-        if vertices.len() > self.capacity {
-            self.capacity = vertices.len().next_power_of_two();
-            self.buffer = vertex_buffer(device, self.capacity);
-        }
-        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&vertices));
+
+        self.buffer.upload(device, queue);
     }
 
     /// Other players, and what they hold.
-    fn push_figures(&mut self, out: &mut Vec<ItemVertex>, world: &World, camera: &Camera, scene: &Scene) {
+    fn push_figures(&mut self, world: &World, camera: &Camera, scene: &Scene) {
         let shape = world.shape();
         let seconds = scene.clock / TICKS_PER_SECOND as f64;
         self.figures.retain(|id| scene.players.iter().any(|(p, _)| *p == id));
         for (id, appearance) in &scene.players {
             let feet = appearance.pose.feet;
-            let rel = DVec3::new(shape.delta_x_f64(camera.pos.x, feet.x), feet.y - camera.pos.y, feet.z - camera.pos.z);
+            let rel = camera_relative_dvec3(shape, camera.pos, feet);
             if rel.length_squared() > FIGURE_VIEW_DISTANCE * FIGURE_VIEW_DISTANCE {
                 continue;
             }
             let light = Lighting::at(world, feet + DVec3::Z * (PLAYER_HEIGHT / 2.0));
             let (parts, hand) = self.figures.pose(*id, appearance, camera.pos, seconds, shape);
             for part in parts {
-                push_quads(out, part.quads, part.linear, part.offset, light);
+                push_quads_vec(&mut self.skins_tmp, part.quads, part.linear, part.offset, light);
             }
             if let Some(item) = appearance.held {
-                let (linear, offset) = self.held_by_figure(item, &hand);
-                self.push_model(out, item, linear, offset, light);
+                let model = self.models.get(item);
+                let (linear, offset) = held_by_figure(model, &hand);
+                let quads = self.models.quads(item);
+                if model.is_translucent() {
+                    push_quads_vec(&mut self.translucent_tmp, quads, linear, offset, light);
+                } else {
+                    push_quads_buf(&mut self.buffer, quads, linear, offset, light);
+                }
             }
         }
     }
 
-    /// Where an item in a figure's hand is: its linear transform and position.
-    fn held_by_figure(&self, item: ItemId, hand: &Hand) -> (Mat3, Vec3) {
-        match self.models.get(item) {
-            ItemModel::Cube { .. } => (hand.rotation * FIGURE_HELD_BLOCK_SIZE, hand.pos),
-            ItemModel::Sprite { .. } => {
-                // Edge-on to the front, pointing out from the hand.
-                let turn = hand.rotation
-                    * Mat3::from_rotation_x(-FIGURE_HELD_SPRITE_TILT)
-                    * Mat3::from_rotation_z(std::f32::consts::FRAC_PI_2);
-                let up = turn * Vec3::Z;
-                let size = FIGURE_HELD_SPRITE_SIZE;
-                (turn * size, hand.pos + up * size * FIGURE_HELD_SPRITE_GRIP)
-            }
-        }
+    /// Draws opaque/cutout models in the world (loose items, player figures, held opaque items).
+    pub fn draw_world_opaque<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        self.draw_range(pass, &self.block_opaque, self.world_blocks_opaque.clone());
+        self.draw_range(pass, &self.skin_opaque, self.world_skins.clone());
     }
 
-    /// An item's model, transformed by `linear` and moved to `offset` (camera-relative).
-    fn push_model(&self, out: &mut Vec<ItemVertex>, item: ItemId, linear: Mat3, offset: Vec3, light: Lighting) {
-        push_quads(out, self.models.quads(item), linear, offset, light);
-    }
-
-    /// Draws the models in the world (in the main pass, with the terrain).
-    pub fn draw_world<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
-        self.draw(pass, self.world.clone());
+    /// Draws translucent models in the world (after translucent terrain).
+    pub fn draw_world_translucent<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        self.draw_range(pass, &self.block_translucent, self.world_blocks_translucent.clone());
     }
 
     /// Draws the held item (in its own pass, over everything, with a cleared depth buffer).
     pub fn draw_held<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
-        self.draw(pass, self.held.clone());
+        self.draw_range(pass, &self.block_opaque, self.held_opaque.clone());
+        self.draw_range(pass, &self.block_translucent, self.held_translucent.clone());
     }
 
-    fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, range: Range<u32>) {
+    fn draw_range<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        pipeline: &'a wgpu::RenderPipeline,
+        range: Range<u32>,
+    ) {
         if range.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
-        pass.set_vertex_buffer(0, self.buffer.slice(..));
+        pass.set_pipeline(pipeline);
+        pass.set_vertex_buffer(0, self.buffer.slice());
         pass.draw(range, 0..1);
     }
 }
 
-/// Two triangles per quad, transformed by `linear` and moved to `offset` (camera-relative).
-fn push_quads(out: &mut Vec<ItemVertex>, quads: &[ModelQuad], linear: Mat3, offset: Vec3, light: Lighting) {
+/// Where an item in a figure's hand is: its linear transform and position.
+fn held_by_figure(model: ItemModel, hand: &Hand) -> (Mat3, Vec3) {
+    match model {
+        ItemModel::Cube { .. } => (hand.rotation * FIGURE_HELD_BLOCK_SIZE, hand.pos),
+        ItemModel::Sprite { .. } => {
+            // Edge-on to the front, pointing out from the hand.
+            let turn = hand.rotation
+                * Mat3::from_rotation_x(-FIGURE_HELD_SPRITE_TILT)
+                * Mat3::from_rotation_z(std::f32::consts::FRAC_PI_2);
+            let up = turn * Vec3::Z;
+            let size = FIGURE_HELD_SPRITE_SIZE;
+            (turn * size, hand.pos + up * size * FIGURE_HELD_SPRITE_GRIP)
+        }
+    }
+}
+
+fn emit_quad(quad: &ModelQuad, linear: Mat3, offset: Vec3, light: Lighting) -> [ItemVertex; 6] {
+    let normal = (linear * quad.normal).normalize();
+    let vertex = |c: usize| ItemVertex {
+        pos: (linear * quad.corners[c] + offset).to_array(),
+        uv: quad.uvs[c].to_array(),
+        normal: normal.to_array(),
+        levels: light.levels,
+        water_depth: light.water_depth,
+        layer: quad.layer as u32,
+    };
+    [0, 1, 2, 2, 3, 0].map(vertex)
+}
+
+fn push_quads_vec(out: &mut Vec<ItemVertex>, quads: &[ModelQuad], linear: Mat3, offset: Vec3, light: Lighting) {
     for quad in quads {
-        let normal = (linear * quad.normal).normalize();
-        let vertex = |c: usize| ItemVertex {
-            pos: (linear * quad.corners[c] + offset).to_array(),
-            uv: quad.uvs[c].to_array(),
-            normal: normal.to_array(),
-            levels: light.levels,
-            water_depth: light.water_depth,
-            layer: match quad.atlas {
-                Atlas::Blocks => quad.layer as u32,
-                Atlas::Skins => quad.layer as u32 | SKIN_LAYER,
-            },
-        };
-        out.extend([0, 1, 2, 2, 3, 0].map(vertex));
+        out.extend(emit_quad(quad, linear, offset, light));
+    }
+}
+
+fn push_quads_buf(
+    out: &mut DynamicBuffer<ItemVertex>,
+    quads: &[ModelQuad],
+    linear: Mat3,
+    offset: Vec3,
+    light: Lighting,
+) {
+    for quad in quads {
+        out.extend(emit_quad(quad, linear, offset, light));
     }
 }
 
@@ -279,7 +350,7 @@ fn push_quads(out: &mut Vec<ItemVertex>, quads: &[ModelQuad], linear: Mat3, offs
 struct Lighting {
     /// Sky and block light (0–1).
     levels: [f32; 2],
-    /// Depth below a liquid's surface (blocks), or -1 out of liquids.
+    /// Depth below an open liquid surface (blocks), [`WATER_ROOFED_DEPTH`] if roofed, or -1 if dry.
     water_depth: f32,
 }
 
@@ -289,13 +360,10 @@ impl Lighting {
         let packed = world.light(cell);
         let max = MAX_LIGHT as f32;
         let levels = [(packed >> 8) as f32 / max, (packed & 0xFF) as f32 / max];
-        let blocks = world.blocks();
-        let is_liquid = |p: BlockPos| world.block_at(p).is_some_and(|s| blocks.is_liquid(s));
-        let water_depth = if is_liquid(cell) {
-            let surface = (1..=MAX_WATER_SEARCH).map(|dz| cell.offset(0, 0, dz)).find(|&p| !is_liquid(p));
-            surface.map_or(MAX_WATER_SEARCH as f64, |p| p.z as f64 - pos.z) as f32
-        } else {
-            -1.0
+        let water_depth = match water_surface_above(world, pos, MAX_SURFACE_SEARCH) {
+            None => -1.0,
+            Some((Some(depth), _, _)) => depth.min(WATER_ROOFED_DEPTH - 1.0),
+            Some((None, _, _)) => WATER_ROOFED_DEPTH,
         };
         Self { levels, water_depth }
     }
@@ -320,13 +388,4 @@ fn held_transform(camera: &Camera, model: ItemModel, swing: Option<f32>) -> (Mat
     let swing_rotation = Mat3::from_rotation_x(-SWING_ANGLE * dip);
     let offset = HELD_OFFSET - Vec3::Z * SWING_DROP * dip;
     (view * swing_rotation * local, view * offset)
-}
-
-fn vertex_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("item vertices"),
-        size: (capacity * std::mem::size_of::<ItemVertex>()) as u64,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
 }

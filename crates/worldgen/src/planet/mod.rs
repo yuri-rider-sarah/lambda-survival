@@ -32,7 +32,7 @@ mod tectonics;
 pub use cell::{Cell, Ores, Rock, Soil};
 pub use codec::PlanetError;
 pub use course::{COURSE_PIECES, Course, MAX_CHANNEL_WIDTH};
-pub(crate) use course::{COURSE_READS, courses};
+pub(crate) use course::{COURSE_READS, MOUTH_REACH, courses};
 
 use crate::GenParams;
 use climate::Climate;
@@ -70,9 +70,9 @@ impl Planet {
     fn from_layers(shape: WorldShape, layers: Layers) -> Result<Self, PlanetError> {
         let grid = planet_grid(shape)?;
         let climate_grid = Grid::covering(shape, climate::CLIMATE_CELL);
-        if !layers.have_len(grid.len(), climate_grid.len()) {
-            return Err(PlanetError::Corrupt("wrong grid size".into()));
-        }
+        layers
+            .validate(grid.len(), climate_grid.h, climate_grid.len())
+            .map_err(|msg| PlanetError::Corrupt(msg.into()))?;
         Ok(Planet { shape, grid, climate: layers.climate(climate_grid), layers })
     }
 

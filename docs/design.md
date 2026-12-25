@@ -42,8 +42,8 @@ Pillars:
   logistical challenge, so vehicle speeds and carrying capacity must stay modest.
 - **Equal-area latitude:** `sin(latitude) = y / y_max` (a Lambert cylindrical projection). Each
   climate band covers the share of the world it would on a sphere; the polar regions beyond
-  ±66.5° take about 8%.
-- Planned later: local time from longitude (sun position depends on x), seasons from latitude.
+  ±66.5° take about 8%. Local time of day depends on longitude (X), and seasons follow axial
+  tilt and latitude (§9).
 
 ### Coordinate conventions
 
@@ -103,7 +103,7 @@ Target platforms: Linux and Windows.
   owning a contiguous state range. The on-disk name of a state is `id[prop=value,...]`.
 - `aliases` on a block definition let it be renamed without breaking saves.
 - Hot per-state data (opaque, solid, render layer, light emission and absorption) is packed
-  into 4 bytes per state in a flat array, for meshing and lighting performance.
+  into 6 bytes per state in a flat array, for meshing and lighting performance.
 - **Render layers:** `Solid` (opaque), `Cutout` (fully transparent pixels: leaves, glass,
   plants) and `Translucent` (blended: water, ice). Non-opaque blocks default to `Cutout`.
 - `light_absorption` (0–15, in steps of 1/16) dims light passing through a non-opaque block
@@ -131,10 +131,13 @@ Target platforms: Linux and Windows.
 
 ```
 <world>/
-  world.ron      # WorldMeta: format version, seed, shape, generator version, game time
-  planet.bin     # the planet simulation's result (§7): versioned, frozen once created
-  chunks.redb    # store (redb, ACID, pure Rust): table `chunks`, key = (chunk x, chunk y);
-                 # table `players`, key = player name
+  world.ron        # WorldMeta: format version, seed, shape, generator version, game time
+  planet.bin       # the planet simulation's result (§7): versioned raw binary + LZ4, frozen once created
+  chunks.redb      # store (redb, ACID, pure Rust): table `chunks`, key = (chunk x, chunk y);
+                   # table `players`, key = player name; table `state`, key = 0 (`WorldStateRecord`:
+                   # game time and loose items, committed atomically with chunks and players)
+  server_cert.der  # persistent self-signed QUIC certificate & key (dedicated server only)
+  server_key.der
 ```
 
 - Chunk blob = `u16 data version (LE)` + LZ4-compressed postcard-encoded `ChunkRecord`.
@@ -456,9 +459,11 @@ stepped down the slope. The hydrology milestone (§13) makes the water real:
   - The light engine is the single source of brightness: the renderer only adds colour and
     direction (faces, the sun), so gameplay and what's drawn agree.
   - Block changes update light incrementally (removal, then refill).
-  - A loaded column is usable at once but **lit** later: lighting takes about 3 ms per column,
-    so columns are lit oldest first within a budget of 4 ms per tick. Light crosses column
-    borders between lit columns; a newly lit column pulls light in from its lit neighbours.
+  - A loaded column is usable at once, with its internal sky and block light precomputed on
+    the background I/O worker threads. Integrating border light with its lit neighbours runs
+    deterministically on the tick thread (`LIGHTS_PER_TICK` columns per tick) so lighting
+    doesn't depend on wall-clock speed. Light crosses column borders bidirectionally between
+    lit columns.
 - **Background I/O** (`io` module):
   - A worker pool loads chunks from the store, or generates them if they're missing.
     Generator panics are caught.
@@ -517,11 +522,11 @@ stepped down the slope. The hydrology milestone (§13) makes the water real:
   vertically of their box, 2 s after it was thrown, at the end of the player's own tick (so a
   client predicts it in step with the player's movement); several in reach go in order of id.
   They despawn after 5 minutes. Both times are server ticks in the item's state.
-- **Saving players:** every save writes every player in the game, in the same transaction as
-  the chunks (autosave, unloading, a player leaving, shutdown). Saved chunks and inventories
-  therefore always agree: an item is never both in the world and in an inventory, or in
-  neither.
-- Not saved yet: loose items are lost when the engine stops.
+- **Saving players and world state:** every save writes every player in the game plus the
+  world state (`game_time` and loose items, by item name) in the same database transaction as
+  the dirty chunks (autosave, unloading dirty chunks, a player leaving, shutdown). Saved
+  chunks, inventories, and loose items therefore always agree: an item is never both in the
+  world and in an inventory, or lost on restart. `world.ron` is updated on clean shutdown.
 
 ## 9. Client
 
@@ -531,25 +536,34 @@ stepped down the slope. The hydrology milestone (§13) makes the water real:
   interpolated between the last two ticks, so movement looks smooth at any frame rate. The
   changes the ticks return go to the renderer.
 - **Meshing:**
-  - Driven by the engine's changes: changed sections, water below changed blocks, and columns
-    that became meshable.
+  - Driven by the engine's changes with a two-tier priority queue: direct block edits jump
+    ahead of bulk chunk streaming. Uniform-air sections skip padded snapshots entirely.
   - A section is meshed only when its column and all 8 neighbouring columns are lit.
     Each column is marked exactly once, when it becomes meshable.
-  - The main thread copies a padded 34³ snapshot (block and light). Worker threads build
-    quads with per-vertex smooth lighting and ambient occlusion.
-  - Vertices are packed into 8 bytes. Each records how far below a liquid surface it is
-    (counting the liquid stacked above, up to 62 blocks, including above the section), so a
-    block change above water remeshes the water's sections below it.
+  - The main thread copies a padded 34³ snapshot (block and light; liquid depth scans run only
+    when liquid is present). Worker threads build quads with per-vertex smooth lighting and
+    ambient occlusion.
+  - Vertices are packed into 8 bytes. Each records how far below an open liquid surface it is
+    (1–62 for 0–61 blocks deep, 63 for roofed underwater surfaces, 0 outside liquids), so
+    roofed underwater caves never receive direct sunlight, and block edits affecting liquid or
+    opacity remesh the water column below them.
 - **Rendering** (wgpu):
   - **Principle:** where it's reasonable, visuals simulate the real physics (light transport,
     optics) with simple models, rather than hand-tuned looks. Constants are physical quantities
     (optical depths, absorption coefficients, refractive indices) near real values, and the
     look follows from them. Examples: sunlight and sky below, and the view under water.
-  - Block textures live in a 16×16 texture array with mipmaps (no atlas bleeding).
-  - Terrain is drawn per section with a camera-relative origin, so the X wrap is invisible.
+  - Block textures live in a 16×16 texture array with gamma-correct (sRGB↔linear) mipmaps and
+    alpha-coverage preservation for binary cutout textures (no atlas bleeding or vanishing
+    distant foliage).
+  - Terrain vertices are sub-allocated into per-layer GPU vertex arenas with a lazily growing
+    shared quad index buffer, drawn per section with a camera-relative origin so the X wrap is
+    invisible. Sections are culled against 5 frustum planes (including near) and the horizontal
+    view distance.
   - Depth is reversed with an infinite far plane.
-  - Each frame draws the sky first, then the solid, cutout and translucent passes
-    (translucent back to front).
+  - Each frame draws opaque terrain and models first (with breaking cracks on opaque blocks),
+    then the sky at reversed-Z infinity (`z = 0`, `Equal` depth test, so early-Z skips occluded
+    sky pixels), then translucent terrain and models (back to front) and the selection outline,
+    followed by the held item and the 2D UI.
   - Fog uses horizontal distance. It ends at the view distance and is at most 4 chunks deep.
 - **View vs load radius:** the view radius is the distance actually rendered. The player's
   load radius is `view radius + LOAD_MARGIN` (3) chunks. Meshing a column needs its 8
@@ -700,8 +714,9 @@ stepped down the slope. The hydrology milestone (§13) makes the water real:
   - Textures are hand-written pixel art (palette + 16 rows of characters) in
     `assets/textures/src/*.txt`, converted to PNGs by `tools/pixelart.py`. Edit the text
     source, or replace a PNG directly and remove its source entry.
-- Known cost: lighting a new column takes about 3 ms on the main thread (time-budgeted per
-  tick, §8). Move it to workers if loading becomes a bottleneck.
+- Local column lighting runs on background `WorldIo` worker threads; only border stitching
+  across newly lit neighbours runs on the tick thread (capped at `LIGHTS_PER_TICK` columns per
+  tick for determinism, §8).
 
 ## 10. Player actions: inventory, breaking and placing
 
@@ -982,27 +997,33 @@ else can predict.
   `Engine` with players whose `Control` is `Remote`, and `playback`) and the client's
   (`remote::Remote`, driving a `Replica`). The client's `session` picks single-player or a
   server.
-- **Messages** (postcard): the client sends `Hello` (protocol version, content fingerprint,
-  name, load radius), then `Input` messages, one per tick, each a list of `InputEvent`s in the
-  order they happened: `Tick(controls)` (the client simulated its next tick with these),
-  `Same` (the next tick, with unchanged controls), `Skip(n)` (its clock skipped n ticks) and
-  `Action { seq, action }`. Ticks are numbered implicitly, from the server tick in the
-  welcome; an action's place in the list says which tick it followed. The server answers
-  `Welcome` (world shape, server tick, the player as saved) or `Refused`, then sends one
-  `Update` per tick: columns (in the save format, which names its blocks), unloaded columns,
-  block changes, the inventory if it changed, entity changes, the rejected actions, the last
-  action processed, and how far the client's ticks have been played back (`Played`: the
-  client tick, the server tick it was played at, how long it waited there, and
-  the player's `PlayerState` there, if it changed since last sent).
+- **Messages** (postcard): on QUIC, the control stream begins with an unversioned 8-byte wire
+  header (`LSUR` + `PROTOCOL_VERSION`) and ALPN (`lambda-survival/1`) so version mismatches
+  always produce a clean refusal even if message schemas change. After that, the client sends
+  `Hello` (protocol version, content fingerprint, name, load radius), then `Input` messages
+  (one per tick: `Tick(controls)`, `Same`, `Skip(n)`, `Action { seq, action }`),
+  `ReceivedColumns` acknowledgements for chunks received on the bulk stream, and `Bye` on clean
+  disconnect. Ticks are numbered implicitly from the server tick in the welcome; an action's
+  place in the list says which tick it followed. The server answers `Welcome` (world shape,
+  server tick, runtime `WelcomePlayer` state and inventory) or `Refused`, sends `Kicked` on
+  post-join disconnect/shutdown, sends one `Update` per tick on the high-priority control
+  stream (unloaded columns, block changes, `InventoryDelta` for changed slots/selection/cursor,
+  entity changes, rejected actions, last acknowledged action, `Played`, and other players), and
+  streams new chunk columns (`BulkColumn`, compact runtime-id binary + bounded LZ4, no save-file
+  names or modified masks) over a separate lower-priority unidirectional bulk stream so chunk
+  transfers never block tick updates.
 - **Protocol version:** released versions count up from 1; between releases, every commit
   that changes the messages picks a new number from 2³¹ up (development builds), so builds
   from different commits refuse each other instead of misreading messages.
-- **Content check:** `Content::fingerprint` (FNV-1a of the content sources) must match.
+- **Content check:** `Content::fingerprint` (canonical hash of the parsed block and item
+  registries, independent of RON comments and whitespace) must match.
 - **Server:** before each tick, `Host::receive` plays back each client's next tick and the
-  actions after it, and `Host::send` reports that tick after it: an update's tick is the one
-  everything in it happened in (playback, acknowledgements; states are as of its end), so an
-  action's server tick is its acknowledging update's. Columns: at most 16 per tick per
-  client, none while more than 1 MB waits to be sent to it. Entities' states go out at once
+  actions after it, and `Host::send` reports `changes.tick` after it: an update's tick is the
+  one everything in it happened in (playback, acknowledgements; states are as of its end), so
+  an action's server tick is its acknowledging update's. Columns are encoded once per tick and
+  shared across clients, dispatched up to 16 columns / 512 KiB per tick per client (with at
+  most 64 in flight and none while > 1 MB is backlogged); block edits to in-flight columns are
+  buffered and flushed as soon as `ReceivedColumns` arrives. Entities' states go out at once
   when new to the client, otherwise every 6 ticks (10 Hz, spread over the ticks by id) if
   they changed since last sent.
 - **Client:** the replica records each accepted action's block changes and provisional items
@@ -1104,9 +1125,12 @@ else can predict.
   server's does: if it falls more than 3 ticks behind (a stall, or ticks dropped to catch up)
   it skips ahead, telling the server (`Skip`), so the lead stays put. Animations run on this
   steady clock, not on the game time (which follows the lead estimate).
-- **Transport:** QUIC via `quinn` on a Tokio thread; one bidirectional stream (frames: `u32`
-  length + message). No datagrams. The server makes a self-signed certificate at start and
-  clients accept any: encrypted, but the server isn't authenticated. Port 24600 by default.
+- **Transport:** QUIC via `quinn` on a single-threaded Tokio runtime; one high-priority
+  bidirectional control stream and one lower-priority server→client unidirectional bulk stream
+  (frames: `u32` length + message, read incrementally with asymmetric size limits and bounded
+  queues). No datagrams. The server persists its self-signed certificate and key in the world
+  directory and both sides log its fingerprint. Binds dual-stack `[::]:24600` (falling back to
+  IPv4) by default.
 - **Links** can delay what they send and receive (`--simulate-latency`, or one direction with
   `--simulate-upload-latency`/`--simulate-download-latency`; the multiplayer tests run over
   in-memory links with 50 ms each way). The delay can change over time (`net::latency`):

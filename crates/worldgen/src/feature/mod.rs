@@ -18,7 +18,7 @@ mod tree;
 
 use crate::PlayerBlocks;
 use crate::generator::Palette;
-use crate::model::Model;
+use crate::model::Area;
 use crate::rng::{Rng, Stream};
 use lambda_world::coords::{CHUNK_SIZE, MAX_Z, MIN_Z};
 use lambda_world::{BlockPos, BlockState, ChunkColumn, LocalPos};
@@ -35,9 +35,9 @@ pub(crate) trait Feature: Send + Sync {
     /// the chunk size.
     fn reach(&self) -> i32;
 
-    /// Plans the feature of the cell whose minimum corner is `(x, y)` (canonical), if it has
-    /// one. Positions in the plan are canonical in X.
-    fn plan(&self, model: &Model, palette: &Palette, x: i32, y: i32, rng: &mut Rng) -> Option<Plan>;
+    /// Plans the feature of the cell whose minimum corner is `(x, y)` (in the frame of `area`),
+    /// if it has one. Positions in the plan are canonical in X.
+    fn plan(&self, area: &Area<'_>, palette: &Palette, x: i32, y: i32, rng: &mut Rng) -> Option<Plan>;
 }
 
 /// What a planned feature needs from the blocks under it.
@@ -76,35 +76,51 @@ pub(crate) fn all(seed: u64) -> Vec<Placer> {
     vec![Placer::new(seed, Box::new(tree::Tree))]
 }
 
-/// Places every feature reaching into `col`.
+/// Maximum horizontal margin (in blocks) any placer's cells can read beyond a chunk's edge.
+pub(crate) fn max_margin(placers: &[Placer]) -> i32 {
+    placers.iter().map(|p| p.feature.reach() + p.feature.cell_size()).max().unwrap_or(0)
+}
+
+/// Places every feature reaching into `col`, reading the terrain model from `area` (which must
+/// cover `col` expanded by [`max_margin`]).
 pub(crate) fn place(
     col: &mut ChunkColumn,
     placers: &[Placer],
-    model: &Model,
+    area: &Area<'_>,
     palette: &Palette,
     player: &dyn PlayerBlocks,
 ) {
-    let shape = model.params().shape;
+    let shape = area.params().shape;
     let origin = col.pos().origin(0);
     for placer in placers {
         let (cell, reach) = (placer.feature.cell_size(), placer.feature.reach());
         let cells_around = shape.circumference_blocks() / cell;
-        let range = |o: i32| (o - reach).div_euclid(cell)..=(o + CHUNK_SIZE - 1 + reach).div_euclid(cell);
-        // Canonical cell coordinates, in a fixed order so that overlapping features resolve
-        // the same way in every chunk (also across the seam).
+        let min_cy = shape.min_block_y().div_euclid(cell);
+        let max_cy = (shape.max_block_y() - 1).div_euclid(cell);
+        let x_range = (origin.x - reach).div_euclid(cell)..=(origin.x + CHUNK_SIZE - 1 + reach).div_euclid(cell);
+        let y_range = ((origin.y - reach).div_euclid(cell).max(min_cy))
+            ..=((origin.y + CHUNK_SIZE - 1 + reach).div_euclid(cell).min(max_cy));
+        // Canonical cell coordinates, deduplicated and in a fixed order so that overlapping
+        // features resolve identically in every chunk (even across the seam on small worlds).
         let mut cells: Vec<(i32, i32)> =
-            range(origin.y).flat_map(|cy| range(origin.x).map(move |cx| (cy, cx.rem_euclid(cells_around)))).collect();
+            y_range.flat_map(|cy| x_range.clone().map(move |cx| (cy, cx.rem_euclid(cells_around)))).collect();
         cells.sort_unstable();
+        cells.dedup();
         for (cy, cx) in cells {
-            let (x, y) = (cx * cell, cy * cell);
+            // Map canonical cell X into the unwrapped frame around `origin.x` used by `area`.
+            let dx_block = shape.delta_block_x(origin.x, cx * cell);
+            let (x, y) = (origin.x + dx_block, cy * cell);
             let mut rng = placer.stream.rng2(cx as i64, cy as i64);
-            let Some(plan) = placer.feature.plan(model, palette, x, y, &mut rng) else { continue };
+            let Some(plan) = placer.feature.plan(area, palette, x, y, &mut rng) else { continue };
             debug_assert!(
-                plan.blocks.iter().all(|(p, _)| {
-                    let dx = shape.delta_block_x(x, p.x);
-                    (-reach..cell + reach).contains(&dx) && (y - reach..y + cell + reach).contains(&p.y)
+                plan.blocks.iter().map(|(p, _)| *p).chain(plan.supports.iter().map(|(p, _)| *p)).all(|p| {
+                    let canonical_x = shape.wrap_block_x(p.x);
+                    let dx = shape.delta_block_x(cx * cell, p.x);
+                    p.x == canonical_x
+                        && (-reach..cell + reach).contains(&dx)
+                        && (y - reach..y + cell + reach).contains(&p.y)
                 }),
-                "{} reaches beyond its limit",
+                "{} reaches beyond its limit or emitted non-canonical X",
                 placer.feature.id()
             );
             if !fits(&plan, palette, player) {

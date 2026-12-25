@@ -9,6 +9,7 @@
 //! - `playback`: the server playing back a client's inputs.
 //! - [`remote`]: the client's side: a [`lambda_engine::Replica`] kept in step with the server.
 
+pub mod chunk_codec;
 pub mod host;
 pub mod latency;
 pub mod link;

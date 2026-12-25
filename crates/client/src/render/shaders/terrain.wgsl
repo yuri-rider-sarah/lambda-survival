@@ -11,8 +11,10 @@ const PLANT_SUN: f32 = 0.6;
 const AO_MIN: f32 = 0.55;
 const AO_STEP: f32 = 0.15;
 // Outward normals of the faces (plants, index 6, take sunlight from any direction at a fixed
-// fraction instead: see PLANT_SUN).
-const NORMALS: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
+// fraction instead: see PLANT_SUN). Module-scope private arrays avoid per-vertex stack copies.
+var<private> FACE_SHADE_LUT: array<f32, 7> = FACE_SHADE;
+var<private> SKY_DOME_LUT: array<f32, 7> = SKY_DOME;
+var<private> NORMALS_LUT: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
     vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(-1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0),
     vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 0.0, -1.0),
 );
@@ -44,9 +46,6 @@ fn vs_main(@location(0) data: vec2<u32>, @location(1) origin: vec3<f32>) -> Vert
         uv = vec2<f32>(1.0 - uv.y, uv.x);
     }
 
-    var face_shade = FACE_SHADE;
-    var sky_dome = SKY_DOME;
-    var normals = NORMALS;
     let sky = f32((w1 >> 12u) & 255u) / 255.0;
     let block = f32((w1 >> 20u) & 255u) / 255.0;
     let ao = AO_MIN + AO_STEP * f32((w1 >> 28u) & 3u);
@@ -54,9 +53,9 @@ fn vs_main(@location(0) data: vec2<u32>, @location(1) origin: vec3<f32>) -> Vert
     let water_depth = f32(water) - 1.0;
     var facing_sun = PLANT_SUN;
     if face < 6u {
-        facing_sun = max(dot(normals[face], sun_direction(water > 0u)), 0.0);
+        facing_sun = max(dot(NORMALS_LUT[face], sun_direction(water > 0u)), 0.0);
     }
-    let light = illumination(sky, block, sky_dome[face], face_shade[face], facing_sun, water_depth) * ao;
+    let light = illumination(sky, block, SKY_DOME_LUT[face], FACE_SHADE_LUT[face], facing_sun, water_depth) * ao;
 
     let pos = origin + local;
     var out: VertexOut;

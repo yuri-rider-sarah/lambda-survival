@@ -9,6 +9,7 @@
 const KIND_COLOR: u32 = 0u;
 const KIND_TEXTURE: u32 = 1u;
 const KIND_TEXT: u32 = 2u;
+const KIND_TRANSLUCENT_TEXTURE: u32 = 3u;
 // Icon pixels with alpha below this are left out, as in the world.
 const ICON_CUTOUT: f32 = 0.5;
 
@@ -47,6 +48,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             discard;
         }
         return vec4<f32>(c.rgb * in.color.rgb, in.color.a);
+    }
+    if in.kind == KIND_TRANSLUCENT_TEXTURE {
+        let c = textureSampleLevel(textures, ui_sampler, in.uv, in.layer, 0.0);
+        return vec4<f32>(c.rgb * in.color.rgb, c.a * in.color.a);
     }
     if in.kind == KIND_TEXT {
         let coverage = textureSampleLevel(font, ui_sampler, in.uv, 0.0).a;

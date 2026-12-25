@@ -63,7 +63,7 @@ impl Column {
             Water::Sea => return cover(M::Sand),
             Water::Lake => return cover(M::Clay),
             Water::River => return cover(M::Gravel),
-            Water::None if self.beach => return cover(M::Sand),
+            Water::None if self.beach && self.steepness <= BARE_SLOPE as f32 => return cover(M::Sand),
             Water::None => {}
         }
         let mantle = match self.soil {

@@ -6,10 +6,10 @@ license.workspace = true
 
 [dependencies]
 lambda_world.workspace = true
-lambda_save.workspace = true
 lambda_engine.workspace = true
 serde.workspace = true
 postcard.workspace = true
+lz4_flex.workspace = true
 log.workspace = true
 anyhow.workspace = true
 crossbeam-channel.workspace = true
@@ -18,8 +18,9 @@ thiserror.workspace = true
 quinn = "0.11"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rcgen = "0.13"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 
 [dev-dependencies]
 glam.workspace = true
+lambda_save.workspace = true
 lambda_worldgen.workspace = true

@@ -22,12 +22,25 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 const MOUSE_SENSITIVITY: f32 = 0.0025;
 /// Initial window size, in logical pixels.
 const WINDOW_SIZE: (u32, u32) = (1280, 720);
+/// Trackpad pixel-scroll distance per hotbar step.
+const PIXEL_SCROLL_STEP: f64 = 24.0;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum InputMode {
+    /// Mouse captured for looking, breaking, and placing.
+    Playing,
+    /// Mouse released (e.g. Escape pressed or focus lost); left-click recaptures.
+    Released,
+    /// Inventory screen open; mouse moves stacks, gameplay keys are ignored.
+    Inventory,
+}
 
 struct Running {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     renderer: Renderer,
+    minimized: bool,
 }
 
 struct App {
@@ -35,11 +48,11 @@ struct App {
     view_distance: f32,
     running: Option<Running>,
     controls: Controls,
-    grabbed: bool,
-    /// The inventory screen is open.
-    inventory_open: bool,
+    mode: InputMode,
     /// Mouse pointer position in the window (pixels).
     mouse: (f32, f32),
+    /// Fractional trackpad pixel scroll accumulator.
+    scroll_accum: f64,
     last_frame: Instant,
     frames: u32,
     last_title: Instant,
@@ -62,9 +75,9 @@ pub fn run(game: Game, view_distance: f32) -> anyhow::Result<Game> {
         view_distance,
         running: None,
         controls: Controls::default(),
-        grabbed: false,
-        inventory_open: false,
+        mode: InputMode::Released,
         mouse: (0.0, 0.0),
+        scroll_accum: 0.0,
         last_frame: Instant::now(),
         frames: 0,
         last_title: Instant::now(),
@@ -113,52 +126,74 @@ impl App {
             self.game.content(),
             self.view_distance,
         );
-        self.running = Some(Running { window, surface, config, renderer });
+        let minimized = size.width == 0 || size.height == 0;
+        self.running = Some(Running { window, surface, config, renderer, minimized });
+        // Reset frame timers so GPU initialization doesn't count as a huge first-frame delta.
+        let now = Instant::now();
+        self.last_frame = now;
+        self.last_title = now;
         Ok(())
     }
 
-    fn set_grab(&mut self, grab: bool) {
-        let Some(r) = &self.running else { return };
+    fn set_cursor_grab(&self, grab: bool) -> bool {
+        let Some(r) = &self.running else { return false };
         if grab {
             let ok = r
                 .window
                 .set_cursor_grab(CursorGrabMode::Locked)
                 .or_else(|_| r.window.set_cursor_grab(CursorGrabMode::Confined));
             if ok.is_err() {
-                return;
+                return false;
             }
         } else {
             let _ = r.window.set_cursor_grab(CursorGrabMode::None);
         }
         r.window.set_cursor_visible(!grab);
-        self.grabbed = grab;
+        true
     }
 
-    fn set_inventory_open(&mut self, open: bool) {
-        if open == self.inventory_open {
+    fn set_mode(&mut self, next: InputMode) {
+        if next == self.mode {
             return;
         }
-        self.inventory_open = open;
-        if open {
-            // Nothing keeps moving or digging while the screen is open.
-            self.controls.release_all();
-            self.set_grab(false);
-            // Start with the pointer in the middle, where the crosshair was.
-            if let Some(r) = &self.running {
-                let size = r.window.inner_size();
-                let centre = winit::dpi::PhysicalPosition::new(size.width as f64 / 2.0, size.height as f64 / 2.0);
-                if r.window.set_cursor_position(centre).is_ok() {
-                    self.mouse = (centre.x as f32, centre.y as f32);
+        let prev = self.mode;
+        match next {
+            InputMode::Playing => {
+                if prev == InputMode::Inventory {
+                    self.game.inventory_action(InventoryAction::Close);
+                }
+                if self.set_cursor_grab(true) {
+                    self.mode = InputMode::Playing;
+                } else {
+                    self.mode = InputMode::Released;
                 }
             }
-        } else {
-            self.game.inventory_action(InventoryAction::Close);
-            self.set_grab(true);
+            InputMode::Released => {
+                if prev == InputMode::Inventory {
+                    self.game.inventory_action(InventoryAction::Close);
+                }
+                self.set_cursor_grab(false);
+                self.mode = InputMode::Released;
+            }
+            InputMode::Inventory => {
+                // Nothing keeps moving or digging while the screen is open.
+                self.controls.release_all();
+                self.set_cursor_grab(false);
+                self.mode = InputMode::Inventory;
+                // Centre the pointer where the crosshair was (if the platform allows warping).
+                if let Some(r) = &self.running {
+                    let size = r.window.inner_size();
+                    let centre = winit::dpi::PhysicalPosition::new(size.width as f64 / 2.0, size.height as f64 / 2.0);
+                    if r.window.set_cursor_position(centre).is_ok() {
+                        self.mouse = (centre.x as f32, centre.y as f32);
+                    }
+                }
+            }
         }
     }
 
     fn frame_input(&self) -> FrameInput {
-        if self.inventory_open {
+        if self.mode == InputMode::Inventory {
             return FrameInput::default();
         }
         let c = &self.controls;
@@ -176,20 +211,25 @@ impl App {
     }
 
     fn interface(&self) -> Interface {
-        if self.inventory_open { Interface::Inventory { mouse: self.mouse } } else { Interface::Playing }
+        if self.mode == InputMode::Inventory { Interface::Inventory { mouse: self.mouse } } else { Interface::Playing }
     }
 
     /// An action's key or button went down.
     fn pressed(&mut self, action: Action) {
+        if self.mode == InputMode::Inventory {
+            if matches!(action, Action::ReleaseMouse | Action::Inventory) {
+                self.set_mode(InputMode::Playing);
+            }
+            return;
+        }
         if let Some(slot) = action.hotbar_slot() {
             self.game.inventory_action(InventoryAction::Select(slot));
             return;
         }
         match action {
-            Action::ReleaseMouse if self.inventory_open => self.set_inventory_open(false),
-            Action::ReleaseMouse => self.set_grab(false),
+            Action::ReleaseMouse => self.set_mode(InputMode::Released),
             Action::ToggleFlight => self.game.toggle_flight(),
-            Action::Inventory => self.set_inventory_open(!self.inventory_open),
+            Action::Inventory => self.set_mode(InputMode::Inventory),
             Action::Drop => {
                 let whole_stack = self.controls.held(Action::Fast);
                 self.game.inventory_action(InventoryAction::DropHeld { whole_stack });
@@ -221,7 +261,7 @@ impl App {
 
     /// The mouse wheel steps through the hotbar (an empty hand selects the first or last slot).
     fn scroll_hotbar(&mut self, steps: i32) {
-        if steps == 0 || self.inventory_open {
+        if steps == 0 || self.mode != InputMode::Playing {
             return;
         }
         let n = COLUMNS as i32;
@@ -233,6 +273,19 @@ impl App {
         self.game.inventory_action(InventoryAction::Select(Some(next as u8)));
     }
 
+    fn reconfigure_surface(r: &mut Running) {
+        let size = r.window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            r.minimized = true;
+            return;
+        }
+        r.minimized = false;
+        r.config.width = size.width;
+        r.config.height = size.height;
+        r.surface.configure(r.renderer.device(), &r.config);
+        r.renderer.resize((size.width, size.height));
+    }
+
     fn frame(&mut self) -> anyhow::Result<()> {
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32().min(0.1);
@@ -241,12 +294,16 @@ impl App {
 
         let interface = self.interface();
         let Some(r) = &mut self.running else { return Ok(()) };
+        if r.minimized {
+            return Ok(());
+        }
         let changes = self.game.take_changes();
         r.renderer.update(self.game.world(), &changes, &self.game.camera);
-        let frame = match r.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+        let (frame, suboptimal) = match r.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f) => (f, false),
+            wgpu::CurrentSurfaceTexture::Suboptimal(f) => (f, true),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                r.surface.configure(r.renderer.device(), &r.config);
+                Self::reconfigure_surface(r);
                 return Ok(());
             }
             _ => return Ok(()),
@@ -257,23 +314,26 @@ impl App {
         r.renderer.render(&view, self.game.world(), &self.game.camera, &sky, &scene);
         r.window.pre_present_notify();
         r.renderer.queue().present(frame);
+        if suboptimal {
+            Self::reconfigure_surface(r);
+        }
 
         self.frames += 1;
-        if self.last_title.elapsed().as_secs_f32() >= 1.0 {
+        let elapsed = self.last_title.elapsed().as_secs_f32();
+        if elapsed >= 1.0 {
+            let fps = (self.frames as f32 / elapsed).round() as u32;
             let p = self.game.camera.pos;
             let world = self.game.world();
             let lat = world.shape().latitude_degrees(p.y);
             log::debug!(
-                "{} fps, {} columns ({} unlit), {} sections, mesh queue {:?}",
-                self.frames,
+                "{fps} fps, {} columns ({} unlit), {} sections, mesh queue {:?}",
                 world.loaded_count(),
                 world.unlit_count(),
                 r.renderer.section_count(),
                 r.renderer.mesh_queue(),
             );
             r.window.set_title(&format!(
-                "Lambda Survival — {} fps — ({:.0}, {:.0}, {:.0}) lat {lat:.1}°{} — {} columns, {} sections",
-                self.frames,
+                "Lambda Survival — {fps} fps — ({:.0}, {:.0}, {:.0}) lat {lat:.1}°{} — {} columns, {} sections",
                 p.x,
                 p.y,
                 p.z,
@@ -302,14 +362,18 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
-                if let Some(r) = &mut self.running
-                    && size.width > 0
-                    && size.height > 0
-                {
-                    r.config.width = size.width;
-                    r.config.height = size.height;
-                    r.surface.configure(r.renderer.device(), &r.config);
-                    r.renderer.resize((size.width, size.height));
+                if let Some(r) = &mut self.running {
+                    if size.width == 0 || size.height == 0 {
+                        r.minimized = true;
+                        event_loop.set_control_flow(ControlFlow::Wait);
+                    } else {
+                        r.minimized = false;
+                        event_loop.set_control_flow(ControlFlow::Poll);
+                        r.config.width = size.width;
+                        r.config.height = size.height;
+                        r.surface.configure(r.renderer.device(), &r.config);
+                        r.renderer.resize((size.width, size.height));
+                    }
                 }
             }
             WindowEvent::KeyboardInput {
@@ -322,34 +386,47 @@ impl ApplicationHandler for App {
                 }
                 ElementState::Released => self.controls.release(Input::Key(code)),
             },
-            WindowEvent::MouseInput { state: ElementState::Pressed, button, .. } => {
-                if self.inventory_open {
-                    self.click_inventory(button);
-                } else if !self.grabbed {
+            WindowEvent::MouseInput { state: ElementState::Pressed, button, .. } => match self.mode {
+                InputMode::Inventory => self.click_inventory(button),
+                InputMode::Released => {
                     // This click only captures the mouse.
                     if button == MouseButton::Left {
-                        self.set_grab(true);
+                        self.set_mode(InputMode::Playing);
                     }
-                } else if let Some(action) = self.controls.press(Input::Mouse(button)) {
-                    self.pressed(action);
                 }
-            }
+                InputMode::Playing => {
+                    if let Some(action) = self.controls.press(Input::Mouse(button)) {
+                        self.pressed(action);
+                    }
+                }
+            },
             WindowEvent::MouseInput { state: ElementState::Released, button, .. } => {
                 self.controls.release(Input::Mouse(button));
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let steps = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y.signum() as i32,
-                    MouseScrollDelta::PixelDelta(p) => p.y.signum() as i32,
-                };
-                if self.grabbed {
-                    self.scroll_hotbar(steps);
+                if self.mode != InputMode::Playing {
+                    return;
                 }
+                let steps = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => {
+                        self.scroll_accum = 0.0;
+                        if y == 0.0 { 0 } else { y.signum() as i32 }
+                    }
+                    MouseScrollDelta::PixelDelta(p) => {
+                        self.scroll_accum += p.y;
+                        let steps = (self.scroll_accum / PIXEL_SCROLL_STEP) as i32;
+                        self.scroll_accum -= steps as f64 * PIXEL_SCROLL_STEP;
+                        steps
+                    }
+                };
+                self.scroll_hotbar(steps);
             }
             WindowEvent::CursorMoved { position, .. } => self.mouse = (position.x as f32, position.y as f32),
             WindowEvent::Focused(false) => {
                 self.controls.release_all();
-                self.set_grab(false);
+                if self.mode == InputMode::Playing {
+                    self.set_mode(InputMode::Released);
+                }
             }
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.frame() {
@@ -363,7 +440,7 @@ impl ApplicationHandler for App {
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
-            && self.grabbed
+            && self.mode == InputMode::Playing
         {
             self.game.camera.rotate(-dx as f32 * MOUSE_SENSITIVITY, -dy as f32 * MOUSE_SENSITIVITY);
         }
@@ -373,7 +450,9 @@ impl ApplicationHandler for App {
         if self.quit.load(Ordering::Relaxed) {
             event_loop.exit();
         }
-        if let Some(r) = &self.running {
+        if let Some(r) = &self.running
+            && !r.minimized
+        {
             r.window.request_redraw();
         }
     }

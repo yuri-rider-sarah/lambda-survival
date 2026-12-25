@@ -17,15 +17,10 @@ pub const TEXTURE_SIZE: u32 = 16;
 pub const SKIN_SIZE: u32 = 64;
 /// Layer of the built-in "missing texture" pattern.
 pub const MISSING: u16 = 0;
-
-/// Which texture array a layer is in.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Atlas {
-    /// 16×16 textures ([`TextureSet::load`]).
-    Blocks,
-    /// Player skins ([`TextureSet::load_skins`]).
-    Skins,
-}
+/// Maximum number of layers supported by the 12-bit texture index in `mesh.rs`.
+const MAX_TEXTURE_LAYERS: usize = 4096;
+/// Alpha threshold matching `CUTOUT_THRESHOLD` (0.5) for alpha-coverage preservation in mipmaps.
+const CUTOUT_ALPHA: u8 = 128;
 
 /// Decoded textures of one size, one RGBA8 mip chain per array layer.
 pub struct TextureSet {
@@ -52,6 +47,10 @@ impl TextureSet {
         for (name, bytes) in files {
             match decode_png(bytes, size) {
                 Ok(rgba) => {
+                    assert!(
+                        set.mips.len() < MAX_TEXTURE_LAYERS,
+                        "texture count exceeds 12-bit vertex limit ({MAX_TEXTURE_LAYERS})"
+                    );
                     set.layers.insert((*name).to_owned(), set.mips.len() as u16);
                     set.mips.push(mip_chain(rgba, size));
                 }
@@ -98,11 +97,14 @@ fn decode_png(bytes: &[u8], size: u32) -> Result<Vec<u8>, String> {
     if info.width != size || info.height != size {
         return Err(format!("must be {size}×{size}, is {}×{}", info.width, info.height));
     }
+    let data = &buf[..info.buffer_size()];
     let rgba = match info.color_type {
-        png::ColorType::Rgba => buf[..info.buffer_size()].to_vec(),
+        png::ColorType::Rgba => data.to_vec(),
+        png::ColorType::Rgb => data.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
         png::ColorType::GrayscaleAlpha => {
-            buf[..info.buffer_size()].chunks(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect()
+            data.as_chunks::<2>().0.iter().flat_map(|p| [p[0], p[0], p[0], p[1]]).collect()
         }
+        png::ColorType::Grayscale => data.iter().flat_map(|&g| [g, g, g, 255]).collect(),
         other => return Err(format!("unsupported colour type {other:?}")),
     };
     Ok(rgba)
@@ -116,9 +118,34 @@ fn missing_pattern(size: u32) -> Vec<u8> {
         .collect()
 }
 
-/// Box-filtered mip chain. Colour is averaged weighted by alpha so transparent pixels don't
-/// darken edges.
+/// IEC 61966-2-1 sRGB byte to linear `[0, 1]`.
+fn srgb_to_linear(v: u8) -> f32 {
+    let s = v as f32 / 255.0;
+    if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Linear `[0, 1]` to IEC 61966-2-1 sRGB byte.
+fn linear_to_srgb(l: f32) -> u8 {
+    let l = l.clamp(0.0, 1.0);
+    let s = if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+    (s * 255.0).round() as u8
+}
+
+/// Gamma-correct box-filtered mip chain.
+///
+/// RGB channels are averaged in linear light weighted by alpha so transparent texels do not
+/// darken cutout edges. For binary cutout textures (leaves, grass, saplings), each mip's alpha
+/// is rescaled to preserve the base level's coverage at [`CUTOUT_ALPHA`] so foliage does not
+/// thin out and vanish in the distance.
 fn mip_chain(base: Vec<u8>, size: u32) -> Vec<Vec<u8>> {
+    let base_pixels = base.as_chunks::<4>().0;
+    let is_cutout = base_pixels.iter().any(|p| p[3] == 0) && base_pixels.iter().all(|p| p[3] == 0 || p[3] == 255);
+    let base_coverage = if is_cutout {
+        base_pixels.iter().filter(|p| p[3] >= CUTOUT_ALPHA).count() as f32 / base_pixels.len() as f32
+    } else {
+        0.0
+    };
+
     let mut levels = vec![base];
     let mut size = size as usize;
     while size > 1 {
@@ -127,26 +154,56 @@ fn mip_chain(base: Vec<u8>, size: u32) -> Vec<Vec<u8>> {
         let mut next = vec![0u8; half * half * 4];
         for y in 0..half {
             for x in 0..half {
-                let mut sum = [0u32; 4];
+                let mut sum_rgb = [0.0f32; 3];
+                let mut sum_a = 0.0f32;
                 for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                     let i = ((y * 2 + dy) * size + x * 2 + dx) * 4;
-                    let a = prev[i + 3] as u32;
+                    let a = prev[i + 3] as f32 / 255.0;
                     for c in 0..3 {
-                        sum[c] += prev[i + c] as u32 * a;
+                        sum_rgb[c] += srgb_to_linear(prev[i + c]) * a;
                     }
-                    sum[3] += a;
+                    sum_a += a;
                 }
                 let o = (y * half + x) * 4;
-                for c in 0..3 {
-                    next[o + c] = sum[c].checked_div(sum[3]).unwrap_or(0) as u8;
+                if sum_a > 0.0 {
+                    for c in 0..3 {
+                        next[o + c] = linear_to_srgb(sum_rgb[c] / sum_a);
+                    }
                 }
-                next[o + 3] = (sum[3] / 4) as u8;
+                next[o + 3] = ((sum_a / 4.0) * 255.0).round() as u8;
             }
+        }
+        if is_cutout && base_coverage > 0.0 {
+            preserve_alpha_coverage(&mut next, base_coverage);
         }
         levels.push(next);
         size = half;
     }
     levels
+}
+
+/// Scales mip alpha values by a uniform factor (found by binary search) so the fraction of
+/// texels passing [`CUTOUT_ALPHA`] matches `target_coverage`.
+fn preserve_alpha_coverage(pixels: &mut [u8], target_coverage: f32) {
+    let rgba = pixels.as_chunks_mut::<4>().0;
+    let count = rgba.len() as f32;
+    let coverage_for = |scale: f32| -> f32 {
+        let passed = rgba.iter().filter(|p| ((p[3] as f32 * scale).min(255.0) as u8) >= CUTOUT_ALPHA).count();
+        passed as f32 / count
+    };
+    let (mut lo, mut hi) = (0.25f32, 4.0f32);
+    for _ in 0..10 {
+        let mid = 0.5 * (lo + hi);
+        if coverage_for(mid) < target_coverage {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let scale = 0.5 * (lo + hi);
+    for p in rgba {
+        p[3] = (p[3] as f32 * scale).round().clamp(0.0, 255.0) as u8;
+    }
 }
 
 #[cfg(test)]

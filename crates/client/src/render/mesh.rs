@@ -7,9 +7,11 @@
 //! word 1: texture:12 | sky:8 | block:8 | ao:2                 (light scaled to 0–255)
 //! ```
 //!
-//! `water` is 0 if the face looks out into something other than a liquid; otherwise 1 + the
-//! vertex's depth below the liquid's surface in blocks (up to [`MAX_WATER_DEPTH`]). The shader
-//! uses it for the colour of light under water and for the water between face and viewer.
+//! `water` is 0 if the face looks out into dry air or a non-liquid block; `1..=62` for an open
+//! liquid surface (`water - 1` blocks below the surface, up to [`MAX_WATER_DEPTH`]); or
+//! [`ROOFED_WATER`] (`63`) if the liquid column above is roofed over by an opaque block (or
+//! deeper than [`MAX_WATER_DEPTH`]). The shader uses this for underwater light colour,
+//! open-sky direct sunlight vs roofed caves, and Beer–Lambert extinction.
 //!
 //! Corners are numbered bottom-left, bottom-right, top-right, top-left as seen from outside;
 //! the shader derives texture coordinates from them. Liquids also get an inner face behind
@@ -19,7 +21,7 @@
 //! vertices in creases.
 
 use super::models::{BlockModel, BlockModels};
-use super::padded::{MAX_WATER_DEPTH, PAD, PaddedSection};
+use super::padded::{MAX_WATER_DEPTH, PAD, PaddedSection, ROOFED_WATER};
 use lambda_engine::world::MAX_LIGHT;
 use lambda_world::BlockState;
 use lambda_world::block::{BlockShape, RenderLayer};
@@ -113,6 +115,10 @@ fn cube(
         if n_model.opaque || (neighbor == state && model.layer != RenderLayer::Solid) {
             continue;
         }
+        // Avoid coplanar Z-fighting between a liquid's outer face and an adjacent translucent cube
+        // (e.g. water against glass): the solid glass draws the boundary; only the liquid's inner
+        // face is still needed when looking out from inside the water.
+        let skip_outer = model.liquid && n_model.layer == RenderLayer::Translucent && n_model.shape == BlockShape::Cube;
         let opaque_at = |dx: i32, dy: i32, dz: i32| models.get(section.block(x + dx, y + dy, z + dz)).opaque;
         let mut corners = [0u32; 4];
         let mut lights = [(0u32, 0u32); 4];
@@ -156,7 +162,9 @@ fn cube(
             [w0, w1]
         };
         let front = (x + nx, y + ny, z + nz);
-        out.extend(order.map(|c| vertex(c, depths.water_field(front, corner_z(c)))));
+        if !skip_outer {
+            out.extend(order.map(|c| vertex(c, depths.water_field(front, corner_z(c)))));
+        }
         if model.liquid {
             // Reversed winding faces inwards; the inside is this block.
             let inner = order.map(|c| vertex(c, depths.water_field((x, y, z), corner_z(c))));
@@ -191,33 +199,50 @@ fn cross(
     }
 }
 
-/// For each cell of a padded section: liquid blocks from it up to the surface (itself included),
-/// up to [`MAX_WATER_DEPTH`]; 0 outside liquids.
-struct LiquidDepths(Vec<u8>);
+/// For each cell of a padded section: liquid blocks from it up to an open surface (itself
+/// included), up to [`MAX_WATER_DEPTH`]; [`ROOFED_WATER`] if the liquid column is roofed over
+/// by an opaque block (or deeper than [`MAX_WATER_DEPTH`]); 0 outside liquids.
+struct LiquidDepths(Option<Vec<u8>>);
 
 impl LiquidDepths {
     fn new(section: &PaddedSection, models: &BlockModels) -> Self {
-        let mut depths = vec![0; PAD * PAD * PAD];
+        if !section.has_liquid() {
+            return Self(None);
+        }
+        let mut depths = vec![0u8; PAD * PAD * PAD];
         for y in -1..=CHUNK_SIZE {
             for x in -1..=CHUNK_SIZE {
                 let mut depth = section.liquid_above(x, y);
+                let mut roofed_above = depth == ROOFED_WATER;
                 for z in (-1..=CHUNK_SIZE).rev() {
-                    depth =
-                        if models.get(section.block(x, y, z)).liquid { (depth + 1).min(MAX_WATER_DEPTH) } else { 0 };
-                    depths[PaddedSection::index(x, y, z)] = depth;
+                    let m = models.get(section.block(x, y, z));
+                    if m.liquid {
+                        if roofed_above || depth >= MAX_WATER_DEPTH {
+                            depth = ROOFED_WATER;
+                            roofed_above = true;
+                        } else {
+                            depth += 1;
+                        }
+                        depths[PaddedSection::index(x, y, z)] = depth;
+                    } else {
+                        depth = 0;
+                        roofed_above = m.opaque;
+                    }
                 }
             }
         }
-        Self(depths)
+        Self(Some(depths))
     }
 
     /// The `water` vertex field (see the module documentation) for a vertex at height
     /// `vertex_z` of a face looking out into the cell `(x, y, z)`.
     #[inline]
     fn water_field(&self, (x, y, z): (i32, i32, i32), vertex_z: i32) -> u32 {
-        match self.0[PaddedSection::index(x, y, z)] {
+        let Some(depths) = &self.0 else { return 0 };
+        match depths[PaddedSection::index(x, y, z)] {
             0 => 0,
-            // The surface is at the top of the cell `depth - 1` above.
+            ROOFED_WATER => ROOFED_WATER as u32,
+            // The open surface is at the top of the cell `depth - 1` above.
             depth => 1 + (z + depth as i32 - vertex_z).clamp(0, MAX_WATER_DEPTH as i32) as u32,
         }
     }

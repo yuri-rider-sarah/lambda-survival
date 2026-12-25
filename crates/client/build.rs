@@ -32,9 +32,10 @@ fn embed(code: &mut String, list: &str, dirs: &[&str]) {
         for path in entries {
             println!("cargo:rerun-if-changed={}", path.display());
             let stem = path.file_stem().expect("file name").to_str().expect("UTF-8 file name");
-            let abs = path.canonicalize().expect("canonical path");
+            let file_name = path.file_name().expect("file name").to_str().expect("UTF-8 file name");
             let name = format!("{dir_name}/{stem}");
-            writeln!(code, "    ({name:?}, include_bytes!({:?})),", abs.to_str().expect("UTF-8 path")).unwrap();
+            let rel = format!("/../../assets/textures/{dir_name}/{file_name}");
+            writeln!(code, "    ({name:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), {rel:?}))),").unwrap();
         }
     }
     code.push_str("];\n");

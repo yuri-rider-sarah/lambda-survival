@@ -10,11 +10,13 @@
 pub mod codec;
 mod meta;
 pub mod player;
+pub mod state;
 pub mod store;
 
 pub use codec::DecodeReport;
 pub use meta::{WORLD_FORMAT_VERSION, WorldMeta};
 pub use player::PlayerRecord;
+pub use state::{LooseItemRecord, WorldStateRecord};
 pub use store::{Batch, MemoryStore, RedbStore, Store};
 
 use lambda_world::{BlockRegistry, ChunkColumn, ChunkPos};
@@ -101,10 +103,13 @@ impl WorldSave {
 
     /// Writes the planet data atomically (no-op for in-memory worlds).
     pub fn write_planet(&self, bytes: &[u8]) -> Result<(), SaveError> {
+        use std::io::Write;
         let Some(dir) = &self.dir else { return Ok(()) };
         let path = dir.join(PLANET_FILE);
         let tmp = path.with_extension("bin.tmp");
-        std::fs::write(&tmp, bytes)?;
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
         std::fs::rename(&tmp, &path)?;
         Ok(())
     }
@@ -163,6 +168,22 @@ impl WorldSave {
         Ok(())
     }
 
+    /// Loads and decodes the live world state (`game_time`, loose items), if stored.
+    ///
+    /// If the stored blob can't be decoded, it is copied to `<world>/corrupt/` and
+    /// [`SaveError::Corrupt`] is returned.
+    pub fn load_world_state(&self) -> Result<Option<WorldStateRecord>, SaveError> {
+        let Some(bytes) = self.store.load_world_state()? else { return Ok(None) };
+        match state::decode(&bytes) {
+            Ok(record) => Ok(Some(record)),
+            Err(e @ SaveError::Corrupt(_)) => {
+                self.quarantine("world_state", &bytes)?;
+                Err(e)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// Encodes and writes chunks and players in one atomic batch.
     pub fn save<'a>(
         &self,
@@ -173,6 +194,7 @@ impl WorldSave {
         let batch = Batch {
             chunks: columns.into_iter().map(|c| (c.pos(), codec::encode(c, blocks))).collect(),
             players: players.into_iter().map(|(name, p)| (name.to_owned(), player::encode(p))).collect(),
+            world_state: None,
         };
         self.store.save_batch(&batch)
     }
@@ -233,8 +255,11 @@ mod tests {
         let content = Content::load_default().unwrap();
         let save = WorldSave::create(dir.path(), &WorldMeta::new("T", 1, WorldShape::default(), 1)).unwrap();
         let pos = ChunkPos::new(1, 2);
-        let batch =
-            Batch { chunks: vec![(pos, vec![1, 0, 0xFF, 0xFF])], players: vec![("Ann".into(), vec![1, 0, 0xFF])] };
+        let batch = Batch {
+            chunks: vec![(pos, vec![1, 0, 0xFF, 0xFF])],
+            players: vec![("Ann".into(), vec![1, 0, 0xFF])],
+            world_state: None,
+        };
         save.store().save_batch(&batch).unwrap();
         assert!(matches!(save.load_chunk(pos, &content.blocks), Err(SaveError::Corrupt(_))));
         assert!(matches!(save.load_player("Ann"), Err(SaveError::Corrupt(_))));

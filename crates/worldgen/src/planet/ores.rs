@@ -34,6 +34,8 @@ pub(super) struct OreInput<'a> {
     pub order: &'a [u32],
     /// Flow directions (indices into the neighbour offsets, or `NO_FLOW`).
     pub flow: &'a [u8],
+    /// Distributary source directions (indices into the neighbour offsets, or `NO_FLOW`).
+    pub source: &'a [u8],
     pub precipitation: &'a [f32],
 }
 
@@ -48,11 +50,18 @@ pub(super) fn simulate(params: GenParams, grid: &Grid, input: &OreInput) -> Vec<
     };
     let (copper, iron, coal) = (patches("copper"), patches("iron"), patches("coal"));
 
-    // Gold: rivers that drain mountain rock carry it into their gravels.
+    // Gold: rivers that drain mountain rock carry it into their gravels (including secondary
+    // delta distributaries branching from a gold-bearing apex).
     let mut carries_gold = vec![false; grid.len()];
     for &i in input.order.iter().rev() {
         let i = i as usize;
         if matches!(input.rock[i], Rock::Metamorphic | Rock::Granite | Rock::Volcanic) {
+            carries_gold[i] = true;
+        }
+        if input.source[i] != NO_FLOW
+            && let Some(apex) = grid.neighbour(i, input.source[i] as usize)
+            && carries_gold[apex]
+        {
             carries_gold[i] = true;
         }
         if input.flow[i] != NO_FLOW
@@ -62,14 +71,42 @@ pub(super) fn simulate(params: GenParams, grid: &Grid, input: &OreInput) -> Vec<
             carries_gold[d] = true;
         }
     }
+    // Second pass handles distributaries whose apex came later in `order` (different outlet).
+    for &i in input.order.iter().rev() {
+        let i = i as usize;
+        if !carries_gold[i]
+            && input.source[i] != NO_FLOW
+            && let Some(apex) = grid.neighbour(i, input.source[i] as usize)
+            && carries_gold[apex]
+        {
+            carries_gold[i] = true;
+        }
+        if carries_gold[i]
+            && input.flow[i] != NO_FLOW
+            && let Some(d) = grid.neighbour(i, input.flow[i] as usize)
+        {
+            carries_gold[d] = true;
+        }
+    }
+
+    // Tin: stamp around granite cells (~2% of grid) rather than scanning 49 neighbours per cell.
+    let mut near_granite = vec![false; grid.len()];
+    for (i, &r) in input.rock.iter().enumerate() {
+        if r == Rock::Granite {
+            for dy in -TIN_REACH..=TIN_REACH {
+                for dx in -TIN_REACH..=TIN_REACH {
+                    if let Some(n) = grid.offset(i, dx, dy) {
+                        near_granite[n] = true;
+                    }
+                }
+            }
+        }
+    }
 
     grid.field(|i| {
         let mut o = Ores::NONE;
         let rock = input.rock[i];
-        let near_granite = (-TIN_REACH..=TIN_REACH)
-            .flat_map(|dy| (-TIN_REACH..=TIN_REACH).map(move |dx| (dx, dy)))
-            .any(|(dx, dy)| grid.offset(i, dx, dy).is_some_and(|n| input.rock[n] == Rock::Granite));
-        if near_granite && rock != Rock::OceanCrust {
+        if near_granite[i] && rock != Rock::OceanCrust {
             o = o | Ores::TIN;
         }
         if rock == Rock::Volcanic && copper[i] {

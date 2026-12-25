@@ -16,43 +16,25 @@
 //!
 //! Entities are checked by their own rule (see `entities`).
 
-use super::{EntityChange, Played, PlayerChange, Replica};
-use crate::inventory::Inventory;
-use lambda_world::{BlockPos, BlockState, ChunkColumn, ChunkPos};
+use super::Replica;
+use crate::sync::TickUpdate;
+use lambda_world::{BlockPos, BlockState, ChunkColumn};
 use std::sync::Arc;
 
 /// What changed in the client's view during one server tick, as of the end of that tick.
-/// Everything in it happened in that tick: the local player's ticks played back, the actions
-/// acknowledged or refused (so an action's server tick is the tick of the update that
-/// acknowledges it), and the states as of its end.
-#[derive(Debug, Default)]
-pub struct ServerUpdate {
-    /// The server's tick.
-    pub tick: u64,
-    /// The local player's actions up to this one are included (processed by the server, in
-    /// this tick if not in an earlier update).
-    pub acknowledged: u32,
-    /// Included actions the server refused.
-    pub rejected: Vec<u32>,
-    /// Columns entering the view.
-    pub columns: Vec<Arc<ChunkColumn>>,
-    /// Columns leaving the view.
-    pub unloaded: Vec<ChunkPos>,
-    /// Block changes, in order.
-    pub blocks: Vec<(BlockPos, BlockState)>,
-    /// The player's inventory, if it changed.
-    pub inventory: Option<Inventory>,
-    pub entities: Vec<EntityChange>,
-    /// How far the server has played back the local player, and their state there; `None` if
-    /// unchanged since the last update.
-    pub played: Option<Played>,
-    /// Other players in view, in order.
-    pub players: Vec<PlayerChange>,
-}
+pub type ServerUpdate = TickUpdate<Arc<ChunkColumn>>;
 
 impl Replica {
-    /// Applies an update from the server (when the playout says it's due).
+    /// Applies an update from the server and immediately recomputes unconfirmed state.
+    #[cfg(test)]
     pub(super) fn apply(&mut self, update: ServerUpdate) {
+        self.apply_one(update);
+        self.redo_unconfirmed();
+    }
+
+    /// Applies one update from the server without redoing unconfirmed state yet (callers batch
+    /// `redo_unconfirmed` once after draining all due updates for the tick).
+    pub(super) fn apply_one(&mut self, update: ServerUpdate) {
         if let Some(played) = update.played {
             self.timing.played(played.tick, played.at, played.wait, self.tick);
         }
@@ -61,14 +43,14 @@ impl Replica {
         for column in update.columns {
             self.world.insert(column, false);
         }
-        for pos in update.unloaded {
+        for &pos in &update.unloaded {
             self.world.remove(pos);
         }
         for (pos, state) in update.blocks {
             self.server_block(pos, state, update.acknowledged);
         }
-        if let Some(inventory) = update.inventory {
-            self.server_inventory = inventory;
+        if let Some(delta) = update.inventory {
+            delta.apply(&mut self.server_inventory);
         }
         self.server_entities(update.entities, update.tick);
         self.others.next_update();
@@ -81,8 +63,7 @@ impl Replica {
         self.acknowledge(update.acknowledged);
         // Last, in the world as the update left it: the server simulates the player in it.
         let blocks: Vec<_> = self.world.block_changes_after(changes_before).iter().map(|c| c.pos).collect();
-        self.server_own(update.played, &blocks, &columns);
-        self.redo_unconfirmed();
+        self.server_own(update.played, &blocks, &columns, &update.unloaded);
     }
 
     /// The server's state of a block, as of the local player's actions up to `included`.
@@ -125,7 +106,7 @@ impl Replica {
     }
 
     /// The server refused action `seq`: undoes it. Each block it changed is predicted again
-    /// from what it was before.
+    /// from what it was before, and its provisional entities are cleared completely.
     fn reject(&mut self, seq: u32) {
         let Some(i) = self.pending.iter().position(|p| p.seq == seq) else { return };
         let pending = self.pending.remove(i).expect("found");
@@ -134,6 +115,7 @@ impl Replica {
         }
         for id in pending.entities {
             self.entities.remove(id);
+            self.predicted.remove_history(id);
         }
     }
 
@@ -146,6 +128,7 @@ impl Replica {
         {
             for &id in &pending.entities {
                 self.entities.remove(id);
+                self.predicted.remove_history(id);
             }
             self.pending.pop_front();
         }

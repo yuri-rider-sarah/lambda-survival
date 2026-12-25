@@ -55,8 +55,22 @@ impl Noise2 {
         Noise2 { stream, lattice: Lattice::new(shape, wavelength) }
     }
 
+    /// Value-only sample (bit-identical to `sample(x, y).0`, without computing the gradient).
+    #[inline]
     pub fn get(&self, x: f64, y: f64) -> f64 {
-        self.sample(x, y).0
+        let (fx, fy) = (self.lattice.x(x), y * self.lattice.scale);
+        let (x0, y0) = (fx.floor(), fy.floor());
+        let (tx, ty) = (fx - x0, fy - y0);
+        let (ix, iy) = (x0 as i64, y0 as i64);
+        let corner = |dx: i64, dy: i64| {
+            let h = self.stream.hash2(self.lattice.wrap(ix + dx), iy + dy);
+            let (gx, gy) = GRADIENTS_2D[(h >> 61) as usize];
+            gx * (tx - dx as f64) + gy * (ty - dy as f64)
+        };
+        let (u, v) = (fade(tx), fade(ty));
+        let a = lerp(corner(0, 0), corner(1, 0), u);
+        let b = lerp(corner(0, 1), corner(1, 1), u);
+        lerp(a, b, v) * SCALE_2D
     }
 
     /// The noise and its gradient (per block, along X and Y).
@@ -95,6 +109,7 @@ pub struct Fbm2 {
 
 impl Fbm2 {
     pub fn new(stream: Stream, shape: WorldShape, wavelength: f64, octaves: u32, gain: f64) -> Self {
+        assert!(octaves > 0, "Fbm2 requires at least one octave");
         let mut amplitude = 1.0;
         let mut total = 0.0;
         let octaves = (0..octaves)

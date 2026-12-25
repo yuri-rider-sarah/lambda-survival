@@ -177,8 +177,23 @@ impl Grid {
     /// each other).
     pub fn field<T: Send + Default + Clone>(&self, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
         let mut out = vec![T::default(); self.len()];
+        self.field_into(&mut out, f);
+        out
+    }
+
+    /// Fills `out` (one value per cell) in parallel, avoiding thread-spawn overhead on small
+    /// grids and allowing callers to ping-pong buffers across passes.
+    pub fn field_into<T: Send>(&self, out: &mut [T], f: impl Fn(usize) -> T + Sync) {
+        debug_assert_eq!(out.len(), self.len());
+        const PARALLEL_THRESHOLD: usize = 4096;
+        if out.len() < PARALLEL_THRESHOLD {
+            for (i, v) in out.iter_mut().enumerate() {
+                *v = f(i);
+            }
+            return;
+        }
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let chunk = self.len().div_ceil(threads).max(1);
+        let chunk = out.len().div_ceil(threads).max(1);
         std::thread::scope(|s| {
             for (k, part) in out.chunks_mut(chunk).enumerate() {
                 let f = &f;
@@ -189,7 +204,6 @@ impl Grid {
                 });
             }
         });
-        out
     }
 
     /// Grows regions from seeds in order of cost (Dijkstra): each cell joins the region that

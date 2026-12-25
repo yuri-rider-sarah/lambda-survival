@@ -378,23 +378,25 @@ fn nearest(
 fn smooth(grid: &Grid, v: &[f32], radius: f64, inside: impl Fn(usize) -> bool + Sync) -> Vec<f32> {
     // Each pass spreads values by a variance of a cell² (half to the neighbours).
     let passes = ((radius / grid.cell) * (radius / grid.cell)).ceil() as usize;
-    let mut v = v.to_vec();
+    let mut a = v.to_vec();
+    let mut b = vec![0.0f32; v.len()];
     for _ in 0..passes {
-        v = grid.field(|i| {
+        grid.field_into(&mut b, |i| {
             if !inside(i) {
-                return v[i];
+                return a[i];
             }
             let (mut sum, mut count) = (0.0, 0);
             for d in [0, 2, 4, 6] {
                 if let Some(n) = grid.neighbour(i, d).filter(|&n| inside(n)) {
-                    sum += v[n];
+                    sum += a[n];
                     count += 1;
                 }
             }
-            if count == 0 { v[i] } else { 0.5 * v[i] + 0.5 * sum / count as f32 }
+            if count == 0 { a[i] } else { 0.5 * a[i] + 0.5 * sum / count as f32 }
         });
+        std::mem::swap(&mut a, &mut b);
     }
-    v
+    a
 }
 
 /// Depth of the ocean floor of an age, in metres (half-space cooling).

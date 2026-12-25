@@ -1,19 +1,16 @@
 //! What the interface plays in: an engine of its own (single-player), or a predicting replica
 //! kept in step with a server (multiplayer). Both look the same from the interface.
 
-use glam::DVec3;
 use lambda_engine::entities::{EntityId, LooseItem};
 use lambda_engine::inventory::InventoryAction;
 use lambda_engine::player::{Appearance, Player};
-use lambda_engine::{Changes, Command, Engine, PlayerId, PlayerInput, World};
+use lambda_engine::{Changes, Engine, PlayerId, PlayerInput, World};
 use lambda_net::Remote;
 use lambda_world::Content;
 
-// There is one per game, so its size doesn't matter.
-#[allow(clippy::large_enum_variant)]
 pub enum Session {
-    Local { engine: Engine, player: PlayerId },
-    Remote(Remote),
+    Local { engine: Box<Engine>, player: PlayerId },
+    Remote(Box<Remote>),
 }
 
 impl Session {
@@ -35,17 +32,6 @@ impl Session {
         match self {
             Session::Local { engine, player } => engine.player(*player).expect("player in the game"),
             Session::Remote(remote) => remote.replica().player(),
-        }
-    }
-
-    /// Moves the player so their eyes are at `eye` (only on an engine of our own).
-    pub fn place_eye(&mut self, eye: DVec3) -> anyhow::Result<()> {
-        match self {
-            Session::Local { engine, player } => {
-                engine.player_mut(*player).expect("player in the game").place_eye(eye);
-                Ok(())
-            }
-            Session::Remote(_) => anyhow::bail!("the server decides where the player is"),
         }
     }
 
@@ -94,6 +80,14 @@ impl Session {
         }
     }
 
+    /// Notifies a remote session that the frame loop dropped `ticks` after a stall so its clock
+    /// stays in step with the server.
+    pub fn skip_ticks(&mut self, ticks: u64) {
+        if let Session::Remote(remote) = self {
+            remote.skip_ticks(ticks);
+        }
+    }
+
     /// Whether everything around the player has been loaded and lit.
     pub fn is_loaded(&self) -> bool {
         match self {
@@ -134,19 +128,14 @@ impl Session {
         }
     }
 
-    /// Runs an administrative command (only on an engine of our own).
-    pub fn execute(&mut self, command: Command) -> anyhow::Result<()> {
-        match self {
-            Session::Local { engine, .. } => engine.execute(command),
-            Session::Remote(_) => anyhow::bail!("commands run on the server's console"),
-        }
-    }
-
-    /// Saves and stops the engine, or leaves the server.
+    /// Saves and stops the engine, or gracefully disconnects from the server.
     pub fn close(self) -> anyhow::Result<()> {
         match self {
             Session::Local { engine, .. } => engine.shutdown(),
-            Session::Remote(_) => Ok(()),
+            Session::Remote(remote) => {
+                remote.close();
+                Ok(())
+            }
         }
     }
 }

@@ -3,8 +3,8 @@
 //! The default content is embedded at compile time from `assets/content/`, so release builds are
 //! a single executable.
 
-use crate::block::{BlockDef, BlockRegistry, BlockRegistryError, Drops};
-use crate::item::{ItemDef, ItemRegistry, ItemRegistryError};
+use crate::block::{BlockDef, BlockRegistry, BlockRegistryError, BlockTextures, Drops};
+use crate::item::{ItemDef, ItemKind, ItemRegistry, ItemRegistryError};
 use std::sync::Arc;
 
 const BLOCKS_RON: &str = include_str!("../../../assets/content/blocks.ron");
@@ -27,8 +27,9 @@ pub enum ContentError {
 pub struct Content {
     pub blocks: Arc<BlockRegistry>,
     pub items: Arc<ItemRegistry>,
-    /// Identifies the content (a hash of its sources), so games can check they have the same
-    /// content, and so the same runtime ids, before exchanging them.
+    /// Identifies the parsed content (all block and item definitions in runtime-id order), so
+    /// games can verify they share identical runtime ids without being sensitive to comments or
+    /// formatting in the RON files.
     pub fingerprint: u64,
 }
 
@@ -53,14 +54,117 @@ impl Content {
                 return Err(ContentError::UnknownDrop { block: ty.def.id.clone(), item: item.clone() });
             }
         }
-        let fingerprint = fnv1a([blocks_ron, "\0", items_ron].iter().flat_map(|s| s.bytes()));
+        let fingerprint = fingerprint_registries(&blocks, &items);
         Ok(Content { blocks: Arc::new(blocks), items: Arc::new(items), fingerprint })
     }
 }
 
-/// 64-bit FNV-1a: simple, and stable across builds and platforms.
-fn fnv1a(bytes: impl Iterator<Item = u8>) -> u64 {
-    bytes.fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3))
+/// 64-bit FNV-1a hasher: simple, deterministic across builds and platforms.
+struct Fnv1a(u64);
+
+impl Fnv1a {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn bytes(&mut self, data: &[u8]) {
+        for &b in data {
+            self.0 = (self.0 ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    fn u8(&mut self, v: u8) {
+        self.bytes(&[v]);
+    }
+
+    fn u32(&mut self, v: u32) {
+        self.bytes(&v.to_le_bytes());
+    }
+
+    fn f32(&mut self, v: f32) {
+        // Normalize -0.0 so equivalent floats hash identically.
+        let bits = if v == 0.0 { 0u32 } else { v.to_bits() };
+        self.u32(bits);
+    }
+
+    fn str(&mut self, s: &str) {
+        self.u32(s.len() as u32);
+        self.bytes(s.as_bytes());
+    }
+}
+
+/// Hashes every registered block and item definition in runtime-id order.
+fn fingerprint_registries(blocks: &BlockRegistry, items: &ItemRegistry) -> u64 {
+    let mut h = Fnv1a::new();
+    h.u32(blocks.types().len() as u32);
+    for ty in blocks.types() {
+        let d = &ty.def;
+        h.str(&d.id);
+        h.str(&d.name);
+        h.u32(d.properties.len() as u32);
+        for (prop, values) in &d.properties {
+            h.str(prop);
+            h.u32(values.len() as u32);
+            for v in values {
+                h.str(v);
+            }
+        }
+        h.u8(d.shape as u8);
+        match &d.textures {
+            BlockTextures::None => h.u8(0),
+            BlockTextures::All(t) => {
+                h.u8(1);
+                h.str(t);
+            }
+            BlockTextures::Column { end, side } => {
+                h.u8(2);
+                h.str(end);
+                h.str(side);
+            }
+            BlockTextures::TopBottomSide { top, bottom, side } => {
+                h.u8(3);
+                h.str(top);
+                h.str(bottom);
+                h.str(side);
+            }
+        }
+        h.u8(d.render_layer() as u8);
+        h.u8(d.opaque as u8);
+        h.u8(d.solid as u8);
+        h.u8(d.liquid as u8);
+        h.u8(d.replaceable as u8);
+        h.u8(d.light);
+        h.f32(d.light_absorption);
+        h.f32(d.hardness);
+        h.u8(d.tool.map_or(255, |t| t as u8));
+        match &d.drops {
+            Drops::Itself => h.u8(0),
+            Drops::Nothing => h.u8(1),
+            Drops::Item { item, count } => {
+                h.u8(2);
+                h.str(item);
+                h.u32(*count);
+            }
+        }
+        h.u8(d.item as u8);
+    }
+    h.u32(items.len() as u32);
+    for (_, item) in items.iter() {
+        h.str(&item.id);
+        h.str(&item.name);
+        h.u32(item.max_stack as u32);
+        match &item.kind {
+            ItemKind::Block(b) => {
+                h.u8(0);
+                h.u32(b.index() as u32);
+            }
+            ItemKind::Plain { texture } => {
+                h.u8(1);
+                h.str(texture);
+            }
+        }
+    }
+    h.0
 }
 
 #[cfg(test)]
@@ -78,8 +182,9 @@ mod tests {
     #[test]
     fn fingerprint_follows_the_sources() {
         let a = Content::from_sources(r#"[(id: "a", name: "A")]"#, "[]").unwrap();
+        let a_formatted = Content::from_sources("// comment\n[\n  (id: \"a\",  name: \"A\"),\n]\n", "[]").unwrap();
         let b = Content::from_sources(r#"[(id: "b", name: "B")]"#, "[]").unwrap();
-        assert_eq!(a.fingerprint, Content::from_sources(r#"[(id: "a", name: "A")]"#, "[]").unwrap().fingerprint);
+        assert_eq!(a.fingerprint, a_formatted.fingerprint, "formatting and comments do not affect fingerprint");
         assert_ne!(a.fingerprint, b.fingerprint);
     }
 

@@ -88,7 +88,7 @@ const MAX_SWEEPS: usize = 2000;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Climate {
     pub grid: Grid,
-    /// Mean temperature at sea level, in °C.
+    /// Mean temperature at sea level, in °C (1D by latitude row, length `grid.h`).
     pub temperature: Vec<f32>,
     /// Seasonal swing of temperature (half the yearly range), in °C. The warmest time is
     /// midsummer of the cell's hemisphere.
@@ -132,7 +132,7 @@ pub(super) fn simulate(terrain: &Grid, elevation: &[f32]) -> Climate {
         Exchange { rate: s / MARINE_RECOVERY, target: 1.0, loss: (1.0 - s) / MARINE_LENGTH }
     });
     Climate {
-        temperature: (0..n).map(|i| bands[i / grid.w].sea_level_t as f32).collect(),
+        temperature: bands.iter().map(|b| b.sea_level_t as f32).collect(),
         swing: (0..n)
             .map(|i| {
                 let b = &bands[i / grid.w];
@@ -163,24 +163,53 @@ impl Climate {
     /// The climate at a world position (blocks) whose ground stands at `elevation` (m):
     /// the mean temperature (°C), its seasonal swing (°C) and the yearly precipitation (mm).
     pub fn at(&self, x: f64, y: f64, elevation: f32) -> (f32, f32, f32) {
-        (
-            self.grid.sample(&self.temperature, x, y) - cooling(elevation.max(0.0) as f64) as f32,
-            self.grid.sample(&self.swing, x, y),
-            self.grid.sample(&self.precipitation, x, y),
-        )
+        let g = &self.grid;
+        let fx = x / g.cell - 0.5;
+        let fy = (y - g.shape.min_block_y() as f64) / g.cell - 0.5;
+        let (x0, y0) = (fx.floor(), fy.floor());
+        let (tx, ty) = (fx - x0, fy - y0);
+        let c0 = (x0 as i64).rem_euclid(g.w as i64) as usize;
+        let c1 = (x0 as i64 + 1).rem_euclid(g.w as i64) as usize;
+        let r0 = (y0 as i64).clamp(0, g.h as i64 - 1) as usize;
+        let r1 = (y0 as i64 + 1).clamp(0, g.h as i64 - 1) as usize;
+        let (i00, i10, i01, i11) = (r0 * g.w + c0, r0 * g.w + c1, r1 * g.w + c0, r1 * g.w + c1);
+        let bilinear = |field: &[f32]| -> f32 {
+            let a = field[i00] as f64 + (field[i10] as f64 - field[i00] as f64) * tx;
+            let b = field[i01] as f64 + (field[i11] as f64 - field[i01] as f64) * tx;
+            (a + (b - a) * ty) as f32
+        };
+        let t0 = self.temperature[r0] as f64;
+        let t1 = self.temperature[r1] as f64;
+        let sea_temp = (t0 + (t1 - t0) * ty) as f32;
+        (sea_temp - cooling(elevation.max(0.0) as f64) as f32, bilinear(&self.swing), bilinear(&self.precipitation))
     }
 
     /// The climate of each cell of `grid`, whose ground stands at `elevation` (m).
     pub fn local(&self, grid: &Grid, elevation: &[f32]) -> Local {
-        let cells: Vec<(f32, f32, f32)> = grid.field(|i| {
-            let (x, y) = grid.center(i);
-            self.at(x, y, elevation[i])
+        let n = grid.len();
+        let mut temperature = vec![0.0f32; n];
+        let mut swing = vec![0.0f32; n];
+        let mut precipitation = vec![0.0f32; n];
+        let threads = std::thread::available_parallelism().map_or(1, |k| k.get());
+        let chunk = n.div_ceil(threads).max(1);
+        std::thread::scope(|s| {
+            for (k, ((t, sw), pr)) in temperature
+                .chunks_mut(chunk)
+                .zip(swing.chunks_mut(chunk))
+                .zip(precipitation.chunks_mut(chunk))
+                .enumerate()
+            {
+                let start = k * chunk;
+                s.spawn(move || {
+                    for j in 0..t.len() {
+                        let i = start + j;
+                        let (x, y) = grid.center(i);
+                        (t[j], sw[j], pr[j]) = self.at(x, y, elevation[i]);
+                    }
+                });
+            }
         });
-        Local {
-            temperature: cells.iter().map(|c| c.0).collect(),
-            swing: cells.iter().map(|c| c.1).collect(),
-            precipitation: cells.iter().map(|c| c.2).collect(),
-        }
+        Local { temperature, swing, precipitation }
     }
 }
 

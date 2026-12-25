@@ -339,11 +339,20 @@ impl App {
             draw_rivers(&painter, rect, self.centre, self.scale, &map.rivers, circumference);
         }
         if let Some(p) = self.pin {
-            let shift = ((self.centre[0] - p[0]) / circumference).round() * circumference;
-            let at = to_screen(rect, self.centre, self.scale, [p[0] + shift, p[1]]);
-            painter.circle_stroke(at, 6.0, Stroke::new(2.0, PIN_COLOR));
-            painter.line_segment([at - Vec2::new(10.0, 0.0), at + Vec2::new(10.0, 0.0)], Stroke::new(1.0, PIN_COLOR));
-            painter.line_segment([at - Vec2::new(0.0, 10.0), at + Vec2::new(0.0, 10.0)], Stroke::new(1.0, PIN_COLOR));
+            let k0 = ((left - p[0]) / circumference).floor() as i64;
+            let k1 = ((right - p[0]) / circumference).ceil() as i64;
+            for k in k0..=k1 {
+                let x = p[0] + k as f64 * circumference;
+                if x < left - self.scale * 20.0 || x > right + self.scale * 20.0 {
+                    continue;
+                }
+                let at = to_screen(rect, self.centre, self.scale, [x, p[1]]);
+                painter.circle_stroke(at, 6.0, Stroke::new(2.0, PIN_COLOR));
+                painter
+                    .line_segment([at - Vec2::new(10.0, 0.0), at + Vec2::new(10.0, 0.0)], Stroke::new(1.0, PIN_COLOR));
+                painter
+                    .line_segment([at - Vec2::new(0.0, 10.0), at + Vec2::new(0.0, 10.0)], Stroke::new(1.0, PIN_COLOR));
+            }
         }
         if let Some([x, y]) = hover {
             let text = format!("{}, {}", shape.wrap_x_f64(x).floor(), y.floor());
@@ -369,22 +378,29 @@ fn draw_rivers(
     let (min, max) =
         (to_world(rect, centre, scale, rect.left_top()), to_world(rect, centre, scale, rect.right_bottom()));
     let colour = Color32::from_rgb(rivers::COLOR[0], rivers::COLOR[1], rivers::COLOR[2]);
+    let margin = CELL_SIZE as f64;
     let mut drawn = 0;
-    for s in rivers {
-        let shift = ((centre[0] - s.points[0][0]) / circumference).round() * circumference;
-        let margin = CELL_SIZE as f64;
-        let (lo, hi) = s.points.iter().fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| {
-            ([lo[0].min(p[0] + shift), lo[1].min(p[1])], [hi[0].max(p[0] + shift), hi[1].max(p[1])])
+    'outer: for s in rivers {
+        let (lo_raw, hi_raw) = s.points.iter().fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| {
+            ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])])
         });
-        if hi[0] < min[0] - margin || lo[0] > max[0] + margin || hi[1] < max[1] - margin || lo[1] > min[1] + margin {
+        if hi_raw[1] < max[1] - margin || lo_raw[1] > min[1] + margin {
             continue;
         }
+        let k0 = ((min[0] - margin - hi_raw[0]) / circumference).floor() as i64;
+        let k1 = ((max[0] + margin - lo_raw[0]) / circumference).ceil() as i64;
         let width = ((s.width / scale) as f32).max(MIN_RIVER_WIDTH);
-        let points = s.points.iter().map(|p| to_screen(rect, centre, scale, [p[0] + shift, p[1]])).collect();
-        painter.add(egui::Shape::line(points, Stroke::new(width, colour)));
-        drawn += 1;
-        if drawn >= MAX_RIVER_SEGMENTS {
-            break;
+        for k in k0..=k1 {
+            let shift = k as f64 * circumference;
+            if hi_raw[0] + shift < min[0] - margin || lo_raw[0] + shift > max[0] + margin {
+                continue;
+            }
+            let points = s.points.iter().map(|p| to_screen(rect, centre, scale, [p[0] + shift, p[1]])).collect();
+            painter.add(egui::Shape::line(points, Stroke::new(width, colour)));
+            drawn += 1;
+            if drawn >= MAX_RIVER_SEGMENTS {
+                break 'outer;
+            }
         }
     }
 }

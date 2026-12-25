@@ -14,6 +14,8 @@ use std::time::Duration;
 
 /// How long each delay of a profile lasts unless `@` says otherwise.
 const DEFAULT_SEGMENT: Duration = Duration::from_secs(5);
+/// Shortest segment length accepted so division by segment length never overflows or spins.
+const MIN_SEGMENT: Duration = Duration::from_millis(1);
 
 /// A delay as a function of the time since the connection started.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,7 +51,7 @@ impl Latency {
         } else {
             ms
         };
-        Duration::from_secs_f64(ms / 1000.0)
+        Duration::try_from_secs_f64((ms / 1000.0).max(0.0)).unwrap_or(Duration::ZERO)
     }
 
     /// Which segment of the profile `elapsed` falls in (counting repeats of the cycle).
@@ -67,7 +69,11 @@ impl Latency {
     pub(crate) fn describe_at(&self, elapsed: Duration) -> String {
         let (i, _) = self.position(elapsed);
         match self.points[i] {
-            (ms, true) => format!("{ms} ms rising to {} ms", self.points[(i + 1) % self.points.len()].0),
+            (ms, true) => {
+                let next = self.points[(i + 1) % self.points.len()].0;
+                let dir = if next < ms { "falling" } else { "rising" };
+                format!("{ms} ms {dir} to {next} ms")
+            }
             (ms, false) => format!("{ms} ms"),
         }
     }
@@ -80,10 +86,12 @@ impl FromStr for Latency {
         let (points, segment) = match s.split_once('@') {
             Some((points, seconds)) => {
                 let seconds: f64 = seconds.parse().map_err(|_| format!("bad segment length `{seconds}`"))?;
-                if !(seconds > 0.0 && seconds.is_finite()) {
-                    return Err(format!("the segment length must be positive, not `{seconds}`"));
+                let segment =
+                    Duration::try_from_secs_f64(seconds).map_err(|_| format!("invalid segment length `{seconds}`"))?;
+                if segment < MIN_SEGMENT {
+                    return Err(format!("the segment length must be at least 1 ms, not `{seconds}`"));
                 }
-                (points, Duration::from_secs_f64(seconds))
+                (points, segment)
             }
             None => (s, DEFAULT_SEGMENT),
         };

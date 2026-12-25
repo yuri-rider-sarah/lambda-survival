@@ -10,6 +10,7 @@ use super::drainage::NO_FLOW;
 use super::flow::Flow;
 use super::grid::Grid;
 use crate::GenParams;
+use crate::math::smoothstep;
 use crate::noise::Fbm2;
 use crate::rng::Stream;
 use std::collections::VecDeque;
@@ -147,7 +148,6 @@ impl Fan {
         seen: &mut [u32],
     ) -> Vec<(usize, f64)> {
         let start = grid.at(self.apex);
-        let circumference = grid.shape.circumference_blocks() as f64;
         let mut out = Vec::new();
         let mut queue = VecDeque::new();
         for (_, n) in grid.neighbours(start).chain([(0, start)]) {
@@ -158,7 +158,7 @@ impl Fan {
         }
         while let Some(i) = queue.pop_front() {
             let (x, y) = grid.center(i);
-            let dx = (x - self.apex.0 + circumference / 2.0).rem_euclid(circumference) - circumference / 2.0;
+            let dx = grid.shape.delta_x_f64(self.apex.0, x);
             let dy = y - self.apex.1;
             let d = libm::sqrt(dx * dx + dy * dy);
             // Further ahead counts as nearer, and the edge wanders into lobes.
@@ -189,8 +189,8 @@ impl Fan {
     fn fill(&self, r: f64, shore: f64, ground: f64) -> f64 {
         let edge = self.reach * (1.0 + FRONT_REACH);
         let from = shore.clamp(0.0, edge);
-        let t = ((r - from) / (edge - from).max(1.0)).clamp(0.0, 1.0);
-        (self.surface(r, shore) - ground).max(0.0) * (1.0 - t * t * (3.0 - 2.0 * t))
+        let t = (r - from) / (edge - from).max(1.0);
+        (self.surface(r, shore) - ground).max(0.0) * (1.0 - smoothstep(t))
     }
 
     /// The volume (m³) a delta with its shore at `shore` fills.
@@ -217,11 +217,12 @@ pub(super) fn distributaries(
     let mut taken = vec![false; grid.len()];
     let mut count = 0;
     let unit = |(x, y): (f32, f32)| {
-        let len = (x * x + y * y).sqrt();
+        let len = libm::sqrtf(x * x + y * y);
         (x / len, y / len)
     };
     let code = |from: usize, to: usize| grid.neighbours(from).find(|&(_, n)| n == to).map_or(NO_FLOW, |(d, _)| d as u8);
-    let on_delta = |i: usize| delta[i] > 0.0 && !flow.ocean[i];
+    let is_lake: Vec<bool> = water.iter().zip(ground.iter()).map(|(&w, &g)| w > g).collect();
+    let on_delta = |i: usize| delta[i] > 0.0 && !flow.ocean[i] && !is_lake[i];
     // Rivers from their sources down: the first cell of each beside its delta is the apex.
     let mut passed = vec![false; grid.len()];
     for &apex in flow.order.iter().rev() {
@@ -276,7 +277,13 @@ pub(super) fn distributaries(
                 let next = grid
                     .neighbours(at)
                     .map(|(_, n)| n)
-                    .filter(|&n| ground[n] < ground[at] && !taken[n] && n != entry && !way.contains(&n))
+                    .filter(|&n| {
+                        ground[n] < ground[at]
+                            && (flow.ocean[n] || !is_lake[n])
+                            && !taken[n]
+                            && n != entry
+                            && !way.contains(&n)
+                    })
                     .filter(|&n| channels.iter().all(|(c, _)| !c.contains(&n)))
                     .min_by(|&a, &b| ground[a].total_cmp(&ground[b]).then(a.cmp(&b)));
                 match next {
@@ -294,13 +301,18 @@ pub(super) fn distributaries(
         if channels.len() < 2 {
             continue;
         }
-        // The river leaves its old way for the channels.
+        // The river leaves its old way for the channels: follow `flow_dir` and clear stale
+        // `main_donor` links pointing from the abandoned path.
         let mut at = apex;
         while flow_dir[at] != NO_FLOW && !flow.ocean[at] {
-            at = flow.receiver[at] as usize;
-            if !flow.ocean[at] {
-                discharge[at] = (discharge[at] - q).max(0.0);
+            let Some(next) = grid.neighbour(at, flow_dir[at] as usize) else { break };
+            if !flow.ocean[next] {
+                discharge[next] = (discharge[next] - q).max(0.0);
+                if main_donor[next] == at as u32 {
+                    main_donor[next] = u32::MAX;
+                }
             }
+            at = next;
         }
         flow_dir[apex] = code(apex, entry);
         main_donor[entry] = apex as u32;

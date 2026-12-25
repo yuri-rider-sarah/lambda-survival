@@ -1,7 +1,7 @@
 // Sky: a full-screen triangle drawn behind everything.
 
 struct VertexOut {
-    @builtin(position) clip: vec4<f32>,
+    @invariant @builtin(position) clip: vec4<f32>,
     @location(0) ndc: vec2<f32>,
 };
 

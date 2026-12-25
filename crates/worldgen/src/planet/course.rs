@@ -7,6 +7,7 @@
 //! from the stored planet alone, so they agree everywhere (across chunk borders too).
 
 use super::{CELL_SIZE, Cell, Planet};
+use crate::math::catmull_rom;
 
 /// The courses of a cell read cells up to this far from it (each way): the next cell
 /// downstream and the one after, the main one upstream, and a distributary's apex and the
@@ -15,7 +16,7 @@ pub(crate) const COURSE_READS: i64 = 2;
 /// A river ending in the sea or a lake carries on this far (blocks) past the course point of
 /// the cell it drains into, so that its channel reaches the water wherever the shore falls
 /// between the cells.
-const MOUTH_REACH: f64 = CELL_SIZE as f64;
+pub(crate) const MOUTH_REACH: f64 = CELL_SIZE as f64;
 /// Straight pieces each cell's curve is drawn with.
 pub const COURSE_PIECES: usize = 6;
 /// Channel width per √(m³/s), in metres (natural rivers: about 2.5 to 7).
@@ -48,11 +49,12 @@ pub struct Course {
     pub in_lake: bool,
 }
 
-/// The courses of rivers through cell `(x, y)` (cell coordinates, unwrapped; `cells` gives
-/// the cell at any): the river leaving it, if it has one, and a distributary coming into it
-/// from its delta's apex, if it has one. Points are in blocks from cell (0, 0)'s corner.
-pub(crate) fn courses(x: i64, y: i64, cells: &dyn Fn(i64, i64) -> Cell) -> [Option<Course>; 2] {
-    let c = cells(x, y);
+/// The courses of rivers through cell `(x, y)` (cell coordinates, unwrapped; `cells` returns
+/// `None` outside the world's north/south walls): the river leaving it, if it has one, and a
+/// distributary coming into it from its delta's apex, if it has one. Points are in blocks from
+/// cell (0, 0)'s corner.
+pub(crate) fn courses(x: i64, y: i64, cells: &dyn Fn(i64, i64) -> Option<Cell>) -> [Option<Course>; 2] {
+    let Some(c) = cells(x, y) else { return [None, None] };
     if !c.has_river() {
         return [None, None];
     }
@@ -60,13 +62,13 @@ pub(crate) fn courses(x: i64, y: i64, cells: &dyn Fn(i64, i64) -> Cell) -> [Opti
 }
 
 /// The river leaving a cell: from its course point to the next cell's.
-fn outflow(x: i64, y: i64, c: &Cell, cells: &dyn Fn(i64, i64) -> Cell) -> Option<Course> {
+fn outflow(x: i64, y: i64, c: &Cell, cells: &dyn Fn(i64, i64) -> Option<Cell>) -> Option<Course> {
     let (dx, dy) = c.flow?;
     let (rx, ry) = (x + dx as i64, y + dy as i64);
-    let down = cells(rx, ry);
+    let down = cells(rx, ry)?;
     // Upstream: where a distributary comes from, or the largest river draining into the cell.
     let up = match c.source {
-        Some((sx, sy)) => Some(point(x + sx as i64, y + sy as i64, &cells(x + sx as i64, y + sy as i64))),
+        Some((sx, sy)) => cells(x + sx as i64, y + sy as i64).map(|a| point(x + sx as i64, y + sy as i64, &a)),
         None => upstream(x, y, cells),
     };
     // Downstream: where the next cell's river goes, if the river goes on.
@@ -87,10 +89,10 @@ fn ends(c: &Cell, down: &Cell) -> bool {
 /// Where the river leaving a cell ends: at the next cell's course point, or, if it ends in
 /// standing water, carried on into it (nothing joins it there). Every curve ending there or
 /// heading for it takes the point from here, so that they meet.
-fn outflow_end(x: i64, y: i64, c: &Cell, cells: &dyn Fn(i64, i64) -> Cell) -> Option<[f64; 2]> {
+fn outflow_end(x: i64, y: i64, c: &Cell, cells: &dyn Fn(i64, i64) -> Option<Cell>) -> Option<[f64; 2]> {
     let (dx, dy) = c.flow?;
     let (rx, ry) = (x + dx as i64, y + dy as i64);
-    let down = cells(rx, ry);
+    let down = cells(rx, ry)?;
     let (p1, p2) = (point(x, y, c), point(rx, ry, &down));
     if !ends(c, &down) {
         return Some(p2);
@@ -101,10 +103,10 @@ fn outflow_end(x: i64, y: i64, c: &Cell, cells: &dyn Fn(i64, i64) -> Cell) -> Op
 }
 
 /// A distributary coming into a cell: from its delta's apex's course point to the cell's.
-fn distributary(x: i64, y: i64, c: &Cell, cells: &dyn Fn(i64, i64) -> Cell) -> Option<Course> {
+fn distributary(x: i64, y: i64, c: &Cell, cells: &dyn Fn(i64, i64) -> Option<Cell>) -> Option<Course> {
     let (sx, sy) = c.source?;
     let (ax, ay) = (x + sx as i64, y + sy as i64);
-    let apex = cells(ax, ay);
+    let apex = cells(ax, ay)?;
     Some(Course {
         points: curve(upstream(ax, ay, cells), point(ax, ay, &apex), point(x, y, c), outflow_end(x, y, c, cells)),
         surface: [apex.water as f64, c.water as f64],
@@ -120,12 +122,12 @@ fn point(x: i64, y: i64, c: &Cell) -> [f64; 2] {
 }
 
 /// The course point of the largest river draining into a cell, if any.
-fn upstream(x: i64, y: i64, cells: &dyn Fn(i64, i64) -> Cell) -> Option<[f64; 2]> {
+fn upstream(x: i64, y: i64, cells: &dyn Fn(i64, i64) -> Option<Cell>) -> Option<[f64; 2]> {
     (-1..=1)
         .flat_map(|j| (-1..=1).map(move |i| (i, j)))
         .filter(|&(i, j)| (i, j) != (0, 0))
         .filter_map(|(i, j)| {
-            let n = cells(x + i, y + j);
+            let n = cells(x + i, y + j)?;
             (n.has_river() && n.flow == Some((-i as i32, -j as i32))).then(|| (point(x + i, y + j, &n), n.discharge))
         })
         .fold(None, |best: Option<([f64; 2], f32)>, (p, q)| match best {
@@ -142,7 +144,7 @@ fn curve(p0: Option<[f64; 2]>, p1: [f64; 2], p2: [f64; 2], p3: Option<[f64; 2]>)
     let p3 = p3.unwrap_or([2.0 * p2[0] - p1[0], 2.0 * p2[1] - p1[1]]);
     std::array::from_fn(|k| {
         let t = k as f64 / COURSE_PIECES as f64;
-        std::array::from_fn(|a| catmull_rom(p0[a], p1[a], p2[a], p3[a], t))
+        std::array::from_fn(|a| catmull_rom([p0[a], p1[a], p2[a], p3[a]], t))
     })
 }
 
@@ -169,17 +171,13 @@ impl Course {
     }
 }
 
-/// Catmull–Rom interpolation between `b` (t = 0) and `c` (t = 1).
-fn catmull_rom(a: f64, b: f64, c: f64, d: f64, t: f64) -> f64 {
-    0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (3.0 * (b - c) + d - a) * t * t * t)
-}
-
 impl Planet {
     /// The courses of rivers through a cell (see [`Course`]), in world blocks (X unwrapped
     /// next to the cell): the river leaving it, and a distributary coming into it.
     pub fn river_courses(&self, cx: usize, cy: usize) -> impl Iterator<Item = Course> {
         let (w, h) = self.size();
-        let cells = |x: i64, y: i64| self.cell(x.rem_euclid(w as i64) as usize, y.clamp(0, h as i64 - 1) as usize);
+        let cells =
+            |x: i64, y: i64| (0..h as i64).contains(&y).then(|| self.cell(x.rem_euclid(w as i64) as usize, y as usize));
         let south = self.shape.min_block_y() as f64;
         courses(cx as i64, cy as i64, &cells).into_iter().flatten().map(move |mut c| {
             for p in &mut c.points {

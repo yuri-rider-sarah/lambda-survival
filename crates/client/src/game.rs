@@ -13,9 +13,10 @@ use crate::sky::{self, Sky, SolarTime};
 use glam::DVec3;
 use lambda_engine::inventory::InventoryAction;
 use lambda_engine::player::{HandInput, MoveInput, MoveMode, Player};
-use lambda_engine::{Changes, Command, PlayerInput, World};
-use lambda_world::Content;
+use lambda_engine::{Changes, PlayerInput, World};
 use lambda_world::time::TICK_DURATION;
+use lambda_world::{BlockPos, Content};
+use rustc_hash::FxHashMap;
 
 /// Most ticks run in one frame; after a longer stall the game just slows down rather than
 /// freezing to catch up.
@@ -104,14 +105,16 @@ impl Game {
     pub fn update(&mut self, dt: f32, input: FrameInput) -> anyhow::Result<()> {
         let tick = TICK_DURATION.as_secs_f64();
         self.accumulator += dt as f64 * self.session.pace();
+        let due = (self.accumulator / tick) as u64;
+        if due > MAX_TICKS_PER_FRAME as u64 {
+            let dropped = due - MAX_TICKS_PER_FRAME as u64;
+            self.session.skip_ticks(dropped);
+            self.accumulator -= dropped as f64 * tick;
+        }
         let mut ticks = 0;
-        while self.accumulator >= tick {
+        while self.accumulator >= tick && ticks < MAX_TICKS_PER_FRAME {
             self.accumulator -= tick;
             ticks += 1;
-            if ticks > MAX_TICKS_PER_FRAME {
-                self.accumulator = 0.0;
-                break;
-            }
             self.previous_eye = self.player().eye();
             let (yaw, pitch) = (self.camera.yaw, self.camera.pitch);
             let movement = MoveInput { fly: self.fly, ..input.movement };
@@ -148,19 +151,9 @@ impl Game {
         self.fly = !self.fly;
     }
 
-    /// Moves the player so their eyes are at `eye`, flying or not (only on an engine of our
-    /// own).
-    pub fn place_eye(&mut self, eye: DVec3, fly: bool) -> anyhow::Result<()> {
-        self.session.place_eye(eye)?;
+    /// Sets whether the player flies from the next tick (used for `--pos` screenshots).
+    pub fn set_flight(&mut self, fly: bool) {
         self.fly = fly;
-        self.previous_eye = eye;
-        self.camera.pos = eye;
-        Ok(())
-    }
-
-    /// Runs an administrative command.
-    pub fn execute(&mut self, command: Command) -> anyhow::Result<()> {
-        self.session.execute(command)
     }
 
     pub fn sky(&self) -> Sky {
@@ -182,9 +175,18 @@ impl Game {
         let world = self.world();
         let player = self.player();
         let players = self.session.others(clock);
-        // Cracks on every block being broken, by anyone.
+        // Cracks on every block being broken, deduplicated by canonical block position (taking
+        // the furthest progress if multiple players break the same block simultaneously).
+        let shape = world.shape();
         let breaking = players.iter().map(|(_, a)| a.pose.breaking).chain([player.breaking()]).flatten();
-        let cracks = breaking.filter_map(|b| Some((b.pos, b.progress(world)?))).collect();
+        let mut crack_map: FxHashMap<BlockPos, f32> = FxHashMap::default();
+        for b in breaking {
+            if let Some(p) = b.progress(world) {
+                let pos = shape.canonical_block(b.pos);
+                crack_map.entry(pos).and_modify(|cur| *cur = cur.max(p)).or_insert(p);
+            }
+        }
+        let cracks = crack_map.into_iter().collect();
         let mut scene =
             Scene { items: self.session.items(), players, selection: None, cracks, held: None, hud: None, clock };
         if interface == Interface::Hidden {

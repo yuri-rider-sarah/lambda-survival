@@ -23,12 +23,13 @@ pub use item::{ItemState, LooseItem};
 pub(crate) use item::{picks_up, pickup_reach};
 
 use crate::world::World;
-use lambda_world::{ChunkPos, Content};
-use rustc_hash::FxHashMap;
+use lambda_save::LooseItemRecord;
+use lambda_world::{ChunkPos, Content, ItemRegistry, WorldShape};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Identifies an entity for as long as it exists.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct EntityId(pub u64);
 
 pub enum Entity {
@@ -63,10 +64,10 @@ impl Entity {
         }
     }
 
-    /// The column it is in.
-    pub fn chunk(&self) -> ChunkPos {
+    /// The canonical column it is in.
+    pub fn chunk(&self, shape: WorldShape) -> ChunkPos {
         match self {
-            Self::Item(item) => item.chunk(),
+            Self::Item(item) => item.chunk(shape),
         }
     }
 
@@ -89,9 +90,18 @@ impl Entity {
     }
 }
 
-/// The entities in an engine.
+impl EntityState {
+    /// Whether this entity state has valid item/block ids and finite coordinates.
+    pub fn is_valid(&self, items: &ItemRegistry) -> bool {
+        match self {
+            Self::Item(s) => s.stack.is_valid(items) && s.body.pos.is_finite() && s.body.vel.is_finite(),
+        }
+    }
+}
+
+/// The entities in an engine, stored in deterministic `EntityId` order.
 pub struct Entities {
-    entities: FxHashMap<EntityId, Entity>,
+    entities: BTreeMap<EntityId, Entity>,
     next_id: u64,
     /// The server tick under way.
     now: u64,
@@ -101,7 +111,7 @@ impl Entities {
     /// No entities yet, with tick `now` under way. Entities spawned here get ids from `first`
     /// up (so a predicting engine's provisional ones don't clash with the server's).
     pub(crate) fn new(first: u64, now: u64) -> Self {
-        Self { entities: FxHashMap::default(), next_id: first, now }
+        Self { entities: BTreeMap::new(), next_id: first, now }
     }
 
     /// The server tick under way: what happens now happens in it.
@@ -137,11 +147,24 @@ impl Entities {
         self.next_id
     }
 
-    /// Spawns the entity `make` makes from its seed.
-    fn spawn(&mut self, make: impl FnOnce(u64) -> Entity) {
+    /// Spawns the entity `make` makes from its seed and returns its id.
+    fn spawn(&mut self, make: impl FnOnce(u64) -> Entity) -> EntityId {
         let id = EntityId(self.next_id);
         self.next_id += 1;
         self.entities.insert(id, make(id.0));
+        id
+    }
+
+    /// Serialises all loose items for atomic world-state persistence.
+    pub(crate) fn to_item_records(&self, items: &ItemRegistry) -> Vec<LooseItemRecord> {
+        self.items().map(|(_, item)| item.to_record(items)).collect()
+    }
+
+    /// Restores saved loose items on world load.
+    pub(crate) fn restore_items(&mut self, records: &[LooseItemRecord], shape: WorldShape, items: &ItemRegistry) {
+        for r in records {
+            self.restore_item(r, shape, items);
+        }
     }
 
     /// Sets an entity's state as the server sent it: a new entity, or one changed (keeping its

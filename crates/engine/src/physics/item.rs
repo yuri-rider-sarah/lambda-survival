@@ -43,10 +43,13 @@ impl ItemBody {
 pub fn step_item(item: &mut ItemBody, dt: f64, world: &impl BlockSource, blocks: &BlockRegistry) {
     let solid = |s| is_solid(s, blocks);
     if any_cell(item.min(), item.max(), world, solid) {
-        // A block was put where the item is: lift it out on top.
+        // A block was put where the item is: lift it onto the first open space within
+        // `MAX_UNSTICK` blocks above. If still deeply buried, stay put instead of rocketing up.
+        let mut probe = *item;
         for _ in 0..MAX_UNSTICK {
-            item.pos.z = item.pos.z.floor() + 1.0;
-            if !any_cell(item.min(), item.max(), world, solid) {
+            probe.pos.z = probe.pos.z.floor() + 1.0;
+            if !any_cell(probe.min(), probe.max(), world, solid) {
+                item.pos.z = probe.pos.z;
                 break;
             }
         }

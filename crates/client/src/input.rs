@@ -50,7 +50,32 @@ pub enum Action {
 }
 
 impl Action {
-    const COUNT: usize = Action::EmptyHand as usize + 1;
+    const ALL: [Action; 23] = [
+        Action::Forward,
+        Action::Back,
+        Action::Left,
+        Action::Right,
+        Action::Up,
+        Action::Down,
+        Action::Fast,
+        Action::ToggleFlight,
+        Action::ReleaseMouse,
+        Action::Break,
+        Action::Place,
+        Action::Inventory,
+        Action::Drop,
+        Action::Hotbar1,
+        Action::Hotbar2,
+        Action::Hotbar3,
+        Action::Hotbar4,
+        Action::Hotbar5,
+        Action::Hotbar6,
+        Action::Hotbar7,
+        Action::Hotbar8,
+        Action::Hotbar9,
+        Action::EmptyHand,
+    ];
+    const COUNT: usize = Self::ALL.len();
 
     /// For hotbar actions, the slot to hold (`None` for an empty hand).
     pub fn hotbar_slot(self) -> Option<Option<u8>> {
@@ -70,15 +95,18 @@ pub enum Input {
     Mouse(MouseButton),
 }
 
-/// The input for each action. One per action.
-const BINDINGS: [(Input, Action); Action::COUNT] = [
+/// Many-to-one mapping from physical inputs to actions (e.g. left and right Shift both map to
+/// [`Action::Down`]).
+const BINDINGS: &[(Input, Action)] = &[
     (Input::Key(KeyCode::KeyW), Action::Forward),
     (Input::Key(KeyCode::KeyS), Action::Back),
     (Input::Key(KeyCode::KeyA), Action::Left),
     (Input::Key(KeyCode::KeyD), Action::Right),
     (Input::Key(KeyCode::Space), Action::Up),
     (Input::Key(KeyCode::ShiftLeft), Action::Down),
+    (Input::Key(KeyCode::ShiftRight), Action::Down),
     (Input::Key(KeyCode::ControlLeft), Action::Fast),
+    (Input::Key(KeyCode::ControlRight), Action::Fast),
     (Input::Key(KeyCode::KeyF), Action::ToggleFlight),
     (Input::Key(KeyCode::Escape), Action::ReleaseMouse),
     (Input::Mouse(MouseButton::Left), Action::Break),
@@ -97,9 +125,13 @@ const BINDINGS: [(Input, Action); Action::COUNT] = [
     (Input::Key(KeyCode::Digit0), Action::EmptyHand),
 ];
 
+const _: () = assert!(BINDINGS.len() <= u32::BITS as usize);
+
 /// The held actions, with the order they were pressed in.
 #[derive(Default)]
 pub struct Controls {
+    /// Bitset of currently held indices into [`BINDINGS`].
+    held_bindings: u32,
     /// For each held action, when it was pressed (a count of presses so far).
     pressed_at: [Option<u64>; Action::COUNT],
     presses: u64,
@@ -109,7 +141,12 @@ impl Controls {
     /// Records a key or button going down. Returns its action if it wasn't already held (so key
     /// repeats don't count, and don't change the press order).
     pub fn press(&mut self, input: Input) -> Option<Action> {
-        let action = action_for(input)?;
+        let (idx, action) = binding_for(input)?;
+        let bit = 1u32 << idx;
+        if self.held_bindings & bit != 0 {
+            return None;
+        }
+        self.held_bindings |= bit;
         let slot = &mut self.pressed_at[action as usize];
         if slot.is_some() {
             return None;
@@ -120,13 +157,19 @@ impl Controls {
     }
 
     pub fn release(&mut self, input: Input) {
-        if let Some(action) = action_for(input) {
+        let Some((idx, action)) = binding_for(input) else { return };
+        self.held_bindings &= !(1u32 << idx);
+        // Keep the action held if another input bound to the same action is still down.
+        let still_held =
+            BINDINGS.iter().enumerate().any(|(i, &(_, a))| a == action && (self.held_bindings & (1u32 << i)) != 0);
+        if !still_held {
             self.pressed_at[action as usize] = None;
         }
     }
 
     /// Releases everything (when the window loses focus, its key-up events go elsewhere).
     pub fn release_all(&mut self) {
+        self.held_bindings = 0;
         self.pressed_at = Default::default();
     }
 
@@ -158,8 +201,8 @@ impl Controls {
     }
 }
 
-fn action_for(input: Input) -> Option<Action> {
-    BINDINGS.iter().find(|&&(i, _)| i == input).map(|&(_, action)| action)
+fn binding_for(input: Input) -> Option<(usize, Action)> {
+    BINDINGS.iter().enumerate().find(|&(_, &(i, _))| i == input).map(|(idx, &(_, action))| (idx, action))
 }
 
 #[cfg(test)]
@@ -167,10 +210,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_action_is_bound_once() {
-        for (i, &(_, action)) in BINDINGS.iter().enumerate() {
-            assert_eq!(action as usize, i, "{action:?} out of order");
+    fn every_action_is_bound_at_least_once() {
+        for (i, &action) in Action::ALL.iter().enumerate() {
+            assert_eq!(action as usize, i, "{action:?} index mismatch");
+            assert!(BINDINGS.iter().any(|&(_, a)| a == action), "{action:?} has no binding");
         }
+    }
+
+    #[test]
+    fn many_to_one_bindings_keep_action_held_until_all_released() {
+        let mut controls = Controls::default();
+        assert_eq!(controls.press(Input::Key(KeyCode::ShiftLeft)), Some(Action::Down));
+        assert_eq!(controls.press(Input::Key(KeyCode::ShiftRight)), None);
+        controls.release(Input::Key(KeyCode::ShiftLeft));
+        assert!(controls.held(Action::Down));
+        controls.release(Input::Key(KeyCode::ShiftRight));
+        assert!(!controls.held(Action::Down));
     }
 
     #[test]

@@ -54,7 +54,7 @@ pub fn area(loaded: &Loaded, layer: Layer, size: [usize; 2], first: [f64; 2], sc
         return surface(loaded, layer, size, first, scale);
     }
     let [w, h] = size;
-    parallel_rows(h, w, |row, out| {
+    parallel_rows(h, w * 3, |row, out| {
         for col in 0..w {
             let (x, y) = (first[0] + col as f64 * scale, first[1] - row as f64 * scale);
             out.extend_from_slice(&layer.color(&loaded.planet, x, y));
@@ -91,7 +91,7 @@ fn surface(loaded: &Loaded, layer: Layer, [w, h]: [usize; 2], first: [f64; 2], s
         out.push(tile_rows.concat());
     });
     let surfaces: Vec<Surface> = bands.concat();
-    parallel_rows(h, w, |row, out| {
+    parallel_rows(h, w * 3, |row, out| {
         for col in 0..w {
             let s = surfaces[(row + 1) * stride + col + 1];
             let g = |dc: usize, dr: usize| surfaces[(row + dr) * stride + col + dc].ground as f64;
@@ -123,9 +123,9 @@ fn under_water(floor: [u8; 3], depth: i32) -> [u8; 3] {
     std::array::from_fn(|k| (floor[k] as f32 * (1.0 - t) + SEA[k] as f32 * t) as u8)
 }
 
-/// Fills rows in parallel: `fill(row, out)` appends one row's values (`width` of them, or
-/// their bytes) to `out`.
-pub fn parallel_rows<T: Send>(rows: usize, width: usize, fill: impl Fn(usize, &mut Vec<T>) + Sync) -> Vec<T> {
+/// Fills rows in parallel: `fill(row, out)` appends one row's values (`items_per_row` of them)
+/// to `out`.
+pub fn parallel_rows<T: Send>(rows: usize, items_per_row: usize, fill: impl Fn(usize, &mut Vec<T>) + Sync) -> Vec<T> {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let per = rows.div_ceil(threads).max(1);
     let parts: Vec<Vec<T>> = std::thread::scope(|s| {
@@ -134,7 +134,7 @@ pub fn parallel_rows<T: Send>(rows: usize, width: usize, fill: impl Fn(usize, &m
             .map(|start| {
                 let fill = &fill;
                 s.spawn(move || {
-                    let mut out = Vec::with_capacity(per * width * 3);
+                    let mut out = Vec::with_capacity(per * items_per_row);
                     for row in start..(start + per).min(rows) {
                         fill(row, &mut out);
                     }

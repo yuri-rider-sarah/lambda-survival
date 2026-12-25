@@ -146,7 +146,7 @@ fn set_blocks(server: &Server, blocks: Vec<(BlockPos, BlockState)>) {
     let start = Instant::now();
     while !server.run({
         let blocks = blocks.clone();
-        move |e| blocks.iter().all(|&(pos, state)| e.world_mut().set_block(pos, state).is_ok())
+        move |e| blocks.iter().all(|&(pos, state)| e.set_block(pos, state).is_ok())
     }) {
         assert!(start.elapsed() < Duration::from_secs(10), "columns not loaded");
         std::thread::sleep(TICK_DURATION);
@@ -223,7 +223,7 @@ fn predicted_actions_are_confirmed_or_undone() {
     let other = BlockPos::new(19, 16, 100);
     client.replica_mut().set_input(aim(eye, top(other), BREAK));
     run_until(&mut client, &mut pacer, |c| c.replica().world().block(other) == Ok(BlockState::AIR));
-    server.run(move |e| e.world_mut().set_block(other, glass).unwrap());
+    server.run(move |e| e.set_block(other, glass).unwrap());
     client.replica_mut().set_input(aim(eye, top(other), HandInput::default()));
     run_until(&mut client, &mut pacer, |c| c.replica().pending_count() == 0);
     assert_eq!(client.replica().world().block(other), Ok(glass));
@@ -333,7 +333,7 @@ fn a_block_placed_where_the_client_walked_corrects_it_at_once() {
         move |e| {
             let gus = e.players().next().unwrap().body().pos.x;
             for &pos in &wall {
-                e.world_mut().set_block(pos, granite).unwrap();
+                e.set_block(pos, granite).unwrap();
             }
             gus
         }
@@ -478,18 +478,20 @@ fn a_queue_longer_than_needed_drains_away() {
         client.tick().unwrap();
     }
     let start = Instant::now();
-    let mut slowed = None;
-    while slowed.is_none() || client.pace() < 1.0 {
+    let mut slowed_ticks = 0u32;
+    // Wait at least past the 2s delay window so the pre-burst samples expire even if an earlier
+    // warmup jitter blip briefly slowed pacing first, then keep running until pacing settles.
+    while start.elapsed() < Duration::from_secs(3) || slowed_ticks == 0 || client.pace() < 1.0 {
         client.tick().unwrap();
-        pacer.wait_at(client.pace());
-        if client.pace() < 1.0 && slowed.is_none() {
-            slowed = Some(start.elapsed());
+        let pace = client.pace();
+        if pace < 1.0 {
+            slowed_ticks += 1;
         }
-        assert!(start.elapsed() < Duration::from_secs(15), "slowed down after {slowed:?}");
+        pacer.wait_at(pace);
+        assert!(start.elapsed() < Duration::from_secs(15), "still draining after {slowed_ticks} slowed ticks");
     }
-    // About 10 ticks of real time made up at the slower pace.
-    let drained = start.elapsed() - slowed.unwrap();
-    assert!(drained > Duration::from_secs(2), "{drained:?}");
+    // About 10 ticks of real time made up at the slower pace (> 2s of slowed ticks).
+    assert!(slowed_ticks > 120, "only slowed for {slowed_ticks} ticks");
 }
 
 #[test]
@@ -500,7 +502,7 @@ fn players_see_each_other() {
     let floor = BlockPos::new(18, 16, 100);
     let mut ann = Remote::join(server.connect(), content.clone(), "Ann", 1).unwrap();
     // (Once the column has loaded.)
-    while !server.run(move |e| e.world_mut().set_block(floor, granite).is_ok()) {
+    while !server.run(move |e| e.set_block(floor, granite).is_ok()) {
         std::thread::sleep(TICK_DURATION);
     }
     server.run(|e| e.execute(lambda_engine::Command::Give { item: "dirt".into(), count: 1 }).unwrap());
