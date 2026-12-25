@@ -187,6 +187,20 @@ are first needed.
   it (the air cools 5 × 6.5 °C per km), so mountains have the climate of those they stand
   for: a treeline (where the warmest month is under 10 °C, which trees and the tundra soil
   rule share), and frost-shattered alpine ground above it.
+- **Proportions are the Earth's.** Lengths are scaled, shares aren't: how common each rock,
+  biome, climate and landform is should come near its share of the Earth's surface, measured
+  over several worlds, and any deliberate difference is noted here. For the rock that shows on
+  dry land (Blatt & Jones 1975; the GLiM map is close), as `exposed_rocks` reports it:
+
+  | | Earth | Generated |
+  |---|---|---|
+  | Sedimentary | 66 % | 60 % |
+  | Metamorphic | 17 % | 18 % |
+  | Intrusive | 9 % | 8 % |
+  | Volcanic | 8 % | 14 % |
+
+  There is more volcanic rock because there are more plates than on Earth, so more of the land
+  lies along their edges.
 - Sea level is z = 0.
 
 ### Planet simulation
@@ -236,7 +250,7 @@ world, on 4 cores: creating a world is rare, so quality comes first) and **store
      are cones at their own scale: arcs are rows of separate stratovolcanoes; hotspots leave
      chains of shield volcanoes along their plate's motion, older and lower down the chain
      (with rift zones that make their islands lobed), and volcanic fields on continents.
-     **Flood basalts** bury whole regions of a few continents under a lava plateau.
+     **Flood basalts** bury a region of a continent here and there under a lava plateau.
      Shields, platforms and granite batholiths fill in the rock provinces.
   2. **Crust → level**: shelves, slopes and the rise of continents' interiors give the level
      each cell's crust stands at.
@@ -282,8 +296,7 @@ world, on 4 cores: creating a world is rare, so quality comes first) and **store
      crust's original surface (its level, and all it rose by), the sediments' thickness over
      the basement (thick in mountain belts and at continents' edges, none on shields), folding
      and the position across the belt, the volcanoes' base, how basaltic their lava is (little
-     on continents, half in the ocean's arcs, wholly over hotspots) and the way to the nearest
-     summit, the granite's roof, and how oceanic the crust is. Old mountain belts have lost the
+     on continents, half in the ocean's arcs, wholly over hotspots), the granite's roof, and how oceanic the crust is. Old mountain belts have lost the
      more rock the older they are, so the younger show slate and quartzite, the oldest their
      gneiss roots. After erosion the volcanoes' layers are fitted to the ridges left.
   8. **Soils** by rules from climate, slope and sediment (tundra, desert below Köppen's
@@ -336,7 +349,6 @@ Generation is a sequence of passes over a column:
      it (no pit beside the water), and ground under the water lies at least a block below
      it. Neither detail nor outcrops take ground from above the water's level to below.
    - **Rock** (`crate::rock`) is worked out at each place from its history, newest events first:
-     dykes running out from volcanoes, and their necks, which stand out of the ground as walls;
      volcanic rock (flows and ash in layers following the surface the volcanoes built, before
      valleys cut it); granite that rose in domes; sediments (formations 20 to 75 blocks thick
      of one stone, in beds of varied thickness with weak partings, a bed passing sideways into
@@ -1300,7 +1312,7 @@ else can predict.
    - ~~6b. Planet simulation, inspected with the viewer.~~ Done.
    - ~~6c. Terrain and rivers.~~ Done.
    - 6d. Caves, ores, surface and vegetation, with the blocks they need. In order: ~~cross-section
-     view; rock formations; rock from its geological history, with faults and dykes, and
+     view; rock formations; rock from its geological history, with faults, and
      erosion by the rock exposed~~ (done); deposits in the strata, sediment and surface; fissures
      and veins along faults; karst; volcanic caves; rich tin and copper; surface and vegetation.
    - 6e. Spawn selection, tuning, and the first compatible version (`OLDEST_COMPATIBLE`).

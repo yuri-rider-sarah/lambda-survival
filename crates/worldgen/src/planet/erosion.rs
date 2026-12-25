@@ -45,7 +45,7 @@ const ROCK_DEPTH: f64 = 3.0;
 /// Erodibility `K` of an average rock in the stream-power law, with the usual exponents
 /// `m` = 0.5 (of the drainage area) and `n` = 1 (of the slope), in yr⁻¹ (Earth's: 10⁻⁶ for
 /// hard rock to 10⁻⁴ for soft). Each rock's is this times its own factor.
-const ERODIBILITY: f64 = 1.15e-5;
+const ERODIBILITY: f64 = 1.0e-5;
 /// Rainfall at which a cell's area counts fully towards drainage, in mm/yr.
 const REFERENCE_RAINFALL: f64 = 1000.0;
 /// Hillslope diffusivity, in m²/yr.

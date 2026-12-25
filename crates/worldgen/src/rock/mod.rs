@@ -43,9 +43,9 @@ pub(crate) enum Stone {
 }
 
 /// Grades (see `Geology::grade`) at which stones change.
-const SLATE_GRADE: f64 = 0.4;
-const MARBLE_GRADE: f64 = 0.55;
-const SCHIST_GRADE: f64 = 0.75;
+const SLATE_GRADE: f64 = 0.5;
+const MARBLE_GRADE: f64 = 0.65;
+const SCHIST_GRADE: f64 = 0.8;
 const GNEISS_GRADE: f64 = 1.3;
 
 impl Stone {

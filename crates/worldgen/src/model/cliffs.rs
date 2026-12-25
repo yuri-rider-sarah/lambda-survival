@@ -45,8 +45,6 @@ const LEDGE_RISE: f64 = 0.3;
 /// come out too close together for ledges of whole blocks.
 const LEDGE_DIP: (f64, f64) = (0.25, 0.75);
 
-/// How far dykes and necks stand out of the ground, in blocks.
-const WALL_HEIGHT: f64 = 5.0;
 /// Distance over which beds' dip is measured, in blocks.
 const DIP_STEP: f64 = 0.5;
 /// Ledges fade out this close (blocks) to a contact with other rock.
@@ -91,15 +89,10 @@ impl Cliffs {
         let shore = waterline.map_or(1.0, |w| smoothstep((height - w) / SHORE_FADE));
         // (It changes slowly: its own gradient is left out.)
         let factor = steep * shore * share;
-        let (mut h, mut g) = (height, gradient);
-        // Dykes and necks stand out anywhere, as softer rock around them wears away.
-        if let Some((rise, d_rise)) = wall(rock, (x, y)).filter(|_| shore * share > 0.0) {
-            h += shore * share * rise;
-            g = std::array::from_fn(|a| g[a] + shore * share * d_rise[a]);
-        }
         if factor <= 0.0 {
-            return (h, g);
+            return (height, gradient);
         }
+        let (mut h, mut g) = (height, gradient);
         let crag_height = rock.crag_height();
         let (e, de) = self.exposure.sample(x, y);
         let exposed = smoothstep((e - EXPOSURE_LEVEL) / EXPOSURE_EDGE);
@@ -133,8 +126,6 @@ impl Cliffs {
 pub(super) trait RockAt {
     /// The bedding at a place, if the rock is bedded there.
     fn bedding(&self, at: (f64, f64, f64)) -> Option<Bedding>;
-    /// How far into a dyke a place is (see `Strata::in_dyke`).
-    fn in_dyke(&self, at: (f64, f64)) -> Option<f64>;
     /// How far the crags stand out at their edges, in metres.
     fn crag_height(&self) -> f64;
 }
@@ -152,30 +143,9 @@ impl RockAt for Rocks<'_> {
         self.strata.bedding(self.map, at)
     }
 
-    fn in_dyke(&self, at: (f64, f64)) -> Option<f64> {
-        let volcanic = |(rock, _): &(Rock, f64)| matches!(rock, Rock::Volcanic | Rock::Basalt | Rock::Rift);
-        self.provinces.iter().any(volcanic).then(|| self.strata.in_dyke(self.map, at))?
-    }
-
     fn crag_height(&self) -> f64 {
         self.provinces.iter().map(|&(rock, w)| w * crag_height(rock)).sum()
     }
-}
-
-/// How far a dyke or a volcano's neck stands above the ground around (and the gradient of that),
-/// if there is one.
-fn wall(rock: &impl RockAt, (x, y): (f64, f64)) -> Option<(f64, [f64; 2])> {
-    // It rises over the block around its side.
-    let rise = |inside: f64| WALL_HEIGHT * smoothstep((inside + 0.6) / 0.8);
-    let here = rise(rock.in_dyke((x, y))?);
-    if here <= 0.0 {
-        return None;
-    }
-    let slope = |dx: f64, dy: f64| {
-        let at = |sign: f64| rock.in_dyke((x + sign * dx, y + sign * dy)).map_or(0.0, rise);
-        (at(1.0) - at(-1.0)) / (2.0 * DIP_STEP)
-    };
-    Some((here, [slope(DIP_STEP, 0.0), slope(0.0, DIP_STEP)]))
 }
 
 /// How far the beds move ground at `height` up or down (and the gradient of that), if the bed
@@ -224,10 +194,6 @@ mod tests {
         fn bedding(&self, (_, _, z): (f64, f64, f64)) -> Option<Bedding> {
             let k = (z / 7.0).floor();
             Some(Bedding { share: z / 7.0 - k, thickness: 7.0, holds_cliff: k as i64 % 2 == 0, inside: 100.0 })
-        }
-
-        fn in_dyke(&self, _: (f64, f64)) -> Option<f64> {
-            None
         }
 
         fn crag_height(&self) -> f64 {

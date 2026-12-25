@@ -36,7 +36,7 @@ const HOTSPOT_DECAY: f32 = 0.6;
 const HOTSPOT_RADIUS: f32 = 850.0;
 /// On continental crust a hotspot builds a field of smaller volcanoes: their height and radius
 /// are this share of an oceanic one's.
-const CONTINENTAL_HOTSPOT: f32 = 0.5;
+const CONTINENTAL_HOTSPOT: f32 = 0.3;
 /// Spacing of the volcanoes of a hotspot chain at a plate speed of 5 cm/yr, in blocks
 /// (closer on slower plates).
 const HOTSPOT_SPACING: f64 = 1200.0;
@@ -185,10 +185,6 @@ pub(super) struct Heap {
     /// How high (m), and how much of that is basalt.
     pub height: f32,
     pub basalt: f32,
-    /// How near its volcano's summit it is (the one it is nearest, for its size): the share of
-    /// the summit's height there; and the way from the summit, in blocks.
-    pub nearness: f32,
-    pub from_summit: [f32; 2],
 }
 
 pub(super) fn piles(grid: &Grid, volcanoes: &[Volcano]) -> Vec<Heap> {
@@ -197,11 +193,6 @@ pub(super) fn piles(grid: &Grid, volcanoes: &[Volcano]) -> Vec<Heap> {
         let heap = &mut out[i];
         heap.height += v.height * p;
         heap.basalt += v.height * p * v.mafic;
-        if p > heap.nearness {
-            let (x, y) = grid.center(i);
-            heap.nearness = p;
-            heap.from_summit = [grid.shape.delta_x_f64(v.x, x) as f32, (y - v.y) as f32];
-        }
     });
     out
 }

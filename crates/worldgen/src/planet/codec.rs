@@ -11,7 +11,7 @@ use crate::rock::GeologyMap;
 use lambda_world::WorldShape;
 
 /// Current planet format version written by [`Planet::encode`].
-pub const PLANET_FORMAT_VERSION: u16 = 6;
+pub const PLANET_FORMAT_VERSION: u16 = 7;
 
 /// Fixed header size before the LZ4 block: `version: u16`, `circumference_chunks: i32`,
 /// `y_span_chunks: i32`.

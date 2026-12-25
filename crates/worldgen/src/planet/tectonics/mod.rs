@@ -105,11 +105,11 @@ const BELT_CORE: f32 = 0.5;
 const ARC_VOLCANIC: f32 = 0.25;
 /// Continental crust is a shield (bare granite and gneiss) where the cover noise (-1 to 1) is
 /// below this, and under platform sediments elsewhere.
-const SHIELD_COVER: f32 = 0.05;
+const SHIELD_COVER: f32 = -0.22;
 /// Wavelength of the pattern of granite batholiths, in blocks.
 const PLUTON_WAVELENGTH: f64 = 1250.0;
 /// Batholiths are where their noise pattern exceeds this (-1 to 1: higher is rarer).
-const PLUTON_THRESHOLD: f32 = 0.3;
+const PLUTON_THRESHOLD: f32 = 0.35;
 
 /// Thickness of the sediments on a platform, in blocks, where the cover noise is at least
 /// [`FULL_COVER`] above [`SHIELD_COVER`]; they thin out towards the shields.
@@ -117,7 +117,7 @@ const PLATFORM_COVER: f32 = 260.0;
 const FULL_COVER: f32 = 0.5;
 /// Thickness of the sediments that filled the sea where a mountain belt rose, and of its
 /// foreland basins, in blocks; it is reached where the belt's profile is this.
-const BELT_COVER: f32 = 1100.0;
+const BELT_COVER: f32 = 1500.0;
 const BELT_COVER_AT: f32 = 0.3;
 /// Thickness of the sediments at a continent's edge, in blocks: they thin out landward over the
 /// shelf and seaward down the slope.
@@ -126,10 +126,10 @@ const MARGIN_COVER: f32 = 300.0;
 const FOLDED_AT: f32 = 0.4;
 /// Rock eroded from the crest of an old mountain belt since it rose, in blocks: from one that
 /// still has much of its relief, and from one worn flat long ago, which shows its roots.
-const OLD_OROGEN_EROSION: (f32, f32) = (400.0, 1300.0);
+const OLD_OROGEN_EROSION: (f32, f32) = (300.0, 1100.0);
 /// Share of its relief a belt keeps that counts as much.
 const LITTLE_WORN: f32 = 0.5;
-/// Thickness of the lava along an arc's crest between its volcanoes, at the fastest
+/// Thickness of the lava along an oceanic arc's crest between its volcanoes, at the fastest
 /// subduction, and in a rift's graben, in blocks.
 const ARC_LAVA: f32 = 120.0;
 const RIFT_LAVA: f32 = 130.0;
@@ -139,9 +139,9 @@ const OCEANIC_ARC_MAFIC: f32 = 0.47;
 /// whole region. One per this area of the world (blocks²), where the best of a few random
 /// places is a continent's interior; their radius, and thickness in the middle, in blocks; and
 /// the share of the thickness by which they raise the land (the rest fills it in, and sinks).
-const FLOOD_AREA: f64 = 16_000.0 * 16_000.0;
+const FLOOD_AREA: f64 = 26_000.0 * 26_000.0;
 const FLOOD_CANDIDATES: u32 = 6;
-const FLOOD_RADIUS: (f64, f64) = (1000.0, 2300.0);
+const FLOOD_RADIUS: (f64, f64) = (900.0, 1900.0);
 const FLOOD_LAVA: f32 = 260.0;
 const FLOOD_RISE: f32 = 0.6;
 /// Share of the height active belts rose by that their land keeps, roughly.
@@ -367,8 +367,9 @@ pub(super) fn simulate(params: GenParams, fine: &Grid) -> Tectonics {
             }
             u += ARC_UPLIFT * rate * p * (if continental { 1.0 } else { segment.max(0.0) });
             arc_profile[i] = (p, rate);
-            if ARC_LAVA * p * rate > lava {
-                (lava, mafic) = (ARC_LAVA * p * rate, if continental { 0.0 } else { OCEANIC_ARC_MAFIC });
+            // (On a continent, the land between the volcanoes keeps its own rock.)
+            if !continental && ARC_LAVA * p * rate > lava {
+                (lava, mafic) = (ARC_LAVA * p * rate, OCEANIC_ARC_MAFIC);
             }
             if p * rate > ARC_VOLCANIC {
                 r = Rock::Volcanic;
@@ -416,8 +417,6 @@ pub(super) fn simulate(params: GenParams, fine: &Grid) -> Tectonics {
             footing: UPLIFT_KEPT * raised - FLOOD_RISE * flood[i],
             volcanic: lava,
             granite: PLUTON_SIDES * (pluton_noise[i] - PLUTON_THRESHOLD - PLUTON_ABSENT * (1.0 - roots)),
-            magma: 0.0,
-            from_summit: [0.0; 2],
         };
         rock[i] = r;
     }
@@ -451,8 +450,6 @@ pub(super) fn simulate(params: GenParams, fine: &Grid) -> Tectonics {
             s.mafic = (s.mafic * s.volcanic + pile.basalt) / (pile.height + s.volcanic);
         }
         s.volcanic += pile.height;
-        s.magma = pile.nearness;
-        s.from_summit = pile.from_summit;
     }
     out.structure = structure;
     log::debug!("tectonics: {} volcanoes", cones.len());
@@ -463,7 +460,8 @@ pub(super) fn simulate(params: GenParams, fine: &Grid) -> Tectonics {
 /// continents' edges, `rough` a noise that bends the floods' own.
 fn floods(grid: &Grid, stream: &Stream, inland: &[Option<(f32, f32)>], rough: &[f32]) -> Vec<f32> {
     let stream = stream.child("flood basalts");
-    let count = (grid.len() as f64 * grid.area() / FLOOD_AREA).round() as i64;
+    // (A small world has one with the chance its area gives.)
+    let count = (grid.len() as f64 * grid.area() / FLOOD_AREA + stream.rng2(-1, 0).unit()).floor() as i64;
     let mut out = vec![0.0f32; grid.len()];
     for k in 0..count {
         let mut rng = stream.rng2(k, 0);

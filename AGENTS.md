@@ -39,6 +39,11 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
   that changes its established design, over a workaround. (Example: underwater lighting was
   fixed by giving the light engine fractional levels and physical water absorption, not by
   recomputing brightness in the shader.)
+- World generation matches the Earth's proportions: how common each rock, biome, climate,
+  landform and so on is should come near its real share of the Earth's surface (look the numbers
+  up, with a source), unless the design doc gives a reason to differ. Tune against a measured
+  report over several worlds, not by eye (e.g. `exposed_rocks` in
+  `crates/worldgen/src/generator.rs`), and prefer changing how things form over adding quotas.
 - Give tunable values named constants (with a doc comment and units) instead of inline
   literals, especially gameplay-relevant ones, in Rust and in shaders.
 - Keep items private unless another module needs them; don't make helpers `pub` just because

@@ -90,7 +90,7 @@ pub(super) fn sediments(stream: Stream) -> Pile {
     use Stone::*;
     /// A formation's stone, the stone it passes into nearer mountains, and its share.
     const FORMATIONS: [(Stone, Stone, u32); 6] = [
-        (Limestone, Limestone, 2),
+        (Limestone, Limestone, 3),
         (Limestone, Shale, 3),
         (Sandstone, Sandstone, 2),
         (Sandstone, Conglomerate, 1),

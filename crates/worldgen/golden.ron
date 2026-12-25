@@ -50,4 +50,6 @@
     // oceans, old mountain belts by age; thrusts, steep faults, dykes; greenstone, gabbro,
     // rhyolite and conglomerate (planet format 6).
     (version: 12, terrain: 0x8acca05032ce16d2, full: 0x6359638ab87bdf6e),
+    // Rocks show in about the Earth's proportions; no dykes (planet format 7).
+    (version: 13, terrain: 0x7e6a8d713d54608b, full: 0xd66cd7feb5fe39c5),
 ]

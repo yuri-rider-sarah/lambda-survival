@@ -322,36 +322,69 @@ mod reports {
     use super::*;
     use lambda_world::{Content, WorldShape};
 
-    /// Which rocks show in each rock province, on dry land.
+    /// Which rocks show on dry land, over a few worlds, beside the Earth's shares, which they
+    /// should come near (design doc §7, Scale); and which show in each rock province.
     #[test]
     #[ignore = "a report; run with --release --ignored --nocapture"]
     fn exposed_rocks() {
-        let params = GenParams { seed: 1, shape: WorldShape::new(1024, 512).unwrap() };
-        let planet = Planet::simulate(params).unwrap();
-        let strata = crate::rock::Strata::new(params);
-        let mut counts = std::collections::BTreeMap::<String, std::collections::BTreeMap<String, u32>>::new();
-        let (w, h) = planet.size();
+        use crate::rock::{Stone, Strata};
+        use std::collections::BTreeMap;
+        /// Shares of the Earth's land (%), by Blatt & Jones 1975. Within the sedimentary rock,
+        /// about a quarter is carbonate, and shale and sandstone share the rest about equally
+        /// (Amiotte Suchet et al. 2003).
+        const EARTH: [(&str, f64); 4] =
+            [("sedimentary", 66.0), ("metamorphic", 17.0), ("intrusive", 9.0), ("volcanic", 8.0)];
+        /// Loose sediment thicker than this (m) counts as what shows, as on geological maps.
+        const MAPPED: f32 = 3.0;
+
+        let mut kinds = BTreeMap::<&str, u32>::new();
+        let mut provinces = BTreeMap::<String, BTreeMap<String, u32>>::new();
         let mut heights = Vec::new();
-        for (cx, cy) in (0..h).step_by(3).flat_map(|y| (0..w).step_by(3).map(move |x| (x, y))) {
-            let c = planet.cell(cx, cy);
-            if c.sea || c.has_lake() {
-                continue;
-            }
-            heights.push(c.elevation);
-            let (x, y) = planet.cell_center(cx, cy);
-            let stone = strata.exposed(planet.geology(), (x, y, (c.elevation - c.sediment) as f64 - 1.0));
-            for province in [format!("{:?}", c.rock), "(all)".into()] {
-                *counts.entry(province).or_default().entry(format!("{stone:?}")).or_default() += 1;
+        // (Independent worlds: side by side, as each leaves cores idle part of the time.)
+        let worlds: Vec<_> = std::thread::scope(|s| {
+            let simulate = |seed| {
+                let params = GenParams { seed, shape: WorldShape::new(768, 512).unwrap() };
+                (params, Planet::simulate(params).unwrap())
+            };
+            let runs: Vec<_> = (1..=4).map(|seed| s.spawn(move || simulate(seed))).collect();
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        for (params, planet) in worlds {
+            let strata = Strata::new(params);
+            let (w, h) = planet.size();
+            for (cx, cy) in (0..h).step_by(3).flat_map(|y| (0..w).step_by(3).map(move |x| (x, y))) {
+                let c = planet.cell(cx, cy);
+                if c.sea || c.has_lake() {
+                    continue;
+                }
+                heights.push(c.elevation);
+                let (x, y) = planet.cell_center(cx, cy);
+                let stone = strata.exposed(planet.geology(), (x, y, (c.elevation - c.sediment) as f64 - 1.0));
+                let kind = match stone {
+                    _ if c.sediment > MAPPED => "sedimentary",
+                    Stone::Sandstone | Stone::Conglomerate | Stone::Limestone | Stone::Shale => "sedimentary",
+                    Stone::Granite | Stone::Gabbro => "intrusive",
+                    Stone::Basalt | Stone::Andesite | Stone::Rhyolite | Stone::Tuff => "volcanic",
+                    _ => "metamorphic",
+                };
+                *kinds.entry(kind).or_default() += 1;
+                let name = if c.sediment > MAPPED { "Loose".to_owned() } else { format!("{stone:?}") };
+                for province in [format!("{:?}", c.rock), "(all)".into()] {
+                    *provinces.entry(province).or_default().entry(name.clone()).or_default() += 1;
+                }
             }
         }
-        let land: u32 = counts["(all)"].values().sum();
-        for (province, stones) in &counts {
+        let land = heights.len() as f64;
+        for (kind, earth) in EARTH {
+            println!("{kind:12} {:5.1} % (Earth {earth:.0} %)", 100.0 * kinds[kind] as f64 / land);
+        }
+        for (province, stones) in &provinces {
             let total: u32 = stones.values().sum();
             let mut stones: Vec<_> = stones.iter().map(|(s, n)| (100.0 * *n as f64 / total as f64, s)).collect();
             stones.sort_by(|a, b| b.0.total_cmp(&a.0));
             let list: Vec<String> =
                 stones.iter().filter(|s| s.0 >= 1.5).map(|(share, s)| format!("{s} {share:.0}")).collect();
-            println!("{province:12} {:5.1} %: {}", 100.0 * total as f64 / land as f64, list.join(", "));
+            println!("{province:12} {:5.1} %: {}", 100.0 * total as f64 / land, list.join(", "));
         }
         heights.sort_by(f32::total_cmp);
         println!("99.9 % of the land is below {:.0} m", heights[heights.len() * 999 / 1000]);

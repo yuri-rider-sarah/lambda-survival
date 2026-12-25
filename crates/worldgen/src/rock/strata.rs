@@ -1,13 +1,12 @@
 //! The rock at any place, from its history ([`Geology`]), newest events first:
 //!
-//! 1. **Dykes and necks**: cracks around volcanoes, and their vents, filled with magma.
-//! 2. **Volcanic rock**, above the land it erupted onto: lava flows and ash in layers that
+//! 1. **Volcanic rock**, above the land it erupted onto: lava flows and ash in layers that
 //!    follow the volcanoes' slopes.
-//! 3. **Granite** that rose into the older rocks, in domes that widen downwards.
-//! 4. **Sediments**, in formations some tens of blocks thick of one main stone each, laid down
+//! 2. **Granite** that rose into the older rocks, in domes that widen downwards.
+//! 3. **Sediments**, in formations some tens of blocks thick of one main stone each, laid down
 //!    in beds with weak partings between some of them. From place to place a bed passes into
 //!    the stone laid down at the same time under other conditions (sandier towards mountains).
-//! 5. The **basement** under them: banded gneiss with granite, and belts of greenstone; or the
+//! 4. The **basement** under them: banded gneiss with granite, and belts of greenstone; or the
 //!    ocean floor's basalt over gabbro.
 //!
 //! Everything older than the volcanoes was moved by **faults**: steep ones everywhere, that
@@ -61,17 +60,6 @@ const CONTACT_WANDER: f64 = 14.0;
 /// How far lava flows and ash rise and fall over the ground they covered, in blocks. (They are
 /// younger than the folds.)
 const FLOW_ROUGHNESS: f64 = 5.0;
-
-/// Dykes run out from a volcano in this many directions, either way.
-const DYKES: f64 = 5.0;
-/// Half a dyke's thickness, in blocks, and the share of its volcano's height above which it is
-/// whole.
-const DYKE_HALF_WIDTH: f64 = 1.6;
-const DYKE_WHOLE: f64 = 0.12;
-/// How far (radians of [`DYKES`] turns) dykes stray from straight.
-const DYKE_WANDER: f64 = 1.1;
-/// Radius of a volcano's neck, in blocks.
-const NECK_RADIUS: f64 = 16.0;
 
 /// Banding of the basement: the wavelength of the pattern it follows (blocks), how many bands
 /// that pattern's range has, and how far the bands lean (blocks sideways per block of height,
@@ -134,8 +122,6 @@ pub(super) struct Distortion {
     /// Distance from the nearest steep fault, roughly, in blocks: positive on the side that
     /// dropped.
     fault: f64,
-    /// Distance from the nearest dyke's middle, in blocks, positive on one side.
-    dyke: f64,
 }
 
 impl Distortion {
@@ -147,7 +133,6 @@ impl Distortion {
             band: lerp(a.band, b.band, t),
             sheet: lerp(a.sheet, b.sheet, t),
             fault: lerp(a.fault, b.fault, t),
-            dyke: lerp(a.dyke, b.dyke, t),
         }
     }
 }
@@ -160,15 +145,11 @@ pub(super) struct Upright {
     /// Position across the mountain belt, and distance from its axis, in blocks.
     phase: f64,
     from_axis: f64,
-    /// Distance from the nearest dyke's middle, in blocks, positive on one side: they stand
-    /// upright.
-    dyke: f64,
 }
 
 /// A body of rock.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum Body {
-    Dyke,
     Volcanic,
     Granite,
     Sediments,
@@ -250,7 +231,6 @@ pub(crate) struct ColumnStrata {
     greenstone: f64,
     /// How far thrusts raised rock here, in blocks.
     thrust: f64,
-    dyke_half_width: f64,
 }
 
 /// The bed or flow at a place on the ground, for ledges.
@@ -278,21 +258,18 @@ impl ColumnStrata {
         if d.fault > 0.0 { -0.5 * FAULT_DROP } else { 0.5 * FAULT_DROP }
     }
 
-    /// Whether no fault or dyke of the column passes between `a` and `b`, two ends of a stretch
+    /// Whether no fault of the column passes between `a` and `b`, two ends of a stretch
     /// along which the distortion is linear.
     #[inline]
     pub(super) fn unbroken(&self, a: Distortion, b: Distortion) -> bool {
-        let w = self.dyke_half_width;
-        floor(a.sheet) == floor(b.sheet)
-            && (a.fault > 0.0) == (b.fault > 0.0)
-            && (w == 0.0 || a.dyke.min(b.dyke) > w || a.dyke.max(b.dyke) < -w)
+        floor(a.sheet) == floor(b.sheet) && (a.fault > 0.0) == (b.fault > 0.0)
     }
 
     /// The one stone of the column's deep crust, if it is certain which (away from the edges of
     /// continents, and where nothing younger reaches that deep).
     pub fn deep_crust(&self) -> Option<Stone> {
         let g = &self.geology;
-        if g.volcanic_base < DEEP_CRUST || self.dyke_half_width > 0.0 {
+        if g.volcanic_base < DEEP_CRUST {
             return None;
         }
         match g.oceanic {
@@ -349,7 +326,6 @@ impl Strata {
             granite: 0.0,
             greenstone: 0.0,
             thrust: THRUST_RAISE * geology.folding * smoothstep(geology.across.abs() / THRUST_BEGIN),
-            dyke_half_width: dyke_half_width(&geology),
         }
     }
 
@@ -358,15 +334,13 @@ impl Strata {
     }
 
     fn upright_of(&self, g: &Geology, x: f64, y: f64) -> Upright {
-        let volcanic = g.magma > 0.0;
-        let wander = if g.folding > 0.0 || volcanic { self.wander.get(x, y) } else { 0.0 };
+        let wander = if g.folding > 0.0 { self.wander.get(x, y) } else { 0.0 };
         Upright {
             x,
             y,
             folding: g.folding,
             phase: g.across + BELT_WANDER * wander,
             from_axis: g.across.abs() + BELT_WANDER * wander,
-            dyke: if volcanic { to_dyke(g, wander) } else { FAR },
         }
     }
 
@@ -390,21 +364,17 @@ impl Strata {
             band: BANDS * self.bands.get(x + BAND_LEAN.0 * z, y + BAND_LEAN.1 * z) + lowered / 25.0,
             sheet,
             fault,
-            dyke: u.dyke,
         }
     }
 
     /// Which body of rock height `z` of a column lies in, distorted by `d`.
     ///
     /// Each test compares something linear in height and distortion with a constant (but at
-    /// faults and dykes). So along a stretch where the distortion is linear and that is
+    /// faults). So along a stretch where the distortion is linear and that is
     /// [unbroken](ColumnStrata::unbroken), if both ends are in the same body, all of it is.
     #[inline]
     pub(super) fn body(&self, c: &ColumnStrata, z: i32, d: Distortion) -> Body {
         let g = &c.geology;
-        if d.dyke.abs() < c.dyke_half_width {
-            return Body::Dyke;
-        }
         // The block's middle, moved by as much as contacts wander there.
         let height = z as f64 + 0.5;
         let contact = height + CONTACT_WANDER * d.patch;
@@ -433,10 +403,8 @@ impl Strata {
     /// The stone at height `z` of a column in a body of rock.
     #[inline]
     pub(super) fn stone(&self, body: Body, c: &ColumnStrata, z: i32, d: Distortion) -> Stone {
-        let g = &c.geology;
         match body {
-            Body::Dyke if g.mafic > 0.5 => Stone::Gabbro,
-            Body::Dyke | Body::OceanFloor => Stone::Basalt,
+            Body::OceanFloor => Stone::Basalt,
             Body::DeepOceanCrust => Stone::Gabbro,
             Body::Granite => Stone::Granite,
             Body::Volcanic | Body::Sediments => self.layered(body, Layered::at(body, c, z, d)),
@@ -529,31 +497,6 @@ impl Strata {
             inside,
         })
     }
-
-    /// How far a place is into a dyke or a volcano's neck: 1 in its middle, 0 at its side, and
-    /// less beyond (`None` where there are none near).
-    pub fn in_dyke(&self, map: &GeologyMap, (x, y): (f64, f64)) -> Option<f64> {
-        let g = map.at(x, y);
-        let half_width = dyke_half_width(&g);
-        (half_width > 0.5).then(|| 1.0 - to_dyke(&g, self.wander.get(x, y)).abs() / half_width)
-    }
-}
-
-/// Farther from a dyke than counts, in blocks.
-const FAR: f64 = 1e6;
-
-fn dyke_half_width(g: &Geology) -> f64 {
-    DYKE_HALF_WIDTH * smoothstep(g.magma / DYKE_WHOLE)
-}
-
-/// Distance from the middle of a volcano's nearest dyke, in blocks, positive on one side: true
-/// near the dyke, and smooth everywhere (they run out from the summit, in evenly spaced
-/// directions that `wander` bends). At the volcano's middle all is its neck: 0.
-fn to_dyke(g: &Geology, wander: f64) -> f64 {
-    let (dx, dy) = (g.from_summit_x, g.from_summit_y);
-    let r = libm::sqrt(dx * dx + dy * dy);
-    let neck = smoothstep((r - 0.7 * NECK_RADIUS) / NECK_RADIUS);
-    neck * r / DYKES * libm::sin(DYKES * libm::atan2(dy, dx) + DYKE_WANDER * wander)
 }
 
 /// The energy of the water that laid down loose sediment at height `z`, its beds' differences
@@ -613,23 +556,11 @@ mod tests {
         volcanic_top: 0.0,
         mafic: 0.0,
         oceanic: 0.0,
-        magma: 0.0,
-        from_summit_x: 0.0,
-        from_summit_y: 0.0,
     };
 
     fn column(geology: Geology, warp: f64) -> ColumnStrata {
         let sediments_reach = geology.sediments_reach();
-        ColumnStrata {
-            geology,
-            sediments_reach,
-            warp,
-            basin: 0.0,
-            granite: 0.0,
-            greenstone: 0.0,
-            thrust: 0.0,
-            dyke_half_width: 0.0,
-        }
+        ColumnStrata { geology, sediments_reach, warp, basin: 0.0, granite: 0.0, greenstone: 0.0, thrust: 0.0 }
     }
 
     fn stone(strata: &Strata, c: &ColumnStrata, z: i32) -> Stone {

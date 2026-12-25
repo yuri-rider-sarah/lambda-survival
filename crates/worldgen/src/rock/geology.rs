@@ -13,13 +13,13 @@ use crate::planet::Rock;
 use crate::planet::grid::Grid;
 
 /// Quantities per cell.
-const FIELDS: usize = 12;
+const FIELDS: usize = 9;
 /// Stored units of the quantities, in the order of [`Geology`]'s fields.
-const UNITS: [f32; FIELDS] = [0.25, 0.25, 0.001, 0.25, 0.25, 0.25, 0.25, 0.001, 0.001, 0.001, 0.25, 0.25];
+const UNITS: [f32; FIELDS] = [0.25, 0.25, 0.001, 0.25, 0.25, 0.25, 0.25, 0.001, 0.001];
 
 /// Folded rock buried deeper than this (blocks) under the crust's original surface is wholly
 /// recrystallised to schist (see [`Geology::grade`]).
-const BURIAL_SCALE: f64 = 1000.0;
+const BURIAL_SCALE: f64 = 1400.0;
 /// Sediments thinner than about this (blocks) are taken to be gone.
 const BARE: f64 = 60.0;
 /// Grade from which the exposed rock makes a metamorphic province.
@@ -52,65 +52,21 @@ pub(crate) struct Geology {
     pub mafic: f64,
     /// How much the crust is oceanic (0–1): basalt under everything else.
     pub oceanic: f64,
-    /// How near the middle of the nearest volcano (0 beyond it, 1 at its summit), and the way
-    /// from its summit, in blocks: its dykes run out from there.
-    pub magma: f64,
-    pub from_summit_x: f64,
-    pub from_summit_y: f64,
 }
 
 impl Geology {
     fn from_array(v: [f64; FIELDS]) -> Self {
-        let [
-            surface,
-            cover,
-            folding,
-            across,
-            volcanic_top,
-            volcanic_base,
-            granite_roof,
-            mafic,
-            oceanic,
-            magma,
-            from_summit_x,
-            from_summit_y,
-        ] = v;
-        Geology {
-            surface,
-            cover,
-            folding,
-            across,
-            volcanic_top,
-            volcanic_base,
-            granite_roof,
-            mafic,
-            oceanic,
-            magma,
-            from_summit_x,
-            from_summit_y,
-        }
+        let [surface, cover, folding, across, volcanic_top, volcanic_base, granite_roof, mafic, oceanic] = v;
+        Geology { surface, cover, folding, across, volcanic_top, volcanic_base, granite_roof, mafic, oceanic }
     }
 
     fn to_array(self) -> [f64; FIELDS] {
         let g = self;
-        [
-            g.surface,
-            g.cover,
-            g.folding,
-            g.across,
-            g.volcanic_top,
-            g.volcanic_base,
-            g.granite_roof,
-            g.mafic,
-            g.oceanic,
-            g.magma,
-            g.from_summit_x,
-            g.from_summit_y,
-        ]
+        [g.surface, g.cover, g.folding, g.across, g.volcanic_top, g.volcanic_base, g.granite_roof, g.mafic, g.oceanic]
     }
 
-    /// How far mountain building changed rock at height `z`: 0 not at all; from about 0.4
-    /// shale is slate, from 0.75 schist.
+    /// How far mountain building changed rock at height `z`: 0 not at all; from 0.5
+    /// shale is slate, from 0.8 schist.
     pub fn grade(&self, z: f64) -> f64 {
         self.folding * (self.surface - z) / BURIAL_SCALE
     }
@@ -171,15 +127,13 @@ pub(crate) struct Structure {
     pub volcanic: f32,
     /// How far the granite's roof stands above (below, if negative) that level.
     pub granite: f32,
-    pub magma: f32,
-    pub from_summit: [f32; 2],
 }
 
 /// Where there are no volcanoes, volcanic rock would start this far above the land (blocks), and
 /// it comes down by this much per block of lava: a pile thinner than their ratio is taken to
 /// be eroded away.
 const NO_LAVA: f32 = 200.0;
-const LAVA_REACH: f32 = 12.0;
+const LAVA_REACH: f32 = 2.5;
 /// Volcanoes have roots this deep (blocks) in the land they stand on, and this share of their
 /// height more.
 const VOLCANIC_ROOTS: f32 = 100.0;
@@ -208,9 +162,6 @@ impl GeologyMap {
                 granite_roof: (s.footing + s.granite) as f64,
                 mafic: s.mafic as f64,
                 oceanic: s.oceanic as f64,
-                magma: s.magma as f64,
-                from_summit_x: s.from_summit[0] as f64,
-                from_summit_y: s.from_summit[1] as f64,
             })
         });
         GeologyMap { grid, cells }
