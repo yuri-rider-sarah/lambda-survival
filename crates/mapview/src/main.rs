@@ -4,12 +4,14 @@
 //! - `layer`: the layers and their colours.
 //! - `picture`: pictures of the map, for the window and for PNGs.
 //! - `rivers`: rivers as line segments.
+//! - `section`: vertical cross-sections of the generated blocks.
 //! - `gui`: the interactive viewer.
 
 mod gui;
 mod layer;
 mod picture;
 mod rivers;
+mod section;
 
 use anyhow::{Context, bail};
 use lambda_save::WorldSave;
@@ -18,18 +20,25 @@ use lambda_world::{BlockRegistry, BlockState, Content, WorldShape};
 use lambda_worldgen::planet::{CELL_SIZE, Planet};
 use lambda_worldgen::{GenParams, Generator};
 use layer::{Layer, layer_names};
-use std::path::PathBuf;
+use section::{Section, Strips};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// The heights a cross-section shows by default, in blocks.
+const SECTION_HEIGHTS: [f64; 2] = [-200.0, 300.0];
 
 const USAGE: &str = "usage: lambda_mapview (--world <dir> | --seed <u64> [--shape <circumference>,<span>]) \
 [--out <png> [--layer <name>[,<name>…]] [--scale <blocks per pixel>] [--window <x0>,<y0>,<x1>,<y1>]] \
-[--probe <x>,<y>]… [--at <x>,<y>] [--zoom <blocks per point>]
+[--section <x0>,<y0>,<x1>,<y1> [--heights <z0>,<z1>]] [--probe <x>,<y>]… [--at <x>,<y>] [--zoom <blocks per point>]
   Without --out or --probe, opens the interactive viewer (at the spawn, or --at a place, showing
   the first --layer).
   --shape    world size in chunks (default: the default world)
   --out      write PNGs instead; with several layers, each goes to <png> with the layer's name added
   --scale    default: one pixel per planet cell
   --window   the area to draw, in blocks (default: the whole world)
+  --section  show the generated blocks under this line on the map; with --out, instead of a layer
+             (default --scale: 1 block per pixel)
+  --heights  the heights a section's PNG shows (default: -200,300)
   --probe    print everything about the cell at a position (blocks); repeatable
   layers:    ";
 
@@ -115,8 +124,10 @@ impl Source {
 struct Args {
     source: Source,
     layers: Vec<Layer>,
-    scale: f64,
+    /// Blocks per pixel, if given.
+    scale: Option<f64>,
     window: Option<[f64; 4]>,
+    section: Option<Section>,
     probes: Vec<[f64; 2]>,
     out: Option<PathBuf>,
     view: gui::StartView,
@@ -130,7 +141,8 @@ fn numbers<T: std::str::FromStr, const N: usize>(s: &str, what: &str) -> anyhow:
 fn parse_args() -> anyhow::Result<Args> {
     let mut args = std::env::args().skip(1);
     let (mut world, mut seed, mut shape, mut layers, mut scale, mut window, mut out) =
-        (None, None, None, None, CELL_SIZE as f64, None, None);
+        (None, None, None, None, None, None, None);
+    let (mut line, mut heights) = (None, None);
     let mut probes = Vec::new();
     let mut view = gui::StartView::default();
     while let Some(arg) = args.next() {
@@ -143,8 +155,10 @@ fn parse_args() -> anyhow::Result<Args> {
                 shape = Some(WorldShape::new(c, s)?);
             }
             "--layer" => layers = Some(value()?.split(',').map(str::parse).collect::<anyhow::Result<Vec<_>>>()?),
-            "--scale" => scale = value()?.parse().context("--scale")?,
+            "--scale" => scale = Some(value()?.parse::<f64>().context("--scale")?),
             "--window" => window = Some(numbers(&value()?, "--window")?),
+            "--section" => line = Some(numbers(&value()?, "--section")?),
+            "--heights" => heights = Some(numbers(&value()?, "--heights")?),
             "--probe" => probes.push(numbers(&value()?, "--probe")?),
             "--out" => out = Some(PathBuf::from(value()?)),
             "--at" => view.at = Some(numbers(&value()?, "--at")?),
@@ -161,17 +175,25 @@ fn parse_args() -> anyhow::Result<Args> {
         (None, Some(seed)) => Source::Seed(seed, shape.unwrap_or_default()),
         _ => bail!("give either --world or --seed\n{USAGE}"),
     };
-    if scale <= 0.0 {
+    if scale.is_some_and(|s| s <= 0.0) {
         bail!("--scale must be positive");
     }
-    Ok(Args { source, layers: layers.unwrap_or(vec![Layer::Elevation]), scale, window, probes, out, view })
+    if heights.is_some() && (line.is_none() || out.is_none()) {
+        bail!("--heights needs --section and --out\n{USAGE}");
+    }
+    let section = line.map(|[x0, y0, x1, y1]: [f64; 4]| Section {
+        from: [x0, y0],
+        to: [x1, y1],
+        heights: heights.unwrap_or(SECTION_HEIGHTS),
+    });
+    Ok(Args { source, layers: layers.unwrap_or(vec![Layer::Elevation]), scale, window, section, probes, out, view })
 }
 
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = parse_args()?;
     if args.out.is_none() && args.probes.is_empty() {
-        let view = gui::StartView { layer: args.layers[0], ..args.view };
+        let view = gui::StartView { layer: args.layers[0], section: args.section.map(|s| [s.from, s.to]), ..args.view };
         return gui::run(args.source, view);
     }
     let loaded = args.source.load()?;
@@ -189,6 +211,12 @@ fn main() -> anyhow::Result<()> {
         }
     }
     let Some(out) = &args.out else { return Ok(()) };
+    if let Some(section) = args.section {
+        let scale = args.scale.unwrap_or(1.0);
+        let size = image_size(section.size(scale).map(|v| v as f64))?;
+        return write_png(out, size, &section.draw(&loaded, scale, &mut Strips::default()).pixels);
+    }
+    let scale = args.scale.unwrap_or(CELL_SIZE as f64);
     let shape = planet.shape();
     let [x0, y0, x1, y1] = args.window.unwrap_or([
         0.0,
@@ -196,17 +224,14 @@ fn main() -> anyhow::Result<()> {
         shape.circumference_blocks() as f64,
         shape.max_block_y() as f64,
     ]);
-    let (width, height) = (((x1 - x0) / args.scale).ceil() as u32, ((y1 - y0) / args.scale).ceil() as u32);
-    if width == 0 || height == 0 || width > 1 << 15 || height > 1 << 15 {
-        bail!("the image would be {width} × {height} pixels");
-    }
+    let (width, height) = image_size([(x1 - x0) / scale, (y1 - y0) / scale])?;
     let rivers = rivers::segments(planet);
     for &layer in &args.layers {
-        let first = [x0 + 0.5 * args.scale, y1 - 0.5 * args.scale];
-        let mut pixels = picture::area(&loaded, layer, [width as usize, height as usize], first, args.scale);
-        if picture::draws_rivers(layer, args.scale) {
+        let first = [x0 + 0.5 * scale, y1 - 0.5 * scale];
+        let mut pixels = picture::area(&loaded, layer, [width as usize, height as usize], first, scale);
+        if picture::draws_rivers(layer, scale) {
             let circumference = shape.circumference_blocks() as f64;
-            rivers::draw(&mut pixels, (width, height), [x0, y0, x1, y1], args.scale, &rivers, circumference);
+            rivers::draw(&mut pixels, (width, height), [x0, y0, x1, y1], scale, &rivers, circumference);
         }
         let out = if args.layers.len() == 1 {
             out.clone()
@@ -214,11 +239,25 @@ fn main() -> anyhow::Result<()> {
             let stem = out.file_stem().unwrap_or_default().to_string_lossy();
             out.with_file_name(format!("{stem}-{}.png", layer.name()))
         };
-        let file = std::fs::File::create(&out).with_context(|| format!("creating {}", out.display()))?;
-        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.write_header()?.write_image_data(&pixels)?;
-        println!("wrote {} ({width} × {height})", out.display());
+        write_png(&out, (width, height), &pixels)?;
     }
+    Ok(())
+}
+
+/// A picture's size in whole pixels, if it is a reasonable one.
+fn image_size(size: [f64; 2]) -> anyhow::Result<(u32, u32)> {
+    let [width, height] = size.map(|v| v.ceil() as u32);
+    if width == 0 || height == 0 || width > 1 << 15 || height > 1 << 15 {
+        bail!("the image would be {width} × {height} pixels");
+    }
+    Ok((width, height))
+}
+
+fn write_png(out: &Path, (width, height): (u32, u32), pixels: &[u8]) -> anyhow::Result<()> {
+    let file = std::fs::File::create(out).with_context(|| format!("creating {}", out.display()))?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.write_header()?.write_image_data(pixels)?;
+    println!("wrote {} ({width} × {height})", out.display());
     Ok(())
 }

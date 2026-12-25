@@ -63,10 +63,10 @@ impl Place {
         Some(Place { x, y, surface, lines })
     }
 
-    /// `--pos` for the game: standing on the surface (or the water).
-    pub fn game_position(&self) -> String {
-        let top = self.surface.ground.max(self.surface.water);
-        format!("{}.5,{}.5,{}", self.x, self.y, top + EYE_ABOVE_SURFACE)
+    /// `--pos` for the game: at height `z`, or standing on the surface (or the water).
+    pub fn game_position(&self, z: Option<i32>) -> String {
+        let z = z.unwrap_or(self.surface.ground.max(self.surface.water) + EYE_ABOVE_SURFACE);
+        format!("{}.5,{}.5,{z}", self.x, self.y)
     }
 }
 

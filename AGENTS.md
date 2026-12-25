@@ -80,8 +80,10 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
   milliseconds, or changing over time: `50,200@3` steps every 3 s, `50~200~50@10` ramps)
 - `cargo run --release -p lambda_mapview -- (--world <dir> | --seed <n> [--shape c,s]) [--layer <name>] [--at x,y] [--zoom <blocks per point>]`:
   interactive map of the planet's layers (pin a place to get its `--pos` for the game; zoomed
-  in, it shows the generated surface). Add `--out map.png [--layer a,b,…] [--scale <blocks
-  per pixel>] [--window x0,y0,x1,y1]` to write PNGs instead, or `--probe x,y` to print a cell
+  in, it shows the generated surface; Shift+drag draws a line to see its cross-section). Add `--out map.png [--layer a,b,…] [--scale <blocks
+  per pixel>] [--window x0,y0,x1,y1]` to write PNGs instead, `--out section.png --section
+  x0,y0,x1,y1 [--heights z0,z1]` for a vertical cross-section of the generated blocks, or
+  `--probe x,y` to print a cell
   (`--help` lists the layers; a small `--shape` such as `1024,512` simulates in a few seconds)
 - `python3 tools/pixelart.py [--sheet sheet.png]`: convert the hand-written pixel art in
   `assets/textures/src/*.txt` to PNGs (the sheet shows each texture tiled 3×3)

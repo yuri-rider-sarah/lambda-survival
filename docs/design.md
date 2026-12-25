@@ -412,7 +412,9 @@ and pin a place to copy its `--pos` for the game. Rivers are drawn as lines at e
 The blocks layer shows each column's top block (coloured as its texture, under any water) as
 chunk generation makes it, from the generator rather than the cells, at every zoom; zoomed in
 to a few blocks per pixel, so do the elevation and water layers. It is the way to check the
-terrain pass. (Features such as trees aren't shown.) With `--out` it writes PNGs instead, and `--probe` prints a cell; both
+terrain pass. (Features such as trees aren't shown.) `--section` draws a vertical cross-section of
+the complete generated blocks under a line on the map, for checking what is underground;
+Shift+drag on the map draws such a line in the window. With `--out` it writes PNGs instead, and `--probe` prints a cell; both
 double as a visual regression check.
 
 ### Rivers and hydrology

@@ -1,5 +1,6 @@
 //! The map's textures, drawn on worker threads: a whole-world one per layer, one pixel per
-//! planet cell, and a detailed one of the view when zoomed in.
+//! planet cell, and a detailed one of the view when zoomed in (`Drawer`, which also draws the
+//! cross-section).
 
 use crate::layer::Layer;
 use crate::{Loaded, picture};
@@ -54,18 +55,25 @@ pub struct Request {
     pub size: [usize; 2],
 }
 
-/// Draws detailed pictures on a worker thread, always the latest one asked for.
-pub struct Detail {
-    requests: Sender<Request>,
-    done: Receiver<(Request, egui::ColorImage)>,
+/// Draws pictures on a worker thread, always the latest one asked for. `R` says what to draw,
+/// `T` is what else comes with a picture.
+pub struct Drawer<R, T = ()> {
+    name: &'static str,
+    requests: Sender<R>,
+    done: Receiver<(R, egui::ColorImage, T)>,
     /// The latest picture, as a texture.
-    pub shown: Option<(Request, egui::TextureHandle)>,
-    asked: Option<Request>,
+    pub shown: Option<(R, egui::TextureHandle, T)>,
+    asked: Option<R>,
 }
 
-impl Detail {
-    pub fn new(loaded: Arc<Loaded>, ctx: egui::Context) -> Self {
-        let (requests, inbox) = channel::<Request>();
+impl<R: Copy + PartialEq + Send + 'static, T: Send + 'static> Drawer<R, T> {
+    pub fn new(
+        ctx: &egui::Context,
+        name: &'static str,
+        mut draw: impl FnMut(R) -> (egui::ColorImage, T) + Send + 'static,
+    ) -> Self {
+        let ctx = ctx.clone();
+        let (requests, inbox) = channel::<R>();
         let (outbox, done) = channel();
         std::thread::spawn(move || {
             while let Ok(mut r) = inbox.recv() {
@@ -73,29 +81,34 @@ impl Detail {
                 while let Ok(newer) = inbox.try_recv() {
                     r = newer;
                 }
-                let image = detail_image(&loaded, r);
-                if outbox.send((r, image)).is_err() {
+                let (image, more) = draw(r);
+                if outbox.send((r, image, more)).is_err() {
                     break;
                 }
                 ctx.request_repaint();
             }
         });
-        Detail { requests, done, shown: None, asked: None }
+        Drawer { name, requests, done, shown: None, asked: None }
     }
 
     /// Asks for a picture (if it isn't the one asked for last), and takes any that is ready.
-    pub fn update(&mut self, ctx: &egui::Context, wanted: Option<Request>) {
+    pub fn update(&mut self, ctx: &egui::Context, wanted: Option<R>) {
         if let Some(r) = wanted
             && self.asked != Some(r)
         {
             self.asked = Some(r);
             let _ = self.requests.send(r);
         }
-        while let Ok((r, image)) = self.done.try_recv() {
-            let texture = ctx.load_texture("detail", image, egui::TextureOptions::NEAREST);
-            self.shown = Some((r, texture));
+        while let Ok((r, image, more)) = self.done.try_recv() {
+            let texture = ctx.load_texture(self.name, image, egui::TextureOptions::NEAREST);
+            self.shown = Some((r, texture, more));
         }
     }
+}
+
+/// Draws detailed pictures of the map.
+pub fn detail(loaded: Arc<Loaded>, ctx: &egui::Context) -> Drawer<Request> {
+    Drawer::new(ctx, "detail", move |r| (detail_image(&loaded, r), ()))
 }
 
 fn detail_image(loaded: &Loaded, r: Request) -> egui::ColorImage {

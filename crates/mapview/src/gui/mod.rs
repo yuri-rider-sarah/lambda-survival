@@ -1,14 +1,17 @@
 //! The interactive viewer: the map with a side panel to pick the layer, a legend, and what is
 //! under the pointer or at a pinned place, with its position for the game's `--pos`.
 //!
-//! Drag to pan, scroll to zoom, click to pin a place; keys 1–9 and 0 pick the first ten
+//! Drag to pan, scroll to zoom, click to pin a place, Shift+drag to draw a line whose
+//! cross-section shows under the map (Esc closes it); keys 1–9 and 0 pick the first ten
 //! layers, R toggles rivers.
 //!
 //! - `render`: the map's pictures.
 //! - `info`: what the viewer says about a place.
+//! - `section`: the cross-section under the map.
 
 mod info;
 mod render;
+mod section;
 
 use crate::layer::{Layer, Legend};
 use crate::rivers::{self, Segment};
@@ -17,12 +20,15 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use info::Place;
 use lambda_worldgen::WorldGenerator;
 use lambda_worldgen::planet::CELL_SIZE;
-use render::{Detail, Request, WorldTextures};
+use render::{Drawer, Request, WorldTextures};
+use section::SectionView;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
 /// Width of the side panel, in points.
 const PANEL_WIDTH: f32 = 300.0;
+/// Height of the cross-section's panel at first, in points.
+const SECTION_HEIGHT: f32 = 300.0;
 /// Zoom limits, in blocks per point.
 const ZOOM_RANGE: (f64, f64) = (0.25, 256.0);
 /// Zoom per point of scrolling.
@@ -33,6 +39,8 @@ const MAX_RIVER_SEGMENTS: usize = 40_000;
 const MIN_RIVER_WIDTH: f32 = 1.2;
 /// Colour of the pin marker.
 const PIN_COLOR: Color32 = Color32::from_rgb(255, 60, 40);
+/// Colour of the cross-section's line.
+const LINE_COLOR: Color32 = Color32::from_rgb(255, 230, 60);
 
 /// Where the view starts (by default: at the spawn, one planet cell per point).
 #[derive(Copy, Clone, Debug)]
@@ -42,11 +50,13 @@ pub struct StartView {
     pub at: Option<[f64; 2]>,
     /// Blocks per point.
     pub zoom: Option<f64>,
+    /// The ends of a line to show the cross-section of, in blocks.
+    pub section: Option<[[f64; 2]; 2]>,
 }
 
 impl Default for StartView {
     fn default() -> Self {
-        StartView { layer: Layer::Elevation, at: None, zoom: None }
+        StartView { layer: Layer::Elevation, at: None, zoom: None, section: None }
     }
 }
 
@@ -55,8 +65,12 @@ pub fn run(source: Source, start: StartView) -> anyhow::Result<()> {
         viewport: egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]).with_title("Lambda Survival map"),
         ..Default::default()
     };
-    eframe::run_native("lambda_mapview", options, Box::new(move |cc| Ok(Box::new(App::new(cc, source, start)))))
-        .map_err(|e| anyhow::anyhow!("{e}"))
+    eframe::run_native(
+        "lambda_mapview",
+        options,
+        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, source, start)))),
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 struct App {
@@ -70,12 +84,28 @@ struct App {
     centre: [f64; 2],
     /// Blocks per point.
     scale: f64,
+    /// Where the map was in the window last, and the window's area.
+    map_rect: Option<(Rect, Rect)>,
     /// Centre the view on the spawn once loaded.
     start_at_spawn: bool,
     /// Where the pointer is on the map, in blocks.
     hover: Option<[f64; 2]>,
-    pin: Option<[f64; 2]>,
+    pin: Option<Pin>,
+    section: Option<SectionView>,
+    /// The line to show the cross-section of once loaded.
+    start_section: Option<[[f64; 2]; 2]>,
+    /// Where the line being drawn starts, in blocks.
+    line_start: Option<[f64; 2]>,
     goto: String,
+}
+
+/// A pinned place.
+#[derive(Copy, Clone)]
+struct Pin {
+    /// Position, in blocks.
+    at: [f64; 2],
+    /// Height, if it was pinned in the cross-section.
+    z: Option<i32>,
 }
 
 /// A loaded world and its pictures.
@@ -83,13 +113,13 @@ struct Map {
     loaded: Arc<Loaded>,
     rivers: Vec<Segment>,
     textures: WorldTextures,
-    detail: Detail,
+    detail: Drawer<Request>,
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext, source: Source, start: StartView) -> Self {
+    fn new(ctx: &egui::Context, source: Source, start: StartView) -> Self {
         let (tx, rx) = channel();
-        let ctx = cc.egui_ctx.clone();
+        let ctx = ctx.clone();
         let label = match &source {
             Source::World(dir) => format!("world {}", dir.display()),
             Source::Seed(seed, shape) => {
@@ -100,6 +130,7 @@ impl App {
             let _ = tx.send(source.load());
             ctx.request_repaint();
         });
+        let at = start.at.or(start.section.map(|[a, b]| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]));
         App {
             source: label,
             loading: Some(rx),
@@ -107,11 +138,15 @@ impl App {
             map: None,
             layer: start.layer,
             rivers: true,
-            centre: start.at.unwrap_or_default(),
-            start_at_spawn: start.at.is_none(),
+            centre: at.unwrap_or_default(),
+            start_at_spawn: at.is_none(),
             scale: start.zoom.unwrap_or(CELL_SIZE as f64).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1),
+            map_rect: None,
             hover: None,
             pin: None,
+            section: None,
+            start_section: start.section,
+            line_start: None,
             goto: String::new(),
         }
     }
@@ -127,10 +162,14 @@ impl App {
                     self.centre = [spawn.x as f64 + 0.5, spawn.y as f64 + 0.5];
                 }
                 let loaded = Arc::new(loaded);
+                // (So that the view stays centred if the section's panel opens with it.)
+                self.map_rect = None;
+                self.section =
+                    self.start_section.and_then(|[from, to]| SectionView::new(loaded.clone(), ctx, from, to));
                 self.map = Some(Map {
                     rivers: rivers::segments(&loaded.planet),
                     textures: WorldTextures::new(loaded.clone(), ctx.clone()),
-                    detail: Detail::new(loaded.clone(), ctx.clone()),
+                    detail: render::detail(loaded.clone(), ctx),
                     loaded,
                 });
             }
@@ -141,12 +180,25 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.show(ui);
+    }
+}
+
+impl App {
+    fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.take_loaded(&ctx);
         self.keys(&ctx);
         egui::Panel::left("side").exact_size(PANEL_WIDTH).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui));
         });
+        if let Some(section) = &mut self.section {
+            let panel = egui::Panel::bottom("section").resizable(true).default_size(SECTION_HEIGHT);
+            let clicked = panel.frame(egui::Frame::NONE).show(ui, |ui| section.show(ui)).inner;
+            if let Some(p) = clicked {
+                self.pin = Some(Pin { at: p.at, z: Some(p.z) });
+            }
+        }
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.map_view(ui));
     }
 }
@@ -166,6 +218,9 @@ impl App {
             }
             if i.key_pressed(R) {
                 self.rivers = !self.rivers;
+            }
+            if i.key_pressed(Escape) {
+                self.section = None;
             }
         });
     }
@@ -205,9 +260,9 @@ impl App {
         }
         ui.separator();
         ui.strong("Pinned (click the map)");
-        if let Some(place) = self.pin.and_then(|[x, y]| Place::at(&map.loaded, x, y)) {
+        if let Some(place) = self.pin.and_then(|p| Place::at(&map.loaded, p.at[0], p.at[1])) {
             place_info(ui, &place);
-            let pos = place.game_position();
+            let pos = place.game_position(self.pin.and_then(|p| p.z));
             ui.horizontal(|ui| {
                 ui.monospace(format!("--pos {pos}"));
                 if ui.button("Copy").clicked() {
@@ -229,23 +284,36 @@ impl App {
                 let v: Vec<f64> = self.goto.split([',', ' ']).filter_map(|s| s.trim().parse().ok()).collect();
                 if let [x, y, ..] = v[..] {
                     self.centre = [x, y];
-                    self.pin = Some([x, y]);
+                    self.pin = Some(Pin { at: [x, y], z: None });
                 }
             }
         });
         if ui.button("Go to the spawn").clicked() {
             let spawn = map.loaded.generator.spawn_point();
             self.centre = [spawn.x as f64 + 0.5, spawn.y as f64 + 0.5];
-            self.pin = Some(self.centre);
+            self.pin = Some(Pin { at: self.centre, z: None });
         }
         ui.separator();
         ui.weak(format!("Zoom: {:.2} blocks per point", self.scale));
         ui.weak("Drag to pan, scroll to zoom, click to pin. Keys 1–0 pick layers, R toggles rivers.");
+        ui.weak("Shift+drag on the map draws a line to see its cross-section; Esc closes it.");
     }
 
     fn map_view(&mut self, ui: &mut egui::Ui) {
         let rect = ui.available_rect_before_wrap();
-        let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        // (An id of its own: one from the layout would change, ending a drag, when the
+        // cross-section's panel appears.)
+        let response = ui.interact(rect, egui::Id::unique("map"), Sense::click_and_drag());
+        // The map stays in place as that panel appears or changes (when the window is resized,
+        // its centre does).
+        let window = ui.ctx().content_rect();
+        if let Some((before, in_window)) = self.map_rect.replace((rect, window))
+            && in_window == window
+        {
+            let moved = rect.center() - before.center();
+            self.centre[0] += moved.x as f64 * self.scale;
+            self.centre[1] -= moved.y as f64 * self.scale;
+        }
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::from_gray(20));
         let Some(map) = &mut self.map else { return };
@@ -253,16 +321,30 @@ impl App {
         let shape = map.loaded.planet.shape();
         let circumference = shape.circumference_blocks() as f64;
 
-        // Pan and zoom.
-        if response.dragged() {
+        // A line for the cross-section, or pan; and zoom.
+        if response.drag_started() && ui.input(|i| i.modifiers.shift) {
+            // (From where the button went down: a drag starts a little later.)
+            let start = ui.input(|i| i.pointer.press_origin());
+            self.line_start = start.map(|p| to_world(rect, self.centre, self.scale, p));
+        }
+        if !response.dragged() {
+            self.line_start = None;
+        }
+        if let Some(from) = self.line_start {
+            if let Some(p) = response.interact_pointer_pos() {
+                let to = to_world(rect, self.centre, self.scale, p);
+                match &mut self.section {
+                    Some(section) => section.set_line(from, to),
+                    None => self.section = SectionView::new(map.loaded.clone(), &ctx, from, to),
+                }
+            }
+        } else if response.dragged() {
             let d = response.drag_delta();
             self.centre[0] -= d.x as f64 * self.scale;
             self.centre[1] += d.y as f64 * self.scale;
         }
         if let Some(pointer) = response.hover_pos() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y) as f64;
-            let zoom = ui.input(|i| i.zoom_delta()) as f64;
-            let factor = (-scroll * ZOOM_PER_SCROLL).exp() / zoom;
+            let factor = zoom_factor(ui);
             if factor != 1.0 {
                 let before = to_world(rect, self.centre, self.scale, pointer);
                 self.scale = (self.scale * factor).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
@@ -278,7 +360,7 @@ impl App {
         if response.clicked()
             && let Some(p) = hover
         {
-            self.pin = Some(p);
+            self.pin = Some(Pin { at: p, z: None });
         }
 
         // The whole world, once per copy around the cylinder in view.
@@ -320,7 +402,7 @@ impl App {
             }
         });
         map.detail.update(&ctx, wanted);
-        if let Some((r, texture)) = &map.detail.shown
+        if let Some((r, texture, ())) = &map.detail.shown
             && wanted.is_some_and(|w| w.layer == r.layer)
         {
             let top_left = [r.corner[0], r.corner[1]];
@@ -338,7 +420,23 @@ impl App {
         if self.rivers && picture::draws_rivers(self.layer, self.scale / ctx.pixels_per_point() as f64) {
             draw_rivers(&painter, rect, self.centre, self.scale, &map.rivers, circumference);
         }
-        if let Some(p) = self.pin {
+        if let Some(section) = &self.section {
+            let [a, b] = section.ends();
+            let hover = section.hover.map(|p| p.at);
+            let k0 = ((left - a[0].max(b[0])) / circumference).ceil() as i64;
+            let k1 = ((right - a[0].min(b[0])) / circumference).floor() as i64;
+            for k in k0..=k1 {
+                let at =
+                    |p: [f64; 2]| to_screen(rect, self.centre, self.scale, [p[0] + k as f64 * circumference, p[1]]);
+                painter.line_segment([at(a), at(b)], Stroke::new(2.0, LINE_COLOR));
+                // The left end of the section, and the place under the pointer in it.
+                painter.circle_filled(at(a), 4.0, LINE_COLOR);
+                if let Some(p) = hover {
+                    painter.circle_stroke(at(p), 5.0, Stroke::new(2.0, Color32::WHITE));
+                }
+            }
+        }
+        if let Some(Pin { at: p, .. }) = self.pin {
             let k0 = ((left - p[0]) / circumference).floor() as i64;
             let k1 = ((right - p[0]) / circumference).ceil() as i64;
             for k in k0..=k1 {
@@ -365,6 +463,12 @@ impl App {
             );
         }
     }
+}
+
+/// How much the pointer's scrolling or pinching zooms out this frame.
+fn zoom_factor(ui: &egui::Ui) -> f64 {
+    let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y as f64, i.zoom_delta() as f64));
+    (-scroll * ZOOM_PER_SCROLL).exp() / zoom
 }
 
 fn draw_rivers(
@@ -454,4 +558,73 @@ fn to_world(rect: Rect, centre: [f64; 2], scale: f64, p: Pos2) -> [f64; 2] {
 fn to_screen(rect: Rect, centre: [f64; 2], scale: f64, w: [f64; 2]) -> Pos2 {
     let c = rect.center();
     Pos2::new(c.x + ((w[0] - centre[0]) / scale) as f32, c.y - ((w[1] - centre[1]) / scale) as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, PointerButton};
+    use lambda_world::WorldShape;
+
+    /// Runs one frame with the given events, a tenth of a second after the last.
+    fn frame(app: &mut App, ctx: &egui::Context, modifiers: Modifiers, mut events: Vec<Event>) {
+        events.insert(0, Event::ModifiersChanged(modifiers));
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0))),
+            time: Some(ctx.input(|i| i.time) + 0.1),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| app.show(ui)).textures_delta.clear();
+    }
+
+    #[test]
+    fn shift_dragging_draws_a_section_and_plain_dragging_pans() {
+        let ctx = egui::Context::default();
+        let source = Source::Seed(2, WorldShape::new(64, 32).unwrap());
+        let view = StartView { at: Some([1000.0, 0.0]), zoom: Some(2.0), ..StartView::default() };
+        let mut app = App::new(&ctx, source, view);
+        while app.map.is_none() {
+            assert!(app.error.is_none(), "{:?}", app.error);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            frame(&mut app, &ctx, Modifiers::NONE, vec![]);
+        }
+        let (a, b) = (Pos2::new(500.0, 200.0), Pos2::new(700.0, 300.0));
+        let drag = |app: &mut App, modifiers| {
+            let button =
+                |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+            for events in [
+                vec![Event::PointerMoved(a)],
+                vec![button(a, true)],
+                vec![Event::PointerMoved(a + (b - a) / 2.0)],
+                vec![Event::PointerMoved(b)],
+                vec![button(b, false)],
+            ] {
+                frame(app, &ctx, modifiers, events);
+            }
+        };
+
+        let start = |app: &App| to_world(app.map_rect.unwrap().0, app.centre, app.scale, a);
+        let before = start(&app);
+        drag(&mut app, Modifiers::SHIFT);
+        assert_eq!(start(&app), before, "the map stays in place as the section's panel appears");
+        let [from, to] = app.section.as_ref().expect("a section").ends();
+        assert_eq!(from, before);
+        assert_eq!([to[0] - from[0], to[1] - from[1]], [400.0, -200.0], "the whole drag, at 2 blocks per point");
+
+        drag(&mut app, Modifiers::NONE);
+        let after = start(&app);
+        assert_eq!([after[0] - before[0], after[1] - before[1]], [-400.0, 200.0]);
+        assert_eq!(app.section.as_ref().unwrap().ends(), [from, to], "panning leaves the line");
+
+        let key = Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&mut app, &ctx, Modifiers::NONE, vec![key]);
+        assert!(app.section.is_none());
+    }
 }
