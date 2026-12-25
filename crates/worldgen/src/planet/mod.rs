@@ -10,7 +10,6 @@
 //! - `flow`: where water goes (erosion and drainage share it).
 //! - `cell`: what the planet knows about a cell; `layers`: how it is stored.
 //! - `course`: rivers' courses as smooth curves.
-//! - `geology`: what the crust is built of.
 //! - `grid`: the cell grid and the algorithms the stages share.
 //! - `codec`: the stored format.
 
@@ -23,8 +22,7 @@ mod delta;
 mod drainage;
 mod erosion;
 mod flow;
-mod geology;
-mod grid;
+pub(crate) mod grid;
 mod layers;
 mod ores;
 mod sim;
@@ -35,11 +33,10 @@ pub use cell::{Cell, Ores, Rock, Soil};
 pub use codec::PlanetError;
 pub use course::{COURSE_PIECES, Course, MAX_CHANNEL_WIDTH};
 pub(crate) use course::{COURSE_READS, MOUTH_REACH, courses};
-pub(crate) use geology::Geology;
 
 use crate::GenParams;
+use crate::rock::GeologyMap;
 use climate::Climate;
-use geology::GeologyMap;
 use grid::Grid;
 use lambda_world::WorldShape;
 use layers::Layers;
@@ -100,9 +97,9 @@ impl Planet {
         self.layers.cell(self.grid.index(cx, cy), self.cell_center(cx, cy), &self.climate)
     }
 
-    /// What the crust is built of at a world position.
-    pub(crate) fn geology(&self, x: f64, y: f64) -> Geology {
-        self.geology.at(x, y)
+    /// What the crust is built of.
+    pub(crate) fn geology(&self) -> &GeologyMap {
+        &self.geology
     }
 
     /// The cell containing a world position (wrapping in X, clamped at the walls).

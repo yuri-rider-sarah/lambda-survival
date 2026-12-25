@@ -4,7 +4,6 @@
 //!
 //! - `relief`: the ground's height, interpolated smoothly between the planet's cells, with
 //!   detail below their size; `cliffs`: rock outcrops on steep ground.
-//! - `strata`: the rock under the ground.
 //! - `cover`: what covers the ground (soil, sand, bare rock …).
 //! - `water`: rivers (channels carved along the planet's river courses) and lakes.
 //!
@@ -14,19 +13,18 @@
 mod cliffs;
 mod cover;
 mod relief;
-mod strata;
 mod water;
 
 use crate::GenParams;
 use crate::noise::Fbm2;
 use crate::planet::{CELL_SIZE, Cell, Planet, Soil, courses};
 use crate::rng::Stream;
+use crate::rock::{ChunkStrata, ColumnStrata, Ground, Strata};
 use lambda_world::ChunkPos;
 use lambda_world::coords::{CHUNK_SIZE, MAX_Z, MIN_Z};
 use std::sync::Arc;
 
 pub(crate) use cover::{BARE_SLOPE, Cover, Material};
-pub(crate) use strata::{ChunkStrata, ColumnStrata, DEEP_CRUST_TOP, Ground, Stone};
 pub(crate) use water::SEA_LEVEL;
 pub use water::Water;
 
@@ -80,7 +78,7 @@ pub(crate) struct Model {
     params: GenParams,
     planet: Arc<Planet>,
     detail: relief::Detail,
-    strata: strata::Strata,
+    strata: Strata,
     cliffs: cliffs::Cliffs,
     wander: (Fbm2, Fbm2),
     blend: Fbm2,
@@ -94,7 +92,7 @@ impl Model {
         Model {
             params,
             detail: relief::Detail::new(params, &stream),
-            strata: strata::Strata::new(params),
+            strata: Strata::new(params),
             cliffs: cliffs::Cliffs::new(params, &stream),
             wander: (wander("wander x"), wander("wander y")),
             blend: Fbm2::new(stream.child("blend"), params.shape, BLEND_WAVELENGTH, 3, 0.5),
@@ -183,8 +181,8 @@ impl Model {
         let waterline = standing.waterline();
         let relief = relief::Relief::at(&grid4, (tx, ty), &self.detail, detail, (x, y), waterline);
         // (World coordinates: geology and bedding aren't read from the patch.)
-        let bedding = |x: f64, y: f64, z: f64| self.strata.bedding(&self.planet, (x, y, z));
-        let (height, gradient) = self.cliffs.apply(&relief, &bedding, rocks, (wx, wy), detail, waterline);
+        let rock = cliffs::Rocks { strata: &self.strata, map: self.planet.geology(), provinces: rocks };
+        let (height, gradient) = self.cliffs.apply(&relief, &rock, (wx, wy), detail, waterline);
         let steepness = libm::sqrt(gradient[0] * gradient[0] + gradient[1] * gradient[1]);
 
         let polar = y < shape.min_block_y() + POLAR_WALL_WIDTH || y >= shape.max_block_y() - POLAR_WALL_WIDTH;
@@ -222,19 +220,19 @@ impl Area<'_> {
 
     /// What the rock of a column of the world is like.
     pub fn column_strata(&self, x: i32, y: i32) -> ColumnStrata {
-        self.model.strata.column(&self.model.planet, x, y)
+        self.model.strata.column(self.model.planet.geology(), x as f64 + 0.5, y as f64 + 0.5)
     }
 
     /// The rock of chunk `pos`, from height `bottom` up to below `top`.
     pub fn chunk_strata(&self, pos: ChunkPos, bottom: i32, top: i32) -> ChunkStrata<'_> {
         let o = pos.origin(0);
-        ChunkStrata::new(&self.model.strata, &self.model.planet, (o.x, o.y), (bottom, top))
+        ChunkStrata::new(&self.model.strata, self.model.planet.geology(), (o.x, o.y), (bottom, top))
     }
 
     /// What the ground is like at one place of a column (which [`chunk_strata`](Self::chunk_strata) gives far
     /// more cheaply for many).
     pub fn ground(&self, column: &ColumnStrata, at: (i32, i32, i32), loose: bool) -> Ground {
-        self.model.strata.at(&self.model.planet, column, at, loose)
+        self.model.strata.at(self.model.planet.geology(), column, at, loose)
     }
 
     /// What a column of the area is like.

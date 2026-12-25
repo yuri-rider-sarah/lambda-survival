@@ -11,11 +11,11 @@ use std::collections::BinaryHeap;
 /// north-west, west, south-west, south, south-east.
 pub(crate) const OFFSETS: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
 /// Length of each neighbour step, in cells.
-pub(super) const STEP: [f32; 8] = [1.0, SQRT2, 1.0, SQRT2, 1.0, SQRT2, 1.0, SQRT2];
+pub(crate) const STEP: [f32; 8] = [1.0, SQRT2, 1.0, SQRT2, 1.0, SQRT2, 1.0, SQRT2];
 const SQRT2: f32 = std::f32::consts::SQRT_2;
 
 #[derive(Copy, Clone, Debug, PartialEq)]
-pub(super) struct Grid {
+pub(crate) struct Grid {
     pub shape: WorldShape,
     /// Cells around the world (X).
     pub w: usize,
@@ -283,10 +283,10 @@ impl Grid {
 }
 
 /// No region.
-pub(super) const NONE: u32 = u32::MAX;
+pub(crate) const NONE: u32 = u32::MAX;
 
 /// The result of [`Grid::grow`].
-pub(super) struct Growth {
+pub(crate) struct Growth {
     /// Each cell's region, or [`NONE`].
     pub region: Vec<u32>,
     /// The cost at which it was reached (infinite if unclaimed).

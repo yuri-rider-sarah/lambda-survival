@@ -6,12 +6,12 @@
 //! provinces so steep slopes never tear vertically at province borders.
 
 use super::relief::Relief;
-use super::strata::Bedding;
 use crate::GenParams;
 use crate::math::{smoothstep, smoothstep_slope};
 use crate::noise::Fbm2;
 use crate::planet::Rock;
 use crate::rng::Stream;
+use crate::rock::{Bedding, GeologyMap, Strata};
 
 /// Slopes (rise over run, at the planet's scale) between which outcrops grow from none to
 /// their full size.
@@ -45,6 +45,8 @@ const LEDGE_RISE: f64 = 0.3;
 /// come out too close together for ledges of whole blocks.
 const LEDGE_DIP: (f64, f64) = (0.25, 0.75);
 
+/// How far dykes and necks stand out of the ground, in blocks.
+const WALL_HEIGHT: f64 = 5.0;
 /// Distance over which beds' dip is measured, in blocks.
 const DIP_STEP: f64 = 0.5;
 /// Ledges fade out this close (blocks) to a contact with other rock.
@@ -75,13 +77,11 @@ impl Cliffs {
         Cliffs { crags: noise("crags", CRAG_WAVELENGTH, 2), exposure: noise("exposure", EXPOSURE_WAVELENGTH, 2) }
     }
 
-    /// The height and gradient of `relief` with outcrops added, those of the rocks around
-    /// blended by their weights (which add up to 1). `bedding` is the rock's at a place.
+    /// The height and gradient of `relief` with outcrops added, as `rock` makes them.
     pub fn apply(
         &self,
         relief: &Relief,
-        bedding: &impl Fn(f64, f64, f64) -> Option<Bedding>,
-        rocks: [(Rock, f64); 4],
+        rock: &impl RockAt,
         (x, y): (f64, f64),
         share: f64,
         waterline: Option<f64>,
@@ -91,17 +91,21 @@ impl Cliffs {
         let shore = waterline.map_or(1.0, |w| smoothstep((height - w) / SHORE_FADE));
         // (It changes slowly: its own gradient is left out.)
         let factor = steep * shore * share;
-        if factor <= 0.0 {
-            return (height, gradient);
-        }
-        let crag_height: f64 = rocks.iter().map(|&(rock, w)| w * crag_height(rock)).sum();
-
         let (mut h, mut g) = (height, gradient);
+        // Dykes and necks stand out anywhere, as softer rock around them wears away.
+        if let Some((rise, d_rise)) = wall(rock, (x, y)).filter(|_| shore * share > 0.0) {
+            h += shore * share * rise;
+            g = std::array::from_fn(|a| g[a] + shore * share * d_rise[a]);
+        }
+        if factor <= 0.0 {
+            return (h, g);
+        }
+        let crag_height = rock.crag_height();
         let (e, de) = self.exposure.sample(x, y);
         let exposed = smoothstep((e - EXPOSURE_LEVEL) / EXPOSURE_EDGE);
         if exposed > 0.0 {
             let d_exposed = smoothstep_slope((e - EXPOSURE_LEVEL) / EXPOSURE_EDGE) / EXPOSURE_EDGE;
-            if let Some((rise, d_rise)) = ledge(bedding, (height, gradient), (x, y)) {
+            if let Some((rise, d_rise)) = ledge(rock, (height, gradient), (x, y)) {
                 h += factor * exposed * rise;
                 g = std::array::from_fn(|a| g[a] + factor * (exposed * d_rise[a] + rise * d_exposed * de[a]));
             }
@@ -125,20 +129,65 @@ impl Cliffs {
     }
 }
 
+/// The rock the outcrops are of.
+pub(super) trait RockAt {
+    /// The bedding at a place, if the rock is bedded there.
+    fn bedding(&self, at: (f64, f64, f64)) -> Option<Bedding>;
+    /// How far into a dyke a place is (see `Strata::in_dyke`).
+    fn in_dyke(&self, at: (f64, f64)) -> Option<f64>;
+    /// How far the crags stand out at their edges, in metres.
+    fn crag_height(&self) -> f64;
+}
+
+/// The rock around a column: the planet's, and the provinces of the four cells around with
+/// their weights (which add up to 1).
+pub(super) struct Rocks<'a> {
+    pub strata: &'a Strata,
+    pub map: &'a GeologyMap,
+    pub provinces: [(Rock, f64); 4],
+}
+
+impl RockAt for Rocks<'_> {
+    fn bedding(&self, at: (f64, f64, f64)) -> Option<Bedding> {
+        self.strata.bedding(self.map, at)
+    }
+
+    fn in_dyke(&self, at: (f64, f64)) -> Option<f64> {
+        let volcanic = |(rock, _): &(Rock, f64)| matches!(rock, Rock::Volcanic | Rock::Basalt | Rock::Rift);
+        self.provinces.iter().any(volcanic).then(|| self.strata.in_dyke(self.map, at))?
+    }
+
+    fn crag_height(&self) -> f64 {
+        self.provinces.iter().map(|&(rock, w)| w * crag_height(rock)).sum()
+    }
+}
+
+/// How far a dyke or a volcano's neck stands above the ground around (and the gradient of that),
+/// if there is one.
+fn wall(rock: &impl RockAt, (x, y): (f64, f64)) -> Option<(f64, [f64; 2])> {
+    // It rises over the block around its side.
+    let rise = |inside: f64| WALL_HEIGHT * smoothstep((inside + 0.6) / 0.8);
+    let here = rise(rock.in_dyke((x, y))?);
+    if here <= 0.0 {
+        return None;
+    }
+    let slope = |dx: f64, dy: f64| {
+        let at = |sign: f64| rock.in_dyke((x + sign * dx, y + sign * dy)).map_or(0.0, rise);
+        (at(1.0) - at(-1.0)) / (2.0 * DIP_STEP)
+    };
+    Some((here, [slope(DIP_STEP, 0.0), slope(0.0, DIP_STEP)]))
+}
+
 /// How far the beds move ground at `height` up or down (and the gradient of that), if the bed
 /// there stands as a cliff: its rise is gathered into a cliff at its top, with a ledge where the
 /// weak layer under it wears back.
-fn ledge(
-    bedding: &impl Fn(f64, f64, f64) -> Option<Bedding>,
-    (height, gradient): (f64, [f64; 2]),
-    (x, y): (f64, f64),
-) -> Option<(f64, [f64; 2])> {
-    let bed = bedding(x, y, height).filter(|b| b.holds_cliff)?;
+fn ledge(rock: &impl RockAt, (height, gradient): (f64, [f64; 2]), (x, y): (f64, f64)) -> Option<(f64, [f64; 2])> {
+    let bed = rock.bedding((x, y, height)).filter(|b| b.holds_cliff)?;
     // How far up the bed's thickness a step along X, Y or up goes (nothing, where the step
     // leaves the bed).
     let step = |dx: f64, dy: f64, dz: f64| {
         let up = |sign: f64| {
-            let b = bedding(x + sign * dx, y + sign * dy, height + sign * dz)?;
+            let b = rock.bedding((x + sign * dx, y + sign * dy, height + sign * dz))?;
             let rise = sign * (b.share - bed.share) * bed.thickness / DIP_STEP;
             (b.thickness == bed.thickness && b.holds_cliff).then_some(rise)
         };
@@ -168,26 +217,38 @@ mod tests {
         Relief { height, gradient: [slope, 0.0], sediment: 0.0, slope, crest: 0.0 }
     }
 
+    /// Level beds 7 blocks thick, half of them hard, with a province's crags.
+    struct Beds(Rock);
+
+    impl RockAt for Beds {
+        fn bedding(&self, (_, _, z): (f64, f64, f64)) -> Option<Bedding> {
+            let k = (z / 7.0).floor();
+            Some(Bedding { share: z / 7.0 - k, thickness: 7.0, holds_cliff: k as i64 % 2 == 0, inside: 100.0 })
+        }
+
+        fn in_dyke(&self, _: (f64, f64)) -> Option<f64> {
+            None
+        }
+
+        fn crag_height(&self) -> f64 {
+            crag_height(self.0)
+        }
+    }
+
     #[test]
     fn steep_ground_has_outcrops_and_gentle_ground_has_none() {
         let params = GenParams { seed: 1, shape: WorldShape::new(64, 32).unwrap() };
         let cliffs = Cliffs::new(params, &Stream::new(1, "test"));
-        // Level beds 7 blocks thick, half of them hard, under sediments; none in granite.
-        let beds = |_: f64, _: f64, z: f64| {
-            let k = (z / 7.0).floor();
-            let share = z / 7.0 - k;
-            Some(Bedding { share, thickness: 7.0, holds_cliff: k as i64 % 2 == 0, inside: 100.0 })
-        };
-        let granite = [(Rock::Granite, 0.25); 4];
-        assert_eq!(cliffs.apply(&ground(50.0, 0.1), &beds, granite, (10.0, 10.0), 1.0, None).0, 50.0);
-        assert_eq!(cliffs.apply(&ground(50.0, 0.8), &beds, granite, (10.0, 10.0), 0.0, None).0, 50.0);
+        let granite = Beds(Rock::Granite);
+        assert_eq!(cliffs.apply(&ground(50.0, 0.1), &granite, (10.0, 10.0), 1.0, None).0, 50.0);
+        assert_eq!(cliffs.apply(&ground(50.0, 0.8), &granite, (10.0, 10.0), 0.0, None).0, 50.0);
         for rock in [Rock::Granite, Rock::Platform] {
-            let rocks = [(rock, 0.25); 4];
+            let rocks = Beds(rock);
             let (mut steps, mut total) = (0, 0);
             for y in 0..20 {
                 let at = |x: i32| {
                     let (x, y) = (x as f64 + 0.5, y as f64 * 97.0);
-                    cliffs.apply(&ground(100.0 + 0.6 * x, 0.6), &beds, rocks, (x, y), 1.0, None).0.round()
+                    cliffs.apply(&ground(100.0 + 0.6 * x, 0.6), &rocks, (x, y), 1.0, None).0.round()
                 };
                 for x in 0..400 {
                     steps += ((at(x + 1) - at(x)).abs() >= 2.0) as usize;
@@ -197,10 +258,10 @@ mod tests {
             let share = steps as f64 / total as f64;
             assert!((0.01..0.25).contains(&share), "{rock:?}: {share}");
         }
-        assert!(cliffs.apply(&ground(0.5, 0.8), &beds, granite, (10.0, 10.0), 1.0, Some(0.0)).0 >= 0.0);
+        assert!(cliffs.apply(&ground(0.5, 0.8), &granite, (10.0, 10.0), 1.0, Some(0.0)).0 >= 0.0);
         for rock in [Rock::Granite, Rock::Platform] {
-            let rocks = [(rock, 0.25); 4];
-            let at = |x: f64| cliffs.apply(&ground(100.0 + 0.6 * x, 0.6), &beds, rocks, (x, 30.0), 1.0, None);
+            let rocks = Beds(rock);
+            let at = |x: f64| cliffs.apply(&ground(100.0 + 0.6 * x, 0.6), &rocks, (x, 30.0), 1.0, None);
             for k in 0..200 {
                 let x = k as f64 * 1.7 + 0.25;
                 let h = 1e-6;

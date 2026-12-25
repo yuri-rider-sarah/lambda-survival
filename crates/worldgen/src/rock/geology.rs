@@ -1,5 +1,5 @@
 //! The planet's geology: what the crust is built of, as quantities that vary smoothly (chunk
-//! generation works out the rock at any place from them, `model::strata`).
+//! generation and erosion work out the rock at any place from them, `strata`).
 //!
 //! The crust is described by its history. Sediments covered a basement; mountain belts folded
 //! both and raised them; granite rose into them; volcanoes piled up on top; erosion cut into
@@ -8,18 +8,20 @@
 //!
 //! Kept on the tectonic grid: these are structures of hundreds of blocks.
 
-use super::Rock;
-use super::grid::Grid;
 use crate::math::{catmull_rom, smoothstep};
+use crate::planet::Rock;
+use crate::planet::grid::Grid;
 
 /// Quantities per cell.
-const FIELDS: usize = 9;
+const FIELDS: usize = 12;
 /// Stored units of the quantities, in the order of [`Geology`]'s fields.
-const UNITS: [f32; FIELDS] = [0.25, 0.25, 0.001, 0.25, 0.25, 0.25, 0.25, 0.001, 0.001];
+const UNITS: [f32; FIELDS] = [0.25, 0.25, 0.001, 0.25, 0.25, 0.25, 0.25, 0.001, 0.001, 0.001, 0.25, 0.25];
 
 /// Folded rock buried deeper than this (blocks) under the crust's original surface is wholly
 /// recrystallised to schist (see [`Geology::grade`]).
 const BURIAL_SCALE: f64 = 1000.0;
+/// Sediments thinner than about this (blocks) are taken to be gone.
+const BARE: f64 = 60.0;
 /// Grade from which the exposed rock makes a metamorphic province.
 const METAMORPHIC_GRADE: f64 = 0.6;
 /// Folding from which sediments make a fold belt.
@@ -50,24 +52,74 @@ pub(crate) struct Geology {
     pub mafic: f64,
     /// How much the crust is oceanic (0–1): basalt under everything else.
     pub oceanic: f64,
+    /// How near the middle of the nearest volcano (0 beyond it, 1 at its summit), and the way
+    /// from its summit, in blocks: its dykes run out from there.
+    pub magma: f64,
+    pub from_summit_x: f64,
+    pub from_summit_y: f64,
 }
 
 impl Geology {
     fn from_array(v: [f64; FIELDS]) -> Self {
-        let [surface, cover, folding, across, volcanic_top, volcanic_base, granite_roof, mafic, oceanic] = v;
-        Geology { surface, cover, folding, across, volcanic_top, volcanic_base, granite_roof, mafic, oceanic }
+        let [
+            surface,
+            cover,
+            folding,
+            across,
+            volcanic_top,
+            volcanic_base,
+            granite_roof,
+            mafic,
+            oceanic,
+            magma,
+            from_summit_x,
+            from_summit_y,
+        ] = v;
+        Geology {
+            surface,
+            cover,
+            folding,
+            across,
+            volcanic_top,
+            volcanic_base,
+            granite_roof,
+            mafic,
+            oceanic,
+            magma,
+            from_summit_x,
+            from_summit_y,
+        }
     }
 
     fn to_array(self) -> [f64; FIELDS] {
-        let Geology { surface, cover, folding, across, volcanic_top, volcanic_base, granite_roof, mafic, oceanic } =
-            self;
-        [surface, cover, folding, across, volcanic_top, volcanic_base, granite_roof, mafic, oceanic]
+        let g = self;
+        [
+            g.surface,
+            g.cover,
+            g.folding,
+            g.across,
+            g.volcanic_top,
+            g.volcanic_base,
+            g.granite_roof,
+            g.mafic,
+            g.oceanic,
+            g.magma,
+            g.from_summit_x,
+            g.from_summit_y,
+        ]
     }
 
-    /// How far mountain building changed rock at height `z`: 0 not at all; from about 0.45
-    /// shale is slate, from 0.8 schist.
+    /// How far mountain building changed rock at height `z`: 0 not at all; from about 0.4
+    /// shale is slate, from 0.75 schist.
     pub fn grade(&self, z: f64) -> f64 {
         self.folding * (self.surface - z) / BURIAL_SCALE
+    }
+
+    /// How deep under the original surface the sediments reach, in blocks: their thickness, or,
+    /// where there are hardly any, less than nothing, as the ground can stand somewhat above that
+    /// surface and is bare basement there.
+    pub fn sediments_reach(&self) -> f64 {
+        self.cover - BARE * (1.0 - smoothstep(self.cover / BARE))
     }
 
     /// The rock province where ground at height `z` cuts into it. `built` is what tectonics
@@ -80,14 +132,15 @@ impl Geology {
                 _ => Rock::Volcanic,
             };
         }
-        if self.oceanic > 0.5 {
+        let buried = self.surface - z < self.sediments_reach();
+        if self.oceanic > 0.5 && !buried {
             return Rock::OceanCrust;
         }
-        if z < self.granite_roof {
+        if z < self.granite_roof && self.oceanic <= 0.5 {
             return Rock::Granite;
         }
         let metamorphic = if built == Rock::OldOrogen { Rock::OldOrogen } else { Rock::Metamorphic };
-        if self.surface - z > self.cover {
+        if !buried {
             if self.folding > FOLDED { metamorphic } else { Rock::Shield }
         } else if self.grade(z) > METAMORPHIC_GRADE {
             metamorphic
@@ -104,7 +157,7 @@ impl Geology {
 /// What tectonics knows of the geology, per cell of its grid (heights and thicknesses in
 /// blocks).
 #[derive(Copy, Clone, Debug, Default)]
-pub(super) struct Structure {
+pub(crate) struct Structure {
     /// See [`Geology`].
     pub surface: f32,
     pub cover: f32,
@@ -116,8 +169,10 @@ pub(super) struct Structure {
     pub footing: f32,
     /// Thickness of the volcanic rock piled on it.
     pub volcanic: f32,
-    /// How far the granite's roof stands above (below, if negative) the ground's average level.
+    /// How far the granite's roof stands above (below, if negative) that level.
     pub granite: f32,
+    pub magma: f32,
+    pub from_summit: [f32; 2],
 }
 
 /// Where there are no volcanoes, volcanic rock would start this far above the land (blocks), and
@@ -132,55 +187,50 @@ const VOLCANIC_SINKING: f32 = 0.2;
 
 /// The planet's geology, on the tectonic grid, as stored: fixed-point numbers.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct GeologyMap {
+pub(crate) struct GeologyMap {
     grid: Grid,
     cells: Vec<[i16; FIELDS]>,
 }
 
 impl GeologyMap {
-    /// Puts together the geology once erosion is done: `ground` is the eroded ground (m) on the
-    /// planet's grid `fine`.
-    pub fn new(grid: Grid, structure: &[Structure], fine: &Grid, ground: &[f32]) -> Self {
-        // The ground's average level, and the envelope of its ridges: the surface valleys were
-        // cut into.
-        let per = (grid.cell / fine.cell).round().max(1.0) as i32;
-        let (mean, highest): (Vec<f32>, Vec<f32>) = grid
-            .field(|i| {
-                let centre = fine.at(grid.center(i));
-                let (mut sum, mut count, mut top) = (0.0, 0, f32::MIN);
-                for dy in -per..=per {
-                    for dx in -per..=per {
-                        if let Some(n) = fine.offset(centre, dx, dy) {
-                            sum += ground[n];
-                            count += 1;
-                            top = top.max(ground[n]);
-                        }
-                    }
-                }
-                (sum / count as f32, top)
-            })
-            .into_iter()
-            .unzip();
-        let mean = grid.smooth(&mean, 2.0 * grid.cell, |_| true);
-        let envelope = grid.smooth(&highest, grid.cell, |_| true);
+    /// The geology as tectonics built it.
+    pub fn new(grid: Grid, structure: &[Structure]) -> Self {
         let cells = grid.field(|i| {
             let s = &structure[i];
             let reach = (LAVA_REACH * s.volcanic).min(NO_LAVA + VOLCANIC_ROOTS + VOLCANIC_SINKING * s.volcanic);
-            let g = Geology {
+            pack(Geology {
                 surface: s.surface as f64,
                 cover: s.cover as f64,
                 folding: s.folding as f64,
                 across: s.across as f64,
-                volcanic_top: envelope[i] as f64,
+                volcanic_top: (s.footing + s.volcanic) as f64,
                 volcanic_base: (s.footing + NO_LAVA - reach) as f64,
-                granite_roof: (mean[i] + s.granite) as f64,
+                granite_roof: (s.footing + s.granite) as f64,
                 mafic: s.mafic as f64,
                 oceanic: s.oceanic as f64,
-            };
-            let v = g.to_array();
-            std::array::from_fn(|k| (v[k] / UNITS[k] as f64).round().clamp(i16::MIN as f64, i16::MAX as f64) as i16)
+                magma: s.magma as f64,
+                from_summit_x: s.from_summit[0] as f64,
+                from_summit_y: s.from_summit[1] as f64,
+            })
         });
         GeologyMap { grid, cells }
+    }
+
+    /// Fits the volcanoes' layers to the land as it became: volcanoes kept erupting as the land
+    /// rose and wore down, so their surface is the envelope of the ridges between the valleys
+    /// cut into it. `ground` is the eroded ground (m) on the planet's grid `fine`.
+    pub fn fit_volcanoes(&mut self, fine: &Grid, ground: &[f32]) {
+        let grid = self.grid;
+        let reach = (grid.cell / fine.cell).round().max(1.0) as i32;
+        let highest: Vec<f32> = grid.field(|i| {
+            let centre = fine.at(grid.center(i));
+            let around = (-reach..=reach).flat_map(|dy| (-reach..=reach).map(move |dx| (dx, dy)));
+            around.filter_map(|(dx, dy)| fine.offset(centre, dx, dy)).map(|n| ground[n]).fold(f32::MIN, f32::max)
+        });
+        let envelope = grid.smooth(&highest, grid.cell, |_| true);
+        for (cell, &top) in self.cells.iter_mut().zip(&envelope) {
+            *cell = pack(Geology { volcanic_top: top as f64, ..unpack(cell.map(f64::from)) });
+        }
     }
 
     /// The geology at a position (blocks), interpolated smoothly.
@@ -204,7 +254,7 @@ impl GeologyMap {
                 }
             }
         }
-        Geology::from_array(std::array::from_fn(|k| v[k] * UNITS[k] as f64))
+        unpack(v)
     }
 
     /// The rock province of each cell of the planet's grid: what its bedrock's surface, `ground`,
@@ -235,7 +285,17 @@ impl GeologyMap {
     }
 }
 
+/// The geology of stored numbers.
+fn unpack(v: [f64; FIELDS]) -> Geology {
+    Geology::from_array(std::array::from_fn(|k| v[k] * UNITS[k] as f64))
+}
+
+fn pack(g: Geology) -> [i16; FIELDS] {
+    let v = g.to_array();
+    std::array::from_fn(|k| (v[k] / UNITS[k] as f64).round().clamp(i16::MIN as f64, i16::MAX as f64) as i16)
+}
+
 /// How much of the way from `a` to `b` a value is, eased at both ends.
-pub(super) fn between(a: f32, b: f32, v: f32) -> f32 {
+pub(crate) fn between(a: f32, b: f32, v: f32) -> f32 {
     smoothstep(((v - a) / (b - a)) as f64) as f32
 }

@@ -8,7 +8,10 @@
 //! are stable. The drainage area spreads over every way downhill (multiple flow directions),
 //! so open slopes erode evenly and channels form where the ground converges. Slopes also creep
 //! (hillslope diffusion), and fail in landslides where rivers have cut them steeper than their
-//! rock's critical slope (hard rock stands steeper). Mountain belts come close to a steady state between uplift and erosion:
+//! rock's critical slope (hard rock stands steeper).
+//!
+//! The rock is what the ground has cut down to, and changes as it wears: hard beds come out as
+//! ridges, plateaus and steps, weak ones as valleys, and granite as massifs. Mountain belts come close to a steady state between uplift and erosion:
 //! how high they stand, and their peaks, ridges and valleys, are erosion's.
 //!
 //! Through the ice ages the sea stood lower than today, and rivers cut their valleys down to
@@ -19,13 +22,13 @@
 //! lakes do. The eroded sediment leaves the land; it builds the margins of the continents, at
 //! the pace they subside, and the deltas the drainage stage builds at today's river mouths.
 
-use super::Rock;
 use super::flow::{FLOODED, Flow};
 use super::grid::{Grid, STEP};
 use crate::GenParams;
 use crate::math::smoothstep;
 use crate::noise::Fbm2;
 use crate::rng::Stream;
+use crate::rock::Stone;
 
 /// Simulated time, in years.
 pub(super) const DURATION: f64 = 5.0e6;
@@ -33,12 +36,16 @@ pub(super) const DURATION: f64 = 5.0e6;
 const FINE_DURATION: f64 = 1.0e6;
 /// The coarser grid's cells are this many times as wide as the planet's.
 const COARSE_FACTOR: i32 = 2;
-/// Time step, in years (the implicit solver is stable at any step).
-const TIME_STEP: f64 = 2.0e5;
+/// Time step, in years. (The implicit solver is stable at any step, but the ground shouldn't
+/// wear through a formation in one, or its rock wouldn't count.)
+const TIME_STEP: f64 = 5.0e4;
+/// The rock that counts is this far (blocks) under the ground: thin beds and partings at its
+/// very top say little of what holds it up.
+const ROCK_DEPTH: f64 = 3.0;
 /// Erodibility `K` of an average rock in the stream-power law, with the usual exponents
 /// `m` = 0.5 (of the drainage area) and `n` = 1 (of the slope), in yr⁻¹ (Earth's: 10⁻⁶ for
 /// hard rock to 10⁻⁴ for soft). Each rock's is this times its own factor.
-const ERODIBILITY: f64 = 1.5e-5;
+const ERODIBILITY: f64 = 1.15e-5;
 /// Rainfall at which a cell's area counts fully towards drainage, in mm/yr.
 const REFERENCE_RAINFALL: f64 = 1000.0;
 /// Hillslope diffusivity, in m²/yr.
@@ -84,7 +91,8 @@ pub(super) struct Eroded {
 }
 
 /// Erodes the land as it rises to `level`, the level the crust stands at (m), and with
-/// `uplift` (m/yr) on top, under `precipitation` (mm/yr), in each cell's `rock`.
+/// `uplift` (m/yr) on top, under `precipitation` (mm/yr). `rock` is the rock at a place, where
+/// it is at the end.
 ///
 /// Most of the time runs on a grid of cells twice as large, where the large drainage networks
 /// organise cheaply; the planet's grid takes the last of it, starting from the coarse result
@@ -95,7 +103,7 @@ pub(super) fn erode(
     level: &[f32],
     uplift: &[f32],
     precipitation: &[f32],
-    rock: &[Rock],
+    rock: &Rocks,
 ) -> Eroded {
     let n = grid.len();
     let octaves = (libm::log2(ROUGHNESS_WAVELENGTH / (2.0 * grid.cell)).floor() as u32 + 1).max(1);
@@ -115,24 +123,14 @@ pub(super) fn erode(
         ((ROUGHNESS * floor + COAST_ROUGHNESS * coast) * noise.get(x, y)) as f32
     });
     let routing = Stream::new(params.seed, "planet/erosion routing");
-    let erodibility: Vec<f32> = rock.iter().map(|r| (ERODIBILITY * r.erodibility()) as f32).collect();
-    let critical: Vec<f32> = rock.iter().map(|r| r.critical_slope() as f32).collect();
-    let fine = Land::new(grid, level, uplift, precipitation, &erodibility, &critical, &rough);
-    let (mut h, duration) = match Grid::new(grid.shape, grid.cell as i32 * COARSE_FACTOR) {
+    let fine = Land::new(grid, level, uplift, precipitation, rock, &rough);
+    let (mut h, start) = match Grid::new(grid.shape, grid.cell as i32 * COARSE_FACTOR) {
         Some(coarse) => {
             let at = |field: &[f32]| coarse.resample(grid, field);
             let rough_coarse = at(&rough);
-            let land = Land::new(
-                &coarse,
-                &at(level),
-                &at(uplift),
-                &at(precipitation),
-                &at(&erodibility),
-                &at(&critical),
-                &rough_coarse,
-            );
+            let land = Land::new(&coarse, &at(level), &at(uplift), &at(precipitation), rock, &rough_coarse);
             let mut h = land.initial();
-            land.run(&coarse, &mut h, DURATION - FINE_DURATION, routing.child("coarse"));
+            land.run(&coarse, &mut h, 0.0, DURATION - FINE_DURATION, routing.child("coarse"));
             let h: Vec<f32> = h.iter().map(|&v| v as f32).collect();
             let (up, rough_up) = (grid.resample(&coarse, &h), grid.resample(&coarse, &rough_coarse));
             let h = (0..n)
@@ -146,11 +144,11 @@ pub(super) fn erode(
                     }
                 })
                 .collect();
-            (h, FINE_DURATION)
+            (h, DURATION - FINE_DURATION)
         }
-        None => (fine.initial(), DURATION),
+        None => (fine.initial(), 0.0),
     };
-    let rate = fine.run(grid, &mut h, duration, routing);
+    let rate = fine.run(grid, &mut h, start, DURATION, routing);
     if log::log_enabled!(log::Level::Debug) {
         let mut land: Vec<f64> = h.iter().copied().filter(|&e| e > 0.0).collect();
         land.sort_by(f64::total_cmp);
@@ -181,38 +179,36 @@ pub(super) fn erode(
     Eroded { elevation: h.iter().map(|&v| v as f32).collect(), erosion_rate: rate }
 }
 
+/// The rock at a place (blocks; the height as it is at the end).
+pub(super) type Rocks<'a> = dyn Fn(f64, f64, f64) -> Stone + Sync + 'a;
+
 /// What raises and wears down the land of a grid's cells.
-struct Land {
+struct Land<'a> {
     /// The level the land rises to as a block (m).
     ceiling: Vec<f64>,
     /// Active mountain belts' uplift on top of it (m/yr).
     uplift: Vec<f32>,
     /// Weight of each cell's area in the drainage, from its rainfall.
     rain_weight: Vec<f64>,
-    /// The stream-power law's erodibility of each cell's rock (yr⁻¹).
-    erodibility: Vec<f32>,
-    /// The steepest each cell's rock stands before it fails in landslides (rise over run).
-    critical: Vec<f32>,
+    rock: &'a Rocks<'a>,
     /// The roughness of the land when it starts rising (m).
     rough: Vec<f32>,
 }
 
-impl Land {
+impl<'a> Land<'a> {
     fn new(
         grid: &Grid,
         level: &[f32],
         uplift: &[f32],
         precipitation: &[f32],
-        erodibility: &[f32],
-        critical: &[f32],
+        rock: &'a Rocks<'a>,
         rough: &[f32],
     ) -> Self {
         Land {
             ceiling: (0..grid.len()).map(|i| level[i] as f64 + rough[i] as f64).collect(),
             uplift: uplift.to_vec(),
             rain_weight: precipitation.iter().map(|&p| p as f64 / REFERENCE_RAINFALL).collect(),
-            erodibility: erodibility.to_vec(),
-            critical: critical.to_vec(),
+            rock,
             rough: rough.to_vec(),
         }
     }
@@ -227,10 +223,27 @@ impl Land {
             .collect()
     }
 
-    /// Raises and erodes the land `h` for `duration` years; returns the rate it erodes at
-    /// at the end (m/yr).
-    fn run(&self, grid: &Grid, h: &mut Vec<f64>, duration: f64, routing: Stream) -> Vec<f32> {
+    /// How each cell of land wears at a time (years): its rock's erodibility in the stream-power
+    /// law (yr⁻¹), and the steepest it stands before it fails in landslides (rise over run).
+    fn exposed(&self, grid: &Grid, h: &[f64], ocean: &[bool], time: f64) -> Vec<(f32, f32)> {
+        let left = DURATION - time;
+        grid.field(|i| {
+            if ocean[i] {
+                return (0.0, 0.0);
+            }
+            // What is at the ground now will be as much higher as the land has yet to rise.
+            let rise = self.uplift[i] as f64 * left + (UPLIFT_RATE * left).min((self.ceiling[i] - h[i]).max(0.0));
+            let (x, y) = grid.center(i);
+            let stone = (self.rock)(x, y, h[i] + rise - ROCK_DEPTH);
+            ((ERODIBILITY * stone.erodibility()) as f32, stone.critical_slope() as f32)
+        })
+    }
+
+    /// Raises and erodes the land `h` from one time to another (years); returns the rate it
+    /// erodes at at the end (m/yr).
+    fn run(&self, grid: &Grid, h: &mut Vec<f64>, start: f64, end: f64, routing: Stream) -> Vec<f32> {
         let n = grid.len();
+        let duration = end - start;
         let steps = (duration / TIME_STEP).round().max(1.0) as usize;
         let dt = duration / steps as f64;
         // No sediment settles at sea; the sea floor only changes where it rises (arcs).
@@ -251,6 +264,7 @@ impl Land {
             }
             flow.route(grid, h, routing.hash2(step as i64, 0));
             let old = (step + 1 == steps).then(|| h.clone());
+            let rock = self.exposed(grid, h, &flow.ocean, start + step as f64 * dt);
             let drainage = spread_drainage(grid, &flow, &self.rain_weight);
             // Uplift and stream-power incision, from the outlets up.
             for &i in &flow.order {
@@ -262,10 +276,10 @@ impl Land {
                     continue;
                 }
                 let base = if flow.ocean[r] { LOWSTAND } else { h[r].max(flow.water[r].min(h[i])) };
-                let f = self.erodibility[i] as f64 * dt * libm::sqrt(drainage[i]) / flow.step_distance(i, grid.cell);
+                let f = rock[i].0 as f64 * dt * libm::sqrt(drainage[i]) / flow.step_distance(i, grid.cell);
                 h[i] = ((h[i] + u + f * base) / (1.0 + f)).max(base.min(h[i] + u));
             }
-            landslide(grid, h, &flow, &self.critical);
+            landslide(grid, h, &flow, &rock);
             diffuse(grid, h, &flow.ocean, LOWSTAND, dt);
             if let Some(old) = old {
                 // Erosion is what the land lost against what it was raised by.
@@ -311,10 +325,10 @@ fn spread_drainage(grid: &Grid, flow: &Flow, rain_weight: &[f64]) -> Vec<f64> {
 /// Slopes steeper than their rock's critical slope fail: each cell (from the lowest up) stands
 /// at most that steeply above its neighbours, so the ground between valleys comes down as they
 /// cut.
-fn landslide(grid: &Grid, h: &mut [f64], flow: &Flow, critical: &[f32]) {
+fn landslide(grid: &Grid, h: &mut [f64], flow: &Flow, rock: &[(f32, f32)]) {
     for &i in &flow.order {
         let i = i as usize;
-        let run = critical[i] as f64 * grid.cell;
+        let run = rock[i].1 as f64 * grid.cell;
         for (d, n) in grid.neighbours(i) {
             let base = if flow.ocean[n] { flow.sea_level } else { h[n] };
             let limit = base + run * STEP[d] as f64;

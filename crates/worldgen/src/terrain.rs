@@ -2,7 +2,8 @@
 //! columns.
 
 use crate::generator::Palette;
-use crate::model::{Area, Column, ColumnStrata, Cover, DEEP_CRUST_TOP, Ground, Material, Stone};
+use crate::model::{Area, Column, Cover, Material};
+use crate::rock::{ColumnStrata, DEEP_CRUST_TOP, Ground, Loose, Stone};
 use lambda_world::coords::{CHUNK_SIZE, MAX_Z, MIN_Z};
 use lambda_world::{BlockState, ChunkColumn, LocalPos};
 
@@ -49,9 +50,8 @@ pub(crate) fn generate(col: &mut ChunkColumn, area: &Area<'_>, b: &Palette) {
                 continue;
             }
             let profile = Profile::new(c, b);
-            let upright = rock.upright(x, y);
             let soil_bottom = profile.soil_bottom.max(bottom);
-            upright.each(&strata[k], bottom..soil_bottom, profile.sediment_bottom, |ground| {
+            rock.each((x, y), &strata[k], bottom..soil_bottom, profile.sediment_bottom, |ground| {
                 if let Some((block, z)) = blocks.next() {
                     *block = profile.ground_block(z, ground, b);
                 }
@@ -122,7 +122,9 @@ impl Profile {
     #[inline]
     fn ground_block(&self, z: i32, ground: Ground, b: &Palette) -> BlockState {
         match ground {
-            Ground::Loose(material) => material_blocks(material, b).1,
+            Ground::Loose(Loose::Gravel) => b.gravel,
+            Ground::Loose(Loose::Sand) => b.sand,
+            Ground::Loose(Loose::Mud) => b.clay,
             Ground::Rock(stone) => b.rock(stone, z >= self.weathered_bottom),
         }
     }
@@ -131,18 +133,13 @@ impl Profile {
 /// The column's top block, the blocks under it and their depth.
 fn surface(c: &Column, b: &Palette) -> (BlockState, BlockState, i32) {
     let Cover { material, depth } = c.cover();
-    let (top, under) = material_blocks(material, b);
-    (top, under, depth)
-}
-
-/// The blocks of a material: at the ground's top, and under it.
-fn material_blocks(material: Material, b: &Palette) -> (BlockState, BlockState) {
-    match material {
+    let (top, under) = match material {
         Material::Soil => (b.grass, b.dirt),
         Material::Sand => (b.sand, b.sand),
         Material::Gravel => (b.gravel, b.gravel),
         Material::Clay => (b.clay, b.clay),
         // (No depth: the rock below shows.)
         Material::Rock => (b.stone(Stone::Granite), b.stone(Stone::Granite)),
-    }
+    };
+    (top, under, depth)
 }

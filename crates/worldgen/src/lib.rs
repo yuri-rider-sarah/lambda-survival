@@ -10,6 +10,7 @@
 //!
 //! - [`planet`]: the planet's data, its simulation and its stored format.
 //! - `generator`: chunk generation from the planet; `terrain` and `feature` are its passes.
+//! - `rock`: the crust's rock, worked out from its history.
 //! - `rng`, `noise`: independent random streams and noise that wraps around the world.
 //! - `hills`: a cheap generator for tests.
 
@@ -21,6 +22,7 @@ mod model;
 mod noise;
 pub mod planet;
 mod rng;
+mod rock;
 mod terrain;
 
 #[cfg(test)]
@@ -35,14 +37,14 @@ use lambda_world::{BlockPos, BlockState, ChunkColumn, ChunkPos, WorldShape};
 /// Version of the generator's output. Bump it for any change to what it generates; a world
 /// from an older (compatible) version is upgraded when it is opened. Golden tests
 /// (`golden.ron`) fail until it is bumped.
-pub const GENERATOR_VERSION: u32 = 11;
+pub const GENERATOR_VERSION: u32 = 12;
 
 /// The oldest generator version whose worlds can be upgraded to this one. A change to the
 /// planet simulation, or one to the terrain that would move the ground under players' builds,
 /// sets it to the new [`GENERATOR_VERSION`]: older worlds are then refused. A minor terrain
 /// change (a few blocks where nobody is likely to have built) can be declared upgradable in
 /// `golden.ron` instead. (Golden tests check this too.)
-pub const OLDEST_COMPATIBLE: u32 = 11;
+pub const OLDEST_COMPATIBLE: u32 = 12;
 
 /// Parameters shared by all of a world's generation.
 #[derive(Copy, Clone, Debug)]

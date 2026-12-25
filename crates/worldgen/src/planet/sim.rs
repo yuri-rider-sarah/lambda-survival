@@ -1,10 +1,10 @@
 //! The planet simulation: runs the stages in order (design doc §7).
 
-use super::geology::GeologyMap;
 use super::grid::Grid;
 use super::layers::{Fields, Layers};
 use super::{Planet, climate, drainage, erosion, ores, soils, tectonics};
 use crate::GenParams;
+use crate::rock::{GeologyMap, Strata};
 
 pub(super) fn simulate(params: GenParams, grid: Grid) -> Planet {
     let t = std::time::Instant::now();
@@ -16,7 +16,10 @@ pub(super) fn simulate(params: GenParams, grid: Grid) -> Planet {
     let t = std::time::Instant::now();
     let rain = grid.resample(&first.grid, &first.precipitation);
     drop(first);
-    let eroded = erosion::erode(&grid, params, &tect.level, &tect.uplift, &rain, &tect.rock);
+    let mut geology = GeologyMap::new(tect.structure_grid, &tect.structure);
+    let strata = Strata::new(params);
+    let rock = |x: f64, y: f64, z: f64| strata.exposed(&geology, (x, y, z));
+    let eroded = erosion::erode(&grid, params, &tect.level, &tect.uplift, &rain, &rock);
     drop(rain);
     let (built, plate) = (tect.rock, tect.plate);
     log::debug!("erosion: {:.2} s", t.elapsed().as_secs_f64());
@@ -29,7 +32,7 @@ pub(super) fn simulate(params: GenParams, grid: Grid) -> Planet {
     let drained = drainage::simulate(params, &grid, &eroded.elevation, &eroded.erosion_rate, &climate);
     log::debug!("drainage: {:.2} s", t.elapsed().as_secs_f64());
     let t = std::time::Instant::now();
-    let geology = GeologyMap::new(tect.structure_grid, &tect.structure, &grid, &drained.ground);
+    geology.fit_volcanoes(&grid, &drained.ground);
     let bedrock: Vec<f32> = drained.ground.iter().zip(&drained.sediment).map(|(g, s)| g - s).collect();
     let rock = geology.provinces(&grid, &bedrock, &built);
     log::debug!("geology: {:.2} s", t.elapsed().as_secs_f64());

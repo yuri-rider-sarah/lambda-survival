@@ -387,6 +387,101 @@ texture tuff
   bcddcdcbccbccccd
   deebdbcacdbbcbab
 
+texture gabbro
+  a 38393b
+  b 4b4c4d
+  c 5d5e5c
+  d 787a77
+  e 979893
+  baabbdaaddaeacdd
+  bbdedceabbbaadaa
+  dbaddacacbabeadd
+  aadcbabcaccdaacb
+  cabbbcaacbdbcdba
+  babeaacddabaaadd
+  ddeacbdabecadcba
+  bcabdcdabaadceaa
+  bbaaebbddcbbbcaa
+  cccedacacabaccca
+  ddbbbdaabbbbabcc
+  daacdbdcccdbabca
+  bbaaccbbbbddcaac
+  cbbcbbbbaadabacb
+  cceaebbcbabcacab
+  baaabaabcaabdadb
+
+texture rhyolite
+  a 8c786d
+  b a08a80
+  c af9a8e
+  d bca99c
+  e cabdb1
+  f a9968f
+  ddddddddedaddddb
+  dddcdddddddddddd
+  bccccccccbccaccc
+  ccccccbccccccdec
+  ccccecccfecaccfc
+  cccbccccbfdccccc
+  dddddbddcfdddddd
+  cdddddcddddddddd
+  cbcccccccccccccc
+  dccccccccccccccc
+  ccebcccedcfccccc
+  cbecccccccbcccbc
+  dddddddddbdddccd
+  bfdddddddddddddd
+  ccbccccbccacdccd
+  cccccbbcbcccbccb
+
+texture greenstone
+  a 3d4a3f
+  b 4c5b4d
+  c 586858
+  d 667866
+  e 73836b
+  daacceeebddccccc
+  bcbaadcbccbbbcbd
+  bcdddaabeeecbccb
+  bcbccccccbceeeec
+  cdccdccccdbccddc
+  dccbdcdcdbcbbddc
+  dcbbcbcbcbdcbccb
+  dcccbbcbbccddbbb
+  caabcccccccbdddd
+  ddbabcccbbdcddbc
+  bccddcdbdaddbbcc
+  bcbbdccccdbadddb
+  dbbdcccbcccbbadd
+  dbcbbaabbdcbbdcc
+  cbdbbddaacddcdcb
+  dbccddbddccdcbcb
+
+texture conglomerate
+  a 62564a
+  b 8a7a67
+  c 978773
+  d a99c8c
+  e c2b9ab
+  f 8c6f60
+  g 7d7c78
+  fffbbccaaadaaabb
+  fffcbfffbddcbbfb
+  aaabbfffcddcbfff
+  bbcbcaaacaacbbfc
+  bbbddbbdbccfbaaa
+  bbbddbdddbfffbff
+  cbbaabcdccbfcbff
+  cbcbbcaaabaaabff
+  bddbbbccccfbbdaa
+  bddcbbdbbfffdddb
+  bddbbdddccfbbdbc
+  baacbbdcbaaaaaab
+  cbddbaaabcbccbff
+  bbddbbbcfbccgbff
+  bcddbbbfffcgggff
+  bcaabccbfcbbgbaa
+
 texture slate
   a 42464f
   b 52565f

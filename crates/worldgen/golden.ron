@@ -46,4 +46,8 @@
     // Rock worked out from its geological history, which the planet stores (format 5): sloping
     // contacts, folds, metamorphism by burial, volcanoes' own layers; loose sediment in lenses.
     (version: 11, terrain: 0xe553774db06a5a6a, full: 0xcc8feb7a536c23c4),
+    // Erosion wears the rock it cuts down to, in finer steps; flood basalts, basaltic arcs in the
+    // oceans, old mountain belts by age; thrusts, steep faults, dykes; greenstone, gabbro,
+    // rhyolite and conglomerate (planet format 6).
+    (version: 12, terrain: 0x8acca05032ce16d2, full: 0x6359638ab87bdf6e),
 ]

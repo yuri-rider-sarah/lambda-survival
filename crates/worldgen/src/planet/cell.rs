@@ -112,32 +112,6 @@ impl Rock {
     pub(super) fn from_u8(v: u8) -> Option<Self> {
         Self::ALL.get(v as usize).copied()
     }
-
-    /// How easily rivers wear the rock down, relative to an average rock's: hard crystalline
-    /// rock resists, soft sediments give way (the stream-power law's erodibility varies about
-    /// tenfold between them on Earth).
-    pub(crate) fn erodibility(self) -> f64 {
-        match self {
-            Rock::Granite | Rock::Shield | Rock::Metamorphic => 0.5,
-            Rock::Basalt | Rock::Volcanic | Rock::OceanCrust => 0.7,
-            Rock::OldOrogen | Rock::FoldBelt => 1.0,
-            Rock::Rift => 1.2,
-            Rock::Platform | Rock::Basin => 1.6,
-        }
-    }
-
-    /// The steepest slope (rise over run) the rock's hillsides stand at over a planet cell before
-    /// they fail in landslides: strong, massive rock stands steeper than weak, bedded rock
-    /// (Earth's threshold hillslopes: about 0.6 for weak sediments to over 1 for granite).
-    pub(crate) fn critical_slope(self) -> f64 {
-        match self {
-            Rock::Granite | Rock::Shield | Rock::Metamorphic => 1.1,
-            Rock::Basalt | Rock::Volcanic | Rock::OceanCrust => 0.95,
-            Rock::OldOrogen | Rock::FoldBelt => 0.85,
-            Rock::Rift => 0.75,
-            Rock::Platform | Rock::Basin => 0.65,
-        }
-    }
 }
 
 const _: () = {

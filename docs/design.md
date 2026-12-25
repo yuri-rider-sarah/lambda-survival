@@ -191,8 +191,8 @@ are first needed.
 
 ### Planet simulation
 
-A simulation of the whole planet, run once at world creation (about 35 s for the default
-world, on 4 cores) and **stored in the world** (`planet.bin`, §6). Code:
+A simulation of the whole planet, run once at world creation (a few minutes for the default
+world, on 4 cores: creating a world is rare, so quality comes first) and **stored in the world** (`planet.bin`, §6). Code:
 `lambda_worldgen::planet`. Each stage runs at the resolution it needs, on its own grid
 (`Grid`, which resamples between them):
 
@@ -236,6 +236,7 @@ world, on 4 cores) and **stored in the world** (`planet.bin`, §6). Code:
      are cones at their own scale: arcs are rows of separate stratovolcanoes; hotspots leave
      chains of shield volcanoes along their plate's motion, older and lower down the chain
      (with rift zones that make their islands lobed), and volcanic fields on continents.
+     **Flood basalts** bury whole regions of a few continents under a lava plateau.
      Shields, platforms and granite batholiths fill in the rock provinces.
   2. **Crust → level**: shelves, slopes and the rise of continents' interiors give the level
      each cell's crust stands at.
@@ -252,9 +253,12 @@ world, on 4 cores) and **stored in the world** (`planet.bin`, §6). Code:
      uplands as they rise, rather than leaving flat tops between gorges) up to its crust's level (which is
      given roughness, more near sea level, so coasts wind), active belts keep rising, and
      rivers cut it down (stream-power law, implicit O(n) solver over a drainage tree from
-     priority flood, erodibility by rock: hard crystalline rock stands as peaks, soft
-     sediments wear down), slopes creep (diffusion) and fail in landslides beyond their rock's
-     critical slope (0.65 for weak sediments to 1.1 for granite: hard rock stands steep), for
+     priority flood), slopes creep (diffusion) and fail in landslides beyond their rock's
+     critical slope (0.6 for shale and ash to 1.1 for granite: hard rock stands steep). **The
+     rock is what the ground has cut down to** (`crate::rock`, the same rock chunks are made
+     of), looked up again at each step: hard formations come out as ridges, plateaus and steps,
+     shale as valleys, granite as massifs. It runs in steps of 50,000 years, short enough not to
+     wear through a formation in one, for
      5 Myr: 4 Myr on 32-block cells, where the large networks organise cheaply,
      then 1 Myr on the planet's grid, which carves the small valleys. The drainage area
      spreads over every way downhill in proportion to the slope (multiple flow directions),
@@ -273,13 +277,15 @@ world, on 4 cores) and **stored in the world** (`planet.bin`, §6). Code:
      larger rivers split into **distributaries** across their deltas (each down the steepest
      way, cut into the plain, with a share of the discharge); river courses smoothed through
      the cells, wandering from their centres so they wind.
-  7. **Geology**: what tectonics built, as quantities on its grid, put together with the eroded
-     ground: the crust's original surface (its level, and all it rose by), the sediments'
-     thickness over the basement (thick by mountain belts and at continents' edges, none on
-     shields), folding and the distance across the belt, the volcanoes' base, the envelope of
-     their ridges and how basaltic they are, the granite's roof, and how oceanic the crust is.
-     Each cell's **rock province** is the kind of rock its ground cuts into. (Erosion, which
-     comes before, goes by the provinces tectonics built.)
+  7. **Rock provinces**: the kind of rock each cell's ground cuts into. The geology itself
+     (`rock::geology`) comes with tectonics, before erosion, as quantities on its grid: the
+     crust's original surface (its level, and all it rose by), the sediments' thickness over
+     the basement (thick in mountain belts and at continents' edges, none on shields), folding
+     and the position across the belt, the volcanoes' base, how basaltic their lava is (little
+     on continents, half in the ocean's arcs, wholly over hotspots) and the way to the nearest
+     summit, the granite's roof, and how oceanic the crust is. Old mountain belts have lost the
+     more rock the older they are, so the younger show slate and quartzite, the oldest their
+     gneiss roots. After erosion the volcanoes' layers are fitted to the ridges left.
   8. **Soils** by rules from climate, slope and sediment (tundra, desert below Köppen's
      aridity, alluvium, peat, laterite, chernozem, savanna, podzol, brown earth), bare rock
      where the ground erodes faster than rock weathers into soil (0.25 mm/yr: rising
@@ -329,24 +335,27 @@ Generation is a sequence of passes over a column:
      threshold (so shores meander); the shore comes down from the water's level away from
      it (no pit beside the water), and ground under the water lies at least a block below
      it. Neither detail nor outcrops take ground from above the water's level to below.
-   - **Rock** (`model::strata`) is worked out at each place from its history, which the planet
-     stores as quantities (`planet::geology`), newest events first: volcanic rock (flows and
-     ash in layers following the surface the volcanoes built, before valleys cut it); granite
-     that rose in domes; sediments (formations 20 to 75 blocks thick of one stone, in beds of
-     varied thickness with weak partings, a bed passing sideways into the stone laid down at
-     the same time elsewhere); and a basement of banded gneiss and granite, or the ocean
-     floor's basalt. Mountain building folded the sediments and basement along the belt, and
-     changed them the more the deeper they lay under the crust's original surface: shale to
-     slate, schist and gneiss, limestone to marble, sandstone to quartzite. Nothing says where
-     metamorphic rock is: erosion decides what shows. Thicknesses thin out to nothing, so
-     contacts slope; they and the mixing of stones wander with 3D noise, worked out (with the
-     folds) on an 8-block lattice and interpolated.
+   - **Rock** (`crate::rock`) is worked out at each place from its history, newest events first:
+     dykes running out from volcanoes, and their necks, which stand out of the ground as walls;
+     volcanic rock (flows and ash in layers following the surface the volcanoes built, before
+     valleys cut it); granite that rose in domes; sediments (formations 20 to 75 blocks thick
+     of one stone, in beds of varied thickness with weak partings, a bed passing sideways into
+     the stone laid down at the same time elsewhere); and a basement of banded gneiss and
+     granite with belts of greenstone, or the ocean floor's basalt over gabbro. **Faults** moved
+     everything older than the volcanoes: steep ones everywhere, by some 20 blocks, and in
+     mountain belts thrusts, over which sheets of older rock lie on younger. Mountain building
+     folded the sediments and basement along the belt, and changed them the more the deeper
+     they lay under the crust's original surface: shale to slate, schist and gneiss, limestone
+     to marble, sandstone to quartzite; deepest, rock melted in part, so there is more granite.
+     Nothing says where metamorphic rock is: erosion decides what shows. Thicknesses thin out to
+     nothing, so contacts slope; they and the mixing of stones wander with 3D noise, worked out
+     (with the folds and faults) on an 8-block lattice and interpolated.
      Rock textures show each rock as it looks outdoors, with a mean reflectance near real
      weathered rock's (about 0.13 to 0.5). Weathering changes dark volcanic rock most, so
      basalt within a few blocks of a dry rock face is a block of its own, `weathered_basalt`;
      fresh basalt underneath stays dark.
    - **Loose sediment** is lenses of gravel and sand where currents ran, in mud where the water
-     was still, muddier with depth under the sea.
+     was still, muddier with depth below the ice ages' sea level (rivers ran down to there).
    - Soil comes from the cells around, blended by a smooth random threshold at a wandering
      position, so its boundaries meander.
    - **What covers the ground** (`Column::cover`, which features ask where plants can root)
@@ -389,7 +398,7 @@ Rules:
 
 ### Caves, groundwater and ores (planned, milestone 6d)
 
-**Faults.** Fault planes are part of the model, as fissure caves and ore veins both follow them.
+**Faults** are in the rock already (`rock::strata`); fissure caves and ore veins will follow them.
 
 **Caves** are found in every region, in a form that depends on the rock. One network of
 chambers and passages, a function of position in the model (so passes and features can ask
@@ -1291,9 +1300,9 @@ else can predict.
    - ~~6b. Planet simulation, inspected with the viewer.~~ Done.
    - ~~6c. Terrain and rivers.~~ Done.
    - 6d. Caves, ores, surface and vegetation, with the blocks they need. In order: ~~cross-section
-     view; rock formations; rock from its geological history~~ (done); deposits in the strata,
-     sediment and surface; faults (thrusts and dykes among them) with
-     fissures and veins; karst; volcanic caves; rich tin and copper; surface and vegetation.
+     view; rock formations; rock from its geological history, with faults and dykes, and
+     erosion by the rock exposed~~ (done); deposits in the strata, sediment and surface; fissures
+     and veins along faults; karst; volcanic caves; rich tin and copper; surface and vegetation.
    - 6e. Spawn selection, tuning, and the first compatible version (`OLDEST_COMPATIBLE`).
 7. Hydrology (§7): flowing rivers from the generated steady state, with local simulation where
    players disturb the water.

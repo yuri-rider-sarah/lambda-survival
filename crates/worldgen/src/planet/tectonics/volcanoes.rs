@@ -70,6 +70,8 @@ pub(super) struct Volcano {
     /// Radius of the base, in blocks.
     radius: f32,
     kind: Kind,
+    /// How basaltic its lava is (0–1).
+    mafic: f32,
 }
 
 impl Volcano {
@@ -95,8 +97,8 @@ impl Volcano {
 
 /// The arcs' volcanoes: random places a jittered lattice apart, kept where they fall on the
 /// crest of an arc. `arc` is each cell's arc profile (a share of the crest's height, 0–1)
-/// and the subduction's strength.
-pub(super) fn arcs(grid: &Grid, stream: &Stream, arc: &[(f32, f32)]) -> Vec<Volcano> {
+/// and the subduction's strength; `mafic`, how basaltic an arc's lava is in a cell.
+pub(super) fn arcs(grid: &Grid, stream: &Stream, arc: &[(f32, f32)], mafic: impl Fn(usize) -> f32) -> Vec<Volcano> {
     let stream = stream.child("arc volcanoes");
     let mut out = Vec::new();
     lattice(grid, ARC_SPACING, |i, j, x, y, sx| {
@@ -113,6 +115,7 @@ pub(super) fn arcs(grid: &Grid, stream: &Stream, arc: &[(f32, f32)]) -> Vec<Volc
                 height: ARC_HEIGHT * strength * vary(&mut rng, HEIGHT_VARIATION),
                 radius: ARC_RADIUS * vary(&mut rng, RADIUS_VARIATION),
                 kind: Kind::Strato,
+                mafic: mafic(grid.at((x, y))),
             });
         }
     });
@@ -155,6 +158,7 @@ pub(super) fn hotspots(grid: &Grid, stream: &Stream, plates: &Plates, continenta
                 height: height * size,
                 radius: HOTSPOT_RADIUS * size * vary(&mut rng, RADIUS_VARIATION),
                 kind: Kind::Shield(zones, count),
+                mafic: 1.0,
             });
             height *= HOTSPOT_DECAY;
         }
@@ -175,13 +179,28 @@ pub(super) fn build(grid: &Grid, volcanoes: &[Volcano], level: &mut [f32], rock:
     });
 }
 
-/// How high volcanoes are piled in each cell (m), and how much of that is basalt.
-pub(super) fn piles(grid: &Grid, volcanoes: &[Volcano]) -> Vec<(f32, f32)> {
-    let mut out = vec![(0.0, 0.0); grid.len()];
+/// What volcanoes piled up in a cell.
+#[derive(Copy, Clone, Default)]
+pub(super) struct Heap {
+    /// How high (m), and how much of that is basalt.
+    pub height: f32,
+    pub basalt: f32,
+    /// How near its volcano's summit it is (the one it is nearest, for its size): the share of
+    /// the summit's height there; and the way from the summit, in blocks.
+    pub nearness: f32,
+    pub from_summit: [f32; 2],
+}
+
+pub(super) fn piles(grid: &Grid, volcanoes: &[Volcano]) -> Vec<Heap> {
+    let mut out = vec![Heap::default(); grid.len()];
     each_cell(grid, volcanoes, |i, v, p| {
-        out[i].0 += v.height * p;
-        if matches!(v.kind, Kind::Shield(..)) {
-            out[i].1 += v.height * p;
+        let heap = &mut out[i];
+        heap.height += v.height * p;
+        heap.basalt += v.height * p * v.mafic;
+        if p > heap.nearness {
+            let (x, y) = grid.center(i);
+            heap.nearness = p;
+            heap.from_summit = [grid.shape.delta_x_f64(v.x, x) as f32, (y - v.y) as f32];
         }
     });
     out

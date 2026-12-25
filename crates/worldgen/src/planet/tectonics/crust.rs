@@ -38,7 +38,7 @@ pub(super) const GROWTH_SPEED: (f64, f64) = (0.6, 1.4);
 const COAST_ROUGHNESS: f64 = 3.0;
 
 /// Height an old mountain belt had when young, in metres.
-const OLD_OROGEN_HEIGHT: f32 = 500.0;
+pub(super) const OLD_OROGEN_HEIGHT: f32 = 500.0;
 /// Ages of old collisions, in millions of years.
 const OLD_OROGEN_AGE: (f64, f64) = (150.0, 1200.0);
 /// Time over which an old belt's relief wears down by a factor e, in millions of years.

@@ -1,8 +1,9 @@
 //! The world generator: chunk generation from the planet.
 
 use crate::feature::{self, Placer, Support};
-use crate::model::{Area, Model, Stone, Water};
+use crate::model::{Area, Model, Water};
 use crate::planet::{CELL_SIZE, Planet};
+use crate::rock::Stone;
 use crate::terrain;
 use crate::{GENERATOR_VERSION, GenParams, NoPlayerBlocks, PlayerBlocks, WorldGenerator};
 use lambda_world::{BlockPos, BlockRegistry, BlockState, ChunkColumn, ChunkPos};
@@ -317,9 +318,44 @@ mod tests {
 }
 
 #[cfg(test)]
-mod timing {
+mod reports {
     use super::*;
     use lambda_world::{Content, WorldShape};
+
+    /// Which rocks show in each rock province, on dry land.
+    #[test]
+    #[ignore = "a report; run with --release --ignored --nocapture"]
+    fn exposed_rocks() {
+        let params = GenParams { seed: 1, shape: WorldShape::new(1024, 512).unwrap() };
+        let planet = Planet::simulate(params).unwrap();
+        let strata = crate::rock::Strata::new(params);
+        let mut counts = std::collections::BTreeMap::<String, std::collections::BTreeMap<String, u32>>::new();
+        let (w, h) = planet.size();
+        let mut heights = Vec::new();
+        for (cx, cy) in (0..h).step_by(3).flat_map(|y| (0..w).step_by(3).map(move |x| (x, y))) {
+            let c = planet.cell(cx, cy);
+            if c.sea || c.has_lake() {
+                continue;
+            }
+            heights.push(c.elevation);
+            let (x, y) = planet.cell_center(cx, cy);
+            let stone = strata.exposed(planet.geology(), (x, y, (c.elevation - c.sediment) as f64 - 1.0));
+            for province in [format!("{:?}", c.rock), "(all)".into()] {
+                *counts.entry(province).or_default().entry(format!("{stone:?}")).or_default() += 1;
+            }
+        }
+        let land: u32 = counts["(all)"].values().sum();
+        for (province, stones) in &counts {
+            let total: u32 = stones.values().sum();
+            let mut stones: Vec<_> = stones.iter().map(|(s, n)| (100.0 * *n as f64 / total as f64, s)).collect();
+            stones.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let list: Vec<String> =
+                stones.iter().filter(|s| s.0 >= 1.5).map(|(share, s)| format!("{s} {share:.0}")).collect();
+            println!("{province:12} {:5.1} %: {}", 100.0 * total as f64 / land as f64, list.join(", "));
+        }
+        heights.sort_by(f32::total_cmp);
+        println!("99.9 % of the land is below {:.0} m", heights[heights.len() * 999 / 1000]);
+    }
 
     #[test]
     #[ignore = "timing; run with --release --ignored --nocapture"]
