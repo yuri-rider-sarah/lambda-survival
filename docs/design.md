@@ -17,7 +17,8 @@ Pillars:
     (telegraph lines).
   - No full automation: mining and building stay manual. Machines process; players haul.
 - **Exploration and multiple bases.** Resources depend on region. Geology determines ores, and
-  climate determines plants and materials. Real-world associations are the default inspiration
+  climate determines plants and materials. What progression needs is found in modest amounts in
+  every region; bulk deposits and the better materials belong to particular ones. Real-world associations are the default inspiration
   (tin in granite, coal in sedimentary basins, rubber in the tropics …), and real-world
   cultures inspire the fantastical elements.
 - **Upgradable worlds.** New content must appear in existing worlds without regenerating them.
@@ -300,8 +301,9 @@ Generation is a sequence of passes over a column:
      ground is continuous across cells (a test samples both sides of every cell's lines).
    - **Outcrops.** Rock doesn't wear back evenly: on steep ground crags stand out at
      irregular places (higher in granite and gneiss, more on crests, where soil creeps off),
-     and in bedded rock a hard bed here and there holds up a short band of cliff with a
-     ledge above.
+     and in bedded rock a hard bed over a weak parting holds up a short band of cliff here
+     and there, with a ledge where the parting wears back (the same beds as in the rock).
+     Steeply dipping beds make none.
    - **Rivers only cut down.** Channels follow the courses (Catmull–Rom curves through the
      course points; a distributary's curve leaves its delta's apex), with hydraulic geometry
      from the discharge (width ≈ 4·Q^0.5, at most 32 blocks; depth ≈ 0.4·Q^0.4, at least 2
@@ -320,9 +322,12 @@ Generation is a sequence of passes over a column:
      threshold (so shores meander); the shore comes down from the water's level away from
      it (no pit beside the water), and ground under the water lies at least a block below
      it. Neither detail nor outcrops take ground from above the water's level to below.
-   - **Rock** by province (flat beds of sandstone, limestone and shale on platforms and in
-     basins, folded beds in fold belts, steep bands of gneiss, schist, marble and quartzite
-     in metamorphic cores, andesite in arcs, basalt, granite, a basement below); alluvium.
+   - **Rock** by province (`model::strata`): flat beds of sandstone, limestone and shale on
+     platforms and in basins, folded beds in fold belts, steep bands of gneiss, schist,
+     marble and quartzite in metamorphic cores, andesite in arcs, basalt, granite, a basement
+     below; alluvium. Bedded rock is a pile of formations, each 20 to 60 blocks of one stone
+     with thin weak partings (thick enough for caves). Broad warps bring different formations
+     to the surface from place to place.
      Rock and soil come from the cells around, blended by a smooth random threshold at a
      wandering position, so their boundaries meander.
    - **What covers the ground** (`Column::cover`, which features ask where plants can root)
@@ -333,8 +338,8 @@ Generation is a sequence of passes over a column:
      on valley floors); above the treeline frost shatters the rock: turf on gentle ground,
      scree up to its angle of repose (37°); deserts: dunes, then gravel. Under water, sand,
      clay or gravel; sand on beaches and dry shores.
-2. `caves`, depending on the rock (karst in limestone, lava tubes in basalt).
-3. `ores`: deposits placed within the stored ore provinces.
+2. `caves` (planned, see below).
+3. `ores` (planned, see below).
 4. `surface` and `vegetation`.
 5. `structures` (not in milestone 6).
 
@@ -362,6 +367,53 @@ Rules:
   must generate unvisited chunks identically.
 - Blocks are looked up by name once, up front (a missing block is an error), so adding content
   never changes the output.
+
+### Caves, groundwater and ores (planned, milestone 6d)
+
+**Faults.** Fault planes are part of the model, as fissure caves and ore veins both follow them.
+
+**Caves** are found in every region, in a form that depends on the rock. One network of
+chambers and passages, a function of position in the model (so passes and features can ask
+whether a cave opens somewhere), carved by a pass of its own. (They can't be `Feature`s, which
+only write into replaceable blocks and reach less than a chunk.)
+
+| Rock | Caves |
+|---|---|
+| Limestone, marble | Karst, the largest systems: branching passages descending from inlets to springs in valley sides, chambers, sinkholes, pools |
+| Basalt | Long lava tubes under the flanks of shield volcanoes, with skylights |
+| Volcanic arcs | Old vents and emptied magma chambers |
+| Granite, gneiss, schist | Tall, narrow fissures along faults, chambers where they cross, crystal pockets |
+| Sandstone, slate, quartzite | Fissures with wider chambers and ledges along the beds |
+
+- Deep faults in the basement, reachable from the caves above, make depth worthwhile anywhere.
+- Entrances are typically 500–1000 blocks apart (to be tuned by playing).
+- Cave geometry is frozen like terrain: moving a cave under a base is as bad as moving the
+  ground.
+
+**Groundwater** deviates from reality, where nearly everything below the valley floors would
+be flooded. It is a layer near the surface, not everything below a level: a few blocks down in
+valleys, deeper under hills. Rock below it is tight and dry, and caves drain the rock around
+them. The model gives its height.
+
+- Until hydrology, it only places pools in chamber floors, below the passages leading out.
+- With hydrology, wells that reach it fill. Only permeable ground (sand, gravel, sandstone,
+  limestone) would seep, so that not every mine floods.
+- Karst passages that start at a riverbank stop a few blocks short of the river; hydrology
+  opens them, and they carry a stream (they always descend).
+- Caves open to a lake or the sea are flooded to its level. A flooded cave joins a dry one only
+  through a passage that rises above that level, so static water never stands against air.
+  Other caves keep a margin of rock from surface water.
+
+**Ores** come in two kinds of deposit:
+
+- **Common veins** along faults, everywhere, of modest size (a few dozen blocks). Which ores
+  they hold, and how much, is a data table, provisional until milestone 8 decides what
+  progression needs: iron, and arsenic-bearing copper (which makes the earliest kind of
+  bronze without tin).
+- **Rich deposits** within the stored ore provinces, each formed as in reality and mostly a
+  rock of its own, so ores need no variant per host rock: coal seams and rock salt among the
+  beds, banded iron among shields' bands, bog iron under peat, placer gold in river gravel,
+  tin in quartz veins around granite, porphyry copper under arcs.
 
 ### Versions and upgrades
 
@@ -1219,7 +1271,9 @@ else can predict.
      trees.
    - ~~6b. Planet simulation, inspected with the viewer.~~ Done.
    - ~~6c. Terrain and rivers.~~ Done.
-   - 6d. Caves, ores, surface and vegetation, with the blocks they need.
+   - 6d. Caves, ores, surface and vegetation, with the blocks they need. In order: ~~cross-section
+     view; rock formations~~ (done); deposits in the strata, sediment and surface; faults with
+     fissures and veins; karst; volcanic caves; rich tin and copper; surface and vegetation.
    - 6e. Spawn selection, tuning, and the first compatible version (`OLDEST_COMPATIBLE`).
 7. Hydrology (§7): flowing rivers from the generated steady state, with local simulation where
    players disturb the water.

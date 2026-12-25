@@ -1,16 +1,13 @@
 //! The `terrain` pass: rock, sediment, soil, water and the polar walls, from the model's
 //! columns.
 
-mod strata;
-
 use crate::generator::Palette;
-use crate::model::{Area, Column, Cover, Material};
+use crate::model::{Area, Column, ColumnStrata, Cover, Material, Stone, Strata};
 use lambda_world::coords::{CHUNK_SIZE, MAX_Z, MIN_Z};
 use lambda_world::{BlockState, ChunkColumn, LocalPos};
 
-pub(crate) use strata::{BED_THICKNESS, BED_UNDULATION, Strata, UNDULATION_WAVELENGTH};
-
-pub(crate) fn generate(col: &mut ChunkColumn, area: &Area<'_>, strata: &Strata, b: &Palette) {
+pub(crate) fn generate(col: &mut ChunkColumn, area: &Area<'_>, b: &Palette) {
+    let strata = area.strata();
     let columns = area.chunk_columns(col.pos());
     let origin = col.pos().origin(0);
     let n = CHUNK_SIZE as usize;
@@ -23,7 +20,7 @@ pub(crate) fn generate(col: &mut ChunkColumn, area: &Area<'_>, strata: &Strata, 
         .collect();
 
     // Whole sections of one rock (or polar ice) from the bottom up, where every column shares it.
-    let basement = |c: &Column| if c.polar { b.polar_ice } else { strata.basement(c.rock, b) };
+    let basement = |c: &Column| if c.polar { b.polar_ice } else { b.stone(strata.basement(c.rock)) };
     let fill = basement(&columns[0]);
     let top_of_fill = if columns.iter().all(|c| basement(c) == fill) {
         profiles
@@ -82,7 +79,7 @@ struct Profile {
     /// The soil's bottom (its lowest block's height).
     soil_bottom: i32,
     sediment_bottom: i32,
-    strata: strata::ColumnStrata,
+    strata: ColumnStrata,
 }
 
 impl Profile {
@@ -113,7 +110,7 @@ impl Profile {
         } else if z >= self.sediment_bottom {
             sediment(z, b)
         } else {
-            strata.at(&self.strata, z, b)
+            b.stone(strata.at(&self.strata, z))
         }
     }
 }
@@ -127,7 +124,7 @@ fn surface(c: &Column, b: &Palette) -> (BlockState, BlockState, i32) {
         Material::Gravel => (b.gravel, b.gravel),
         Material::Clay => (b.clay, b.clay),
         // (No depth: the rock below shows.)
-        Material::Rock => (b.rock, b.rock),
+        Material::Rock => (b.stone(Stone::Granite), b.stone(Stone::Granite)),
     };
     (top, under, depth)
 }

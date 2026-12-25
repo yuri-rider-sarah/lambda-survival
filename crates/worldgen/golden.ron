@@ -37,4 +37,7 @@
     // rock-boundary blending, confluence river union, island-arc uplift handoff, beach formula,
     // and compact planet.bin v4 layers.
     (version: 8, terrain: 0x1e9d37e66c671847, full: 0x60d4bee2f8154d81),
+    // Bedded rock in formations tens of blocks thick, with weak partings, warped broadly; cliffs
+    // stand where the rock has a hard bed over a parting.
+    (version: 9, terrain: 0x788ecf34948a6b19, full: 0x90110eed19ec844f),
 ]

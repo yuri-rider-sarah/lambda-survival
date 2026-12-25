@@ -4,6 +4,7 @@
 //!
 //! - `relief`: the ground's height, interpolated smoothly between the planet's cells, with
 //!   detail below their size; `cliffs`: rock outcrops on steep ground.
+//! - `strata`: the rock under the ground.
 //! - `cover`: what covers the ground (soil, sand, bare rock …).
 //! - `water`: rivers (channels carved along the planet's river courses) and lakes.
 //!
@@ -13,6 +14,7 @@
 mod cliffs;
 mod cover;
 mod relief;
+mod strata;
 mod water;
 
 use crate::GenParams;
@@ -24,6 +26,7 @@ use lambda_world::coords::{CHUNK_SIZE, MAX_Z, MIN_Z};
 use std::sync::Arc;
 
 pub(crate) use cover::{BARE_SLOPE, Cover, Material};
+pub(crate) use strata::{ColumnStrata, Stone, Strata};
 pub(crate) use water::SEA_LEVEL;
 pub use water::Water;
 
@@ -78,6 +81,7 @@ pub(crate) struct Model {
     params: GenParams,
     planet: Arc<Planet>,
     detail: relief::Detail,
+    strata: Strata,
     cliffs: cliffs::Cliffs,
     wander: (Fbm2, Fbm2),
     blend: Fbm2,
@@ -91,6 +95,7 @@ impl Model {
         Model {
             params,
             detail: relief::Detail::new(params, &stream),
+            strata: Strata::new(params),
             cliffs: cliffs::Cliffs::new(params, &stream),
             wander: (wander("wander x"), wander("wander y")),
             blend: Fbm2::new(stream.child("blend"), params.shape, BLEND_WAVELENGTH, 3, 0.5),
@@ -165,7 +170,8 @@ impl Model {
         let grid4: [[&Cell; 4]; 4] =
             std::array::from_fn(|j| std::array::from_fn(|i| patch.cell(ix + i as i64 - 1, iy + j as i64 - 1)));
         let inner = [grid4[1][1], grid4[1][2], grid4[2][1], grid4[2][2]];
-        let inner_rocks = inner.map(|c| c.rock);
+        let weights = bilinear(tx, ty);
+        let rocks = std::array::from_fn(|i| (inner[i].rock, weights[i]));
 
         // Rock and soil from the cells around, blended irregularly at a wandering position.
         let jx = fx + BOUNDARY_WANDER * self.wander.0.get(wx, wy);
@@ -177,7 +183,7 @@ impl Model {
         let standing = water::Standing::near(inner, tx, ty);
         let waterline = standing.waterline();
         let relief = relief::Relief::at(&grid4, (tx, ty), &self.detail, detail, (x, y), waterline);
-        let (height, gradient) = self.cliffs.apply(&relief, inner_rocks, (tx, ty), (wx, wy), detail, waterline);
+        let (height, gradient) = self.cliffs.apply(&relief, &self.strata, rocks, (wx, wy), detail, waterline);
         let steepness = libm::sqrt(gradient[0] * gradient[0] + gradient[1] * gradient[1]);
 
         let polar = y < shape.min_block_y() + POLAR_WALL_WIDTH || y >= shape.max_block_y() - POLAR_WALL_WIDTH;
@@ -212,6 +218,11 @@ pub(crate) struct Area<'a> {
 impl Area<'_> {
     pub fn params(&self) -> GenParams {
         self.model.params
+    }
+
+    /// The rock under the ground.
+    pub fn strata(&self) -> &Strata {
+        &self.model.strata
     }
 
     /// What a column of the area is like.
@@ -264,6 +275,12 @@ fn own_cells_read(lo: i64, hi: i64) -> (i64, i64) {
     (cell(lo as f64) - reach as i64, cell(hi as f64) + reach as i64)
 }
 
+/// The shares of four cells (south-west, south-east, north-west, north-east) at a position
+/// between their centres.
+fn bilinear(tx: f64, ty: f64) -> [f64; 4] {
+    [(1.0 - tx) * (1.0 - ty), tx * (1.0 - ty), (1.0 - tx) * ty, tx * ty]
+}
+
 /// The cell whose share of the bilinear interpolation at `(fx, fy)` covers `threshold` (0–1),
 /// counting the four cells around in a fixed order.
 fn blended(fx: f64, fy: f64, threshold: f64, patch: &Patch) -> &Cell {
@@ -271,7 +288,7 @@ fn blended(fx: f64, fy: f64, threshold: f64, patch: &Patch) -> &Cell {
     let (gx, gy) = (fx / size - 0.5, fy / size - 0.5);
     let (x0, y0) = (gx.floor(), gy.floor());
     let (tx, ty) = (gx - x0, gy - y0);
-    let weights = [(1.0 - tx) * (1.0 - ty), tx * (1.0 - ty), (1.0 - tx) * ty, tx * ty];
+    let weights = bilinear(tx, ty);
     let mut total = 0.0;
     let mut k = 3;
     for (i, w) in weights.iter().enumerate() {

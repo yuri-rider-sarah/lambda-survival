@@ -1,9 +1,9 @@
 //! The world generator: chunk generation from the planet.
 
 use crate::feature::{self, Placer, Support};
-use crate::model::{Area, Model, Water};
+use crate::model::{Area, Model, Stone, Water};
 use crate::planet::{CELL_SIZE, Planet};
-use crate::terrain::{self, Strata};
+use crate::terrain;
 use crate::{GENERATOR_VERSION, GenParams, NoPlayerBlocks, PlayerBlocks, WorldGenerator};
 use lambda_world::{BlockPos, BlockRegistry, BlockState, ChunkColumn, ChunkPos};
 use std::sync::Arc;
@@ -50,7 +50,7 @@ impl Surfaces<'_> {
         let c = self.area.column(shifted, y);
         let g = self.generator;
         let canonical_x = g.model.params().shape.wrap_block_x(shifted);
-        let block = terrain::top_block(&c, canonical_x, y, &g.strata, &g.palette);
+        let block = terrain::top_block(&c, canonical_x, y, self.area.strata(), &g.palette);
         Surface { ground: c.ground, water: c.water, body: c.body, polar: c.polar, block }
     }
 }
@@ -60,25 +60,16 @@ impl Surfaces<'_> {
 pub(crate) struct Palette {
     pub bedrock: BlockState,
     pub polar_ice: BlockState,
-    pub rock: BlockState,
     pub dirt: BlockState,
     pub grass: BlockState,
     pub sand: BlockState,
     pub gravel: BlockState,
     pub clay: BlockState,
-    pub limestone: BlockState,
-    pub sandstone: BlockState,
-    pub basalt: BlockState,
-    pub slate: BlockState,
-    pub shale: BlockState,
-    pub gneiss: BlockState,
-    pub schist: BlockState,
-    pub marble: BlockState,
-    pub quartzite: BlockState,
-    pub andesite: BlockState,
     pub water: BlockState,
     pub oak_log: BlockState,
     pub oak_leaves: BlockState,
+    /// Indexed by [`Stone`].
+    stones: [BlockState; Stone::ALL.len()],
     /// Indexed by state.
     replaceable: Vec<bool>,
 }
@@ -90,34 +81,32 @@ impl Palette {
             Ok(blocks.block_type(id).default_state())
         };
         let log = s("oak_log")?;
+        let mut stones = [BlockState::AIR; Stone::ALL.len()];
+        for stone in Stone::ALL {
+            stones[stone as usize] = s(stone.block())?;
+        }
         Ok(Palette {
             bedrock: s("bedrock")?,
             polar_ice: s("polar_ice")?,
-            rock: s("granite")?,
             dirt: s("dirt")?,
             grass: s("grass")?,
             sand: s("sand")?,
             gravel: s("gravel")?,
             clay: s("clay")?,
-            limestone: s("limestone")?,
-            sandstone: s("sandstone")?,
-            basalt: s("basalt")?,
-            slate: s("slate")?,
-            shale: s("shale")?,
-            gneiss: s("gneiss")?,
-            schist: s("schist")?,
-            marble: s("marble")?,
-            quartzite: s("quartzite")?,
-            andesite: s("andesite")?,
             water: s("water")?,
             oak_log: blocks
                 .with_property(log, "axis", "z")
                 .ok_or_else(|| GeneratorError::MissingBlock("oak_log[axis=z]".into()))?,
             oak_leaves: s("oak_leaves")?,
+            stones,
             replaceable: (0..blocks.state_count())
                 .map(|i| blocks.def_of(BlockState::from_raw(i as u16)).replaceable)
                 .collect(),
         })
+    }
+
+    pub fn stone(&self, stone: Stone) -> BlockState {
+        self.stones[stone as usize]
     }
 
     pub fn is_replaceable(&self, state: BlockState) -> bool {
@@ -134,7 +123,6 @@ impl Palette {
 /// The world generator (design doc §7).
 pub struct Generator {
     model: Model,
-    strata: Strata,
     palette: Palette,
     features: Vec<Placer>,
 }
@@ -146,7 +134,6 @@ impl Generator {
         }
         Ok(Generator {
             model: Model::new(params, planet),
-            strata: Strata::new(params),
             palette: Palette::new(blocks)?,
             features: feature::all(params.seed),
         })
@@ -177,7 +164,7 @@ impl Generator {
         let area =
             self.model.area(o.x, o.y, o.x + lambda_world::coords::CHUNK_SIZE, o.y + lambda_world::coords::CHUNK_SIZE);
         let mut col = ChunkColumn::empty(pos);
-        terrain::generate(&mut col, &area, &self.strata, &self.palette);
+        terrain::generate(&mut col, &area, &self.palette);
         col
     }
 
@@ -187,7 +174,7 @@ impl Generator {
         let size = lambda_world::coords::CHUNK_SIZE;
         let area = self.model.area(o.x - margin, o.y - margin, o.x + size + margin, o.y + size + margin);
         let mut col = ChunkColumn::empty(pos);
-        terrain::generate(&mut col, &area, &self.strata, &self.palette);
+        terrain::generate(&mut col, &area, &self.palette);
         feature::place(&mut col, &self.features, &area, &self.palette, player);
         col.compact();
         col.generator_version = GENERATOR_VERSION;
@@ -303,9 +290,13 @@ mod tests {
             col.sections().iter().zip(same.sections()).all(|(a, b)| (0..SECTION_VOLUME).all(|i| a.get(i) == b.get(i)))
         );
         // Player's blocks that don't matter change nothing; ones in the way, or under it, refuse it.
-        let unrelated = g.regenerate(col.pos(), &Blocked(world(base).offset(0, 0, 40), p.rock));
+        let unrelated = g.regenerate(col.pos(), &Blocked(world(base).offset(0, 0, 40), p.stone(Stone::Granite)));
         assert_eq!(unrelated.get(base), p.oak_log);
-        for (at, state) in [(world(base), p.rock), (world(ground), BlockState::AIR), (world(ground), p.rock)] {
+        for (at, state) in [
+            (world(base), p.stone(Stone::Granite)),
+            (world(ground), BlockState::AIR),
+            (world(ground), p.stone(Stone::Granite)),
+        ] {
             let refused = g.regenerate(col.pos(), &Blocked(at, state));
             assert_eq!(refused.get(base), BlockState::AIR, "{at} {state:?}");
         }

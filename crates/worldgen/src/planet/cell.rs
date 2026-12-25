@@ -93,21 +93,24 @@ pub enum Rock {
 }
 
 impl Rock {
+    /// Every province, in the order of their values.
+    pub(crate) const ALL: [Rock; 11] = [
+        Rock::OceanCrust,
+        Rock::Shield,
+        Rock::Platform,
+        Rock::Basin,
+        Rock::FoldBelt,
+        Rock::Metamorphic,
+        Rock::OldOrogen,
+        Rock::Volcanic,
+        Rock::Rift,
+        Rock::Granite,
+        Rock::Basalt,
+    ];
+
+    /// The province stored as `v`: values are persisted, so never reorder them.
     pub(super) fn from_u8(v: u8) -> Option<Self> {
-        Some(match v {
-            0 => Rock::OceanCrust,
-            1 => Rock::Shield,
-            2 => Rock::Platform,
-            3 => Rock::Basin,
-            4 => Rock::FoldBelt,
-            5 => Rock::Metamorphic,
-            6 => Rock::OldOrogen,
-            7 => Rock::Volcanic,
-            8 => Rock::Rift,
-            9 => Rock::Granite,
-            10 => Rock::Basalt,
-            _ => return None,
-        })
+        Self::ALL.get(v as usize).copied()
     }
 
     /// How easily rivers wear the rock down, relative to an average rock's: hard crystalline
@@ -136,6 +139,14 @@ impl Rock {
         }
     }
 }
+
+const _: () = {
+    let mut i = 0;
+    while i < Rock::ALL.len() {
+        assert!(Rock::ALL[i] as usize == i, "Rock::ALL must be in the order of the values");
+        i += 1;
+    }
+};
 
 /// Soils (the main soil orders).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
