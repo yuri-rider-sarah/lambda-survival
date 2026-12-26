@@ -18,6 +18,9 @@ const SAND_FLOOR_DEPTH: i32 = 15;
 /// rock's face.
 const WEATHERED_CRUST: f32 = 3.0;
 
+/// Rain and groundwater dissolved rock salt down to this depth, in blocks, but in deserts.
+const SALT_DISSOLVED: i32 = 30;
+
 /// The material covering the ground.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Material {
@@ -26,6 +29,8 @@ pub(crate) enum Material {
     Sand,
     Gravel,
     Clay,
+    /// The crust a salt lake leaves as it dries.
+    Salt,
     /// None: the rock shows.
     Rock,
 }
@@ -53,6 +58,8 @@ const DESERT: Mantle = &[(Material::Sand, 0.45), (Material::Gravel, 0.85)];
 const SOIL: Mantle = &[(Material::Soil, BARE_SLOPE as f32)];
 /// The dry edge of the sea or a lake (whose cells have no soil): its shore.
 const SHORE: Mantle = &[(Material::Sand, BARE_SLOPE as f32)];
+/// The dry edge of a closed lake: salt flats, then sand.
+const SALT_FLAT: Mantle = &[(Material::Salt, 0.1), (Material::Sand, BARE_SLOPE as f32)];
 /// Depth of loose sand and gravel, in blocks.
 const SAND_DEPTH: i32 = 4;
 const GRAVEL_DEPTH: i32 = 2;
@@ -65,6 +72,7 @@ impl Column {
         match self.body {
             Water::Sea if self.water - self.ground > SAND_FLOOR_DEPTH => return cover(M::Clay),
             Water::Sea => return cover(M::Sand),
+            Water::Lake if self.salt => return cover(M::Salt),
             Water::Lake => return cover(M::Clay),
             Water::River => return cover(M::Gravel),
             Water::None if self.beach && self.steepness <= BARE_SLOPE as f32 => return cover(M::Sand),
@@ -72,6 +80,7 @@ impl Column {
         }
         let mantle = match self.soil {
             _ if self.alpine => ALPINE,
+            Soil::None if self.salt => SALT_FLAT,
             Soil::None => SHORE,
             // River gravel on the floors of valleys where the ground erodes fast.
             Soil::Rocky if self.riverside && self.steepness <= ERODING[0].1 => return cover(M::Gravel),
@@ -92,19 +101,25 @@ impl Column {
         (WEATHERED_CRUST * (1.0 + self.steepness * self.steepness).sqrt()).ceil() as i32
     }
 
+    /// How far down from the ground's top rock salt is gone, in blocks (the mud that came with it
+    /// is left).
+    pub fn dissolved_depth(&self) -> i32 {
+        if self.soil == Soil::Desert { 0 } else { SALT_DISSOLVED }
+    }
+
     /// How deep a material covers the ground, in blocks.
     fn depth(&self, material: Material) -> i32 {
         match material {
             Material::Rock => 0,
             _ if self.body != Water::None => FLOOR_DEPTH,
             Material::Sand => SAND_DEPTH,
-            Material::Gravel | Material::Clay => GRAVEL_DEPTH,
+            Material::Gravel | Material::Clay | Material::Salt => GRAVEL_DEPTH,
             // Thin where frost or erosion keeps it from forming.
             Material::Soil if self.alpine => 1,
             Material::Soil => match self.soil {
                 Soil::Rocky => 1,
                 Soil::Tundra | Soil::Alluvial => 2,
-                Soil::Chernozem => 4,
+                Soil::Chernozem | Soil::Peat => 4,
                 Soil::Laterite => 5,
                 _ => 3,
             },

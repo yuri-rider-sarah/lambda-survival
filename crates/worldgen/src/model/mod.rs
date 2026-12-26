@@ -5,6 +5,7 @@
 //! - `relief`: the ground's height, interpolated smoothly between the planet's cells, with
 //!   detail below their size; `cliffs`: rock outcrops on steep ground.
 //! - `cover`: what covers the ground (soil, sand, bare rock …).
+//! - `deposits`: ores in the soil, sediment and river gravel.
 //! - `water`: rivers (channels carved along the planet's river courses) and lakes.
 //!
 //! Everything here is a pure function of the planet and the position, computed with exact
@@ -12,6 +13,7 @@
 
 mod cliffs;
 mod cover;
+mod deposits;
 mod relief;
 mod water;
 
@@ -25,6 +27,7 @@ use lambda_world::coords::{CHUNK_SIZE, MAX_Z, MIN_Z};
 use std::sync::Arc;
 
 pub(crate) use cover::{BARE_SLOPE, Cover, Material};
+pub(crate) use deposits::{Deposit, Lens};
 pub(crate) use water::SEA_LEVEL;
 pub use water::Water;
 
@@ -70,6 +73,10 @@ pub(crate) struct Column {
     pub alpine: bool,
     /// A beach: low ground by the sea.
     pub beach: bool,
+    /// By or under a closed lake, whose water leaves its salt behind.
+    pub salt: bool,
+    /// A deposit in the soil or sediment.
+    pub lens: Option<Lens>,
     /// In a polar ice wall.
     pub polar: bool,
 }
@@ -83,6 +90,7 @@ pub(crate) struct Model {
     wander: (Fbm2, Fbm2),
     blend: Fbm2,
     beach: Fbm2,
+    deposits: deposits::Deposits,
 }
 
 impl Model {
@@ -97,6 +105,7 @@ impl Model {
             wander: (wander("wander x"), wander("wander y")),
             blend: Fbm2::new(stream.child("blend"), params.shape, BLEND_WAVELENGTH, 3, 0.5),
             beach: Fbm2::new(stream.child("beach"), params.shape, BEACH_WAVELENGTH, 2, 0.5),
+            deposits: deposits::Deposits::new(params, &stream),
             planet,
         }
     }
@@ -192,7 +201,7 @@ impl Model {
         let steepness = if wet { 0.0 } else { water.steepness };
         let beach_height = BEACH_HEIGHT + BEACH_VARIATION * self.beach.get(wx, wy);
         let beach = !wet && water.seaward > BEACH_SEAWARD && (ground as f64) <= beach_height;
-        Column {
+        let mut column = Column {
             ground,
             water: if wet { water.level } else { ground },
             body: if wet { water.body } else { Water::None },
@@ -202,8 +211,12 @@ impl Model {
             riverside: !wet && water.riverside,
             alpine: cell.above_treeline(ground as f64),
             beach,
+            salt: inner.iter().any(|c| c.salt),
+            lens: None,
             polar,
-        }
+        };
+        column.lens = self.deposits.at(&column, &std::array::from_fn(|i| (inner[i], weights[i])), (wx, wy));
+        column
     }
 }
 

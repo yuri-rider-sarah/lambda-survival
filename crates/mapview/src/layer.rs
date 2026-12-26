@@ -1,6 +1,8 @@
 //! Map layers: what each pixel shows.
 
-use lambda_worldgen::planet::{CELL_SIZE, Ores, Planet, Rock, Soil};
+use crate::exposed;
+use lambda_worldgen::DEPOSITS;
+use lambda_worldgen::planet::{CELL_SIZE, Planet, Rock, Soil};
 
 /// Hypsometric tints of the elevation layer: (metres, colour), interpolated between. The
 /// highest peaks are white (they reach about 700 m).
@@ -72,10 +74,10 @@ const SOILS: [(Soil, &str, [u8; 3]); 11] = [
     (Soil::BrownEarth, "brown earth", [140, 100, 60]),
 ];
 
-/// Colours of the ore provinces, in `Ores::ALL`'s order; where several overlap, the first
-/// wins.
-const ORE_COLORS: [[u8; 3]; 7] =
-    [[230, 230, 240], [210, 110, 40], [150, 30, 30], [120, 80, 40], [20, 20, 20], [250, 210, 30], [250, 140, 200]];
+/// Colours of gravel rich in gold, tin and flint.
+const GOLD: [u8; 3] = [250, 210, 30];
+const TIN: [u8; 3] = [200, 60, 220];
+const FLINT: [u8; 3] = [40, 70, 110];
 
 /// Colours of the water layer's lakes.
 pub const LAKE: [u8; 3] = [70, 140, 220];
@@ -103,8 +105,10 @@ pub enum Layer {
     Sediment,
     /// Soils.
     Soil,
-    /// Ore provinces over the land's shape.
-    Ores,
+    /// How rich river gravel is in gold, tin and flint, over the land's shape.
+    Placers,
+    /// Where deposits show on the surface (marked over the plain relief, see `crate::exposed`).
+    Exposed,
     /// Mean temperature.
     Temperature,
     /// Seasonal swing of temperature.
@@ -124,7 +128,7 @@ pub enum Legend {
 }
 
 impl Layer {
-    pub const ALL: [Layer; 11] = [
+    pub const ALL: [Layer; 12] = [
         Layer::Blocks,
         Layer::Elevation,
         Layer::Water,
@@ -132,7 +136,8 @@ impl Layer {
         Layer::Plates,
         Layer::Sediment,
         Layer::Soil,
-        Layer::Ores,
+        Layer::Placers,
+        Layer::Exposed,
         Layer::Temperature,
         Layer::Swing,
         Layer::Precipitation,
@@ -148,7 +153,8 @@ impl Layer {
             Layer::Plates => "plates",
             Layer::Sediment => "sediment",
             Layer::Soil => "soil",
-            Layer::Ores => "ores",
+            Layer::Placers => "placers",
+            Layer::Exposed => "exposed",
             Layer::Temperature => "temperature",
             Layer::Swing => "swing",
             Layer::Precipitation => "precipitation",
@@ -157,7 +163,7 @@ impl Layer {
 
     /// Whether rivers are drawn over the layer.
     pub fn shows_rivers(self) -> bool {
-        matches!(self, Layer::Blocks | Layer::Elevation | Layer::Water | Layer::Ores | Layer::Soil)
+        matches!(self, Layer::Blocks | Layer::Elevation | Layer::Water | Layer::Placers | Layer::Soil)
     }
 
     pub fn legend(self) -> Legend {
@@ -171,7 +177,10 @@ impl Layer {
             Layer::Plates => Legend::Classes(Vec::new()),
             Layer::Sediment => Legend::Ramp(&SEDIMENT_TINTS, "m"),
             Layer::Soil => Legend::Classes(names(&SOILS)),
-            Layer::Ores => Legend::Classes(Ores::ALL.iter().zip(ORE_COLORS).map(|(&(_, n), c)| (n, c)).collect()),
+            Layer::Placers => Legend::Classes(vec![("gold", GOLD), ("tin", TIN), ("flint", FLINT)]),
+            Layer::Exposed => {
+                Legend::Classes((0..DEPOSITS.len()).map(|k| (exposed::name(k), exposed::color(k))).collect())
+            }
             Layer::Temperature => Legend::Ramp(&TEMPERATURE_TINTS, "°C"),
             Layer::Swing => Legend::Ramp(&SWING_TINTS, "°C"),
             Layer::Precipitation => Legend::Ramp(&PRECIPITATION_TINTS, "mm/yr"),
@@ -216,17 +225,27 @@ impl Layer {
                 shade([(h >> 24) as u8 / 2 + 100, (h >> 16) as u8 / 2 + 100, (h >> 8) as u8 / 2 + 100])
             }
             Layer::Soil => shade(class(&SOILS, cell.soil)),
-            Layer::Ores => Ores::ALL
-                .iter()
-                .zip(ORE_COLORS)
-                .find(|((o, _), _)| cell.ores.contains(*o))
-                .map_or_else(|| hillshaded(planet, x, y).map(|v| v / 2 + 64), |(_, c)| c),
+            Layer::Exposed => plain(hillshaded(planet, x, y)),
+            Layer::Placers => {
+                let ground = hillshaded(planet, x, y).map(|v| v / 2 + 64);
+                // (The rarest there is a fair amount of.)
+                let minerals = [(TIN, cell.tin), (GOLD, cell.gold), (FLINT, cell.flint)];
+                let (color, share) = minerals.into_iter().find(|m| m.1 > 0.1).unwrap_or((FLINT, 0.0));
+                let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * share) as u8;
+                std::array::from_fn(|k| mix(ground[k], color[k]))
+            }
             Layer::Sediment => shade(ramp(&SEDIMENT_TINTS, cell.sediment as f64)),
             Layer::Temperature => shade(ramp(&TEMPERATURE_TINTS, cell.temperature as f64)),
             Layer::Swing => shade(ramp(&SWING_TINTS, cell.swing as f64)),
             Layer::Precipitation => shade(ramp(&PRECIPITATION_TINTS, cell.precipitation as f64)),
         }
     }
+}
+
+/// A pale grey version of a colour, for marks to stand out on.
+pub fn plain(c: [u8; 3]) -> [u8; 3] {
+    let brightness = c.iter().map(|&v| v as u32).sum::<u32>() / 3;
+    [(90 + brightness * 2 / 5) as u8; 3]
 }
 
 /// A class table's names and colours.

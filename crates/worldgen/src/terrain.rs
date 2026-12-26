@@ -1,11 +1,19 @@
 //! The `terrain` pass: rock, sediment, soil, water and the polar walls, from the model's
 //! columns.
+//!
+//! `exposed`: the deposits that show on the surface it makes.
+
+mod exposed;
 
 use crate::generator::Palette;
-use crate::model::{Area, Column, Cover, Material};
+use crate::model::{Area, Column, Cover, Deposit, Lens, Material};
+use crate::planet::Soil;
 use crate::rock::{ColumnStrata, DEEP_CRUST_TOP, Ground, Loose, Stone};
 use lambda_world::coords::{CHUNK_SIZE, MAX_Z, MIN_Z};
 use lambda_world::{BlockState, ChunkColumn, LocalPos};
+
+pub(crate) use exposed::exposed;
+pub use exposed::{Exposure, Exposures};
 
 pub(crate) fn generate(col: &mut ChunkColumn, area: &Area<'_>, b: &Palette) {
     let columns = area.chunk_columns(col.pos());
@@ -57,7 +65,7 @@ pub(crate) fn generate(col: &mut ChunkColumn, area: &Area<'_>, b: &Palette) {
                 }
             });
             for (block, z) in blocks.by_ref().take((c.ground - soil_bottom).max(0) as usize) {
-                *block = profile.soil_at(z);
+                *block = profile.soil_at(z, b);
             }
             blocks.take_while(|&(_, z)| z < c.water).for_each(|(block, _)| *block = b.water);
         }
@@ -80,7 +88,7 @@ pub(crate) fn top_block(c: &Column, (x, y): (i32, i32), area: &Area<'_>, b: &Pal
     let z = c.ground - 1;
     let profile = Profile::new(c, b);
     if z >= profile.soil_bottom {
-        return profile.soil_at(z);
+        return profile.soil_at(z, b);
     }
     let ground = area.ground(&area.column_strata(x, y), (x, y, z), z >= profile.sediment_bottom);
     profile.ground_block(z, ground, b)
@@ -97,6 +105,9 @@ struct Profile {
     sediment_bottom: i32,
     /// Rock from here up is weathered.
     weathered_bottom: i32,
+    /// Rock salt from here up has dissolved.
+    dissolved_bottom: i32,
+    lens: Option<Lens>,
 }
 
 impl Profile {
@@ -110,21 +121,40 @@ impl Profile {
             soil_bottom,
             sediment_bottom: soil_bottom - c.sediment,
             weathered_bottom: c.ground - c.weathered_depth(),
+            dissolved_bottom: c.ground - c.dissolved_depth(),
+            lens: c.lens,
         }
     }
 
     /// The soil's block at height `z`.
-    fn soil_at(&self, z: i32) -> BlockState {
-        if z == self.ground - 1 { self.top } else { self.under }
+    fn soil_at(&self, z: i32, b: &Palette) -> BlockState {
+        self.with_deposit(z, if z == self.ground - 1 { self.top } else { self.under }, b)
+    }
+
+    /// The block at height `z` of the soil or loose sediment, `usual` where no deposit is.
+    #[inline]
+    fn with_deposit(&self, z: i32, usual: BlockState, b: &Palette) -> BlockState {
+        match self.lens {
+            Some(lens) if (lens.bottom..lens.top).contains(&z) => match lens.deposit {
+                Deposit::BogIron => b.bog_iron,
+                Deposit::Bauxite => b.bauxite,
+                Deposit::Gold if usual == b.gravel => b.gold_gravel,
+                Deposit::Tin if usual == b.gravel => b.tin_gravel,
+                Deposit::Flint if usual == b.gravel => b.flint_gravel,
+                Deposit::Gold | Deposit::Tin | Deposit::Flint => usual,
+            },
+            _ => usual,
+        }
     }
 
     /// The block of the ground under the soil at height `z`.
     #[inline]
     fn ground_block(&self, z: i32, ground: Ground, b: &Palette) -> BlockState {
         match ground {
-            Ground::Loose(Loose::Gravel) => b.gravel,
+            Ground::Loose(Loose::Gravel) => self.with_deposit(z, b.gravel, b),
             Ground::Loose(Loose::Sand) => b.sand,
             Ground::Loose(Loose::Mud) => b.clay,
+            Ground::Rock(Stone::RockSalt) if z >= self.dissolved_bottom => b.stone(Stone::Shale),
             Ground::Rock(stone) => b.rock(stone, z >= self.weathered_bottom),
         }
     }
@@ -134,10 +164,12 @@ impl Profile {
 fn surface(c: &Column, b: &Palette) -> (BlockState, BlockState, i32) {
     let Cover { material, depth } = c.cover();
     let (top, under) = match material {
+        Material::Soil if c.soil == Soil::Peat => (b.grass, b.peat),
         Material::Soil => (b.grass, b.dirt),
         Material::Sand => (b.sand, b.sand),
         Material::Gravel => (b.gravel, b.gravel),
         Material::Clay => (b.clay, b.clay),
+        Material::Salt => (b.stone(Stone::RockSalt), b.stone(Stone::RockSalt)),
         // (No depth: the rock below shows.)
         Material::Rock => (b.stone(Stone::Granite), b.stone(Stone::Granite)),
     };

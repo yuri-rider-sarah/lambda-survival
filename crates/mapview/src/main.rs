@@ -3,10 +3,12 @@
 //!
 //! - `layer`: the layers and their colours.
 //! - `picture`: pictures of the map, for the window and for PNGs.
+//! - `exposed`: where deposits show on the surface.
 //! - `rivers`: rivers as line segments.
 //! - `section`: vertical cross-sections of the generated blocks.
 //! - `gui`: the interactive viewer.
 
+mod exposed;
 mod gui;
 mod layer;
 mod picture;
@@ -14,6 +16,7 @@ mod rivers;
 mod section;
 
 use anyhow::{Context, bail};
+use exposed::Found;
 use lambda_save::WorldSave;
 use lambda_world::block::BlockTextures;
 use lambda_world::{BlockRegistry, BlockState, Content, WorldShape};
@@ -29,7 +32,8 @@ const SECTION_HEIGHTS: [f64; 2] = [-200.0, 300.0];
 
 const USAGE: &str = "usage: lambda_mapview (--world <dir> | --seed <u64> [--shape <circumference>,<span>]) \
 [--out <png> [--layer <name>[,<name>…]] [--scale <blocks per pixel>] [--window <x0>,<y0>,<x1>,<y1>]] \
-[--section <x0>,<y0>,<x1>,<y1> [--heights <z0>,<z1>]] [--probe <x>,<y>]… [--at <x>,<y>] [--zoom <blocks per point>]
+[--section <x0>,<y0>,<x1>,<y1> [--heights <z0>,<z1>]] [--probe <x>,<y>]… [--at <x>,<y>] [--zoom <blocks per point>] \
+[--only <deposit>[,<deposit>…]]
   Without --out or --probe, opens the interactive viewer (at the spawn, or --at a place, showing
   the first --layer).
   --shape    world size in chunks (default: the default world)
@@ -39,6 +43,7 @@ const USAGE: &str = "usage: lambda_mapview (--world <dir> | --seed <u64> [--shap
   --section  show the generated blocks under this line on the map; with --out, instead of a layer
              (default --scale: 1 block per pixel)
   --heights  the heights a section's PNG shows (default: -200,300)
+  --only     the deposits the `exposed` layer shows, by block name (default: all)
   --probe    print everything about the cell at a position (blocks); repeatable
   layers:    ";
 
@@ -162,6 +167,7 @@ fn parse_args() -> anyhow::Result<Args> {
             "--probe" => probes.push(numbers(&value()?, "--probe")?),
             "--out" => out = Some(PathBuf::from(value()?)),
             "--at" => view.at = Some(numbers(&value()?, "--at")?),
+            "--only" => view.deposits = value()?.parse()?,
             "--zoom" => view.zoom = Some(value()?.parse().context("--zoom")?),
             "-h" | "--help" => {
                 println!("{USAGE}{}", layer_names());
@@ -232,6 +238,17 @@ fn main() -> anyhow::Result<()> {
         if picture::draws_rivers(layer, scale) {
             let circumference = shape.circumference_blocks() as f64;
             rivers::draw(&mut pixels, (width, height), [x0, y0, x1, y1], scale, &rivers, circumference);
+        }
+        if layer == Layer::Exposed {
+            let view = exposed::View::new(&loaded, [x0, y0], [x1, y1], scale);
+            let found = Found::all(&loaded, view);
+            let marks = found.marks(&loaded, view, scale <= exposed::BLOCK_SCALE, &args.view.deposits);
+            exposed::draw(&mut pixels, (width, height), [x0, y1], scale, &marks);
+            let counts = found.counts(&loaded, view);
+            println!("{} land chunks searched; of them show", counts.land);
+            for k in 0..counts.shown.len() {
+                println!("  {:20} {:6} ({:.2} %)", exposed::name(k), counts.shown[k], counts.percent(k));
+            }
         }
         let out = if args.layers.len() == 1 {
             out.clone()

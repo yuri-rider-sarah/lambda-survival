@@ -4,7 +4,7 @@ use crate::feature::{self, Placer, Support};
 use crate::model::{Area, Model, Water};
 use crate::planet::{CELL_SIZE, Planet};
 use crate::rock::Stone;
-use crate::terrain;
+use crate::terrain::{self, Exposures};
 use crate::{GENERATOR_VERSION, GenParams, NoPlayerBlocks, PlayerBlocks, WorldGenerator};
 use lambda_world::{BlockPos, BlockRegistry, BlockState, ChunkColumn, ChunkPos};
 use std::sync::Arc;
@@ -21,6 +21,24 @@ pub enum GeneratorError {
     #[error("the planet data is for a world of a different size")]
     PlanetShape,
 }
+
+/// The blocks of ores and other deposits, for tools that look for them.
+pub const DEPOSITS: [&str; 14] = [
+    "coal",
+    "ironstone",
+    "banded_iron",
+    "bog_iron",
+    "gold_gravel",
+    "tin_gravel",
+    "flinty_limestone",
+    "flint_gravel",
+    "obsidian",
+    "rock_salt",
+    "gypsum",
+    "fireclay",
+    "bauxite",
+    "peat",
+];
 
 /// The surface of a block column.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -66,6 +84,12 @@ pub(crate) struct Palette {
     pub sand: BlockState,
     pub gravel: BlockState,
     pub clay: BlockState,
+    pub peat: BlockState,
+    pub bog_iron: BlockState,
+    pub bauxite: BlockState,
+    pub gold_gravel: BlockState,
+    pub tin_gravel: BlockState,
+    pub flint_gravel: BlockState,
     pub water: BlockState,
     pub oak_log: BlockState,
     pub oak_leaves: BlockState,
@@ -74,6 +98,8 @@ pub(crate) struct Palette {
     stones: [BlockState; Stone::ALL.len()],
     /// Indexed by state.
     replaceable: Vec<bool>,
+    /// The states of [`DEPOSITS`].
+    deposits: [BlockState; DEPOSITS.len()],
 }
 
 impl Palette {
@@ -82,6 +108,10 @@ impl Palette {
             let id = blocks.type_by_name(name).ok_or_else(|| GeneratorError::MissingBlock(name.to_owned()))?;
             Ok(blocks.block_type(id).default_state())
         };
+        let mut deposits = [BlockState::AIR; DEPOSITS.len()];
+        for (state, name) in deposits.iter_mut().zip(DEPOSITS) {
+            *state = s(name)?;
+        }
         let log = s("oak_log")?;
         let mut stones = [BlockState::AIR; Stone::ALL.len()];
         for stone in Stone::ALL {
@@ -95,6 +125,12 @@ impl Palette {
             sand: s("sand")?,
             gravel: s("gravel")?,
             clay: s("clay")?,
+            peat: s("peat")?,
+            bog_iron: s("bog_iron")?,
+            bauxite: s("bauxite")?,
+            gold_gravel: s("gold_gravel")?,
+            tin_gravel: s("tin_gravel")?,
+            flint_gravel: s("flint_gravel")?,
             water: s("water")?,
             oak_log: blocks
                 .with_property(log, "axis", "z")
@@ -102,6 +138,7 @@ impl Palette {
             oak_leaves: s("oak_leaves")?,
             weathered_basalt: s("weathered_basalt")?,
             stones,
+            deposits,
             replaceable: (0..blocks.state_count())
                 .map(|i| blocks.def_of(BlockState::from_raw(i as u16)).replaceable)
                 .collect(),
@@ -116,6 +153,11 @@ impl Palette {
     /// most (its iron rusts and its glass breaks down); only basalt has a block of its own for it.
     pub fn rock(&self, stone: Stone, weathered: bool) -> BlockState {
         if weathered && stone == Stone::Basalt { self.weathered_basalt } else { self.stone(stone) }
+    }
+
+    /// The deposit a block is of, as its place in [`DEPOSITS`].
+    pub fn deposit(&self, state: BlockState) -> Option<u8> {
+        self.deposits.iter().position(|&d| d == state).map(|k| k as u8)
     }
 
     pub fn is_replaceable(&self, state: BlockState) -> bool {
@@ -164,6 +206,14 @@ impl Generator {
     pub fn surfaces(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> Surfaces<'_> {
         let shift = self.model.params().shape.wrap_block_x(x0) - x0;
         Surfaces { generator: self, area: self.model.area(x0 + shift, y0, x1 + shift, y1), shift }
+    }
+
+    /// The deposits that show on the surface of a chunk (canonical, inside the world), several
+    /// times faster than by generating it.
+    pub fn exposed(&self, pos: ChunkPos) -> Exposures {
+        let (o, size) = (pos.origin(0), lambda_world::coords::CHUNK_SIZE);
+        let area = self.model.area(o.x - 1, o.y - 1, o.x + size + 1, o.y + size + 1);
+        terrain::exposed(pos, &area, &self.palette)
     }
 
     /// The column with the terrain pass only (golden tests check it separately: it is frozen).
@@ -261,8 +311,47 @@ impl WorldGenerator for Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terrain::Exposure;
     use lambda_world::coords::{CHUNK_SIZE, MAX_Z, MIN_Z, SECTION_VOLUME};
     use lambda_world::{Content, LocalPos, WorldShape};
+
+    #[test]
+    fn exposed_deposits_are_those_of_the_blocks() {
+        let content = Content::load_default().unwrap();
+        let params = GenParams { seed: 3, shape: WorldShape::new(256, 128).unwrap() };
+        let g = Generator::new(params, Arc::new(Planet::simulate(params).unwrap()), &content.blocks).unwrap();
+        let water = g.palette.water;
+        let mut found = 0;
+        for pos in (0..400).map(|k| ChunkPos::new(k * 37 % 256, k * 23 % 120 - 60)) {
+            let exposed = g.exposed(pos).blocks;
+            if exposed.is_empty() && pos.x % 8 != 0 {
+                continue;
+            }
+            let col = g.terrain(pos);
+            let mut expected = Vec::new();
+            // (The chunk's edges aside, whose neighbours are other chunks'.)
+            let inner = 1..CHUNK_SIZE - 1;
+            for (x, y) in inner.clone().flat_map(|y| inner.clone().map(move |x| (x, y))) {
+                let at = |x: i32, y: i32, z: i32| col.get(LocalPos::new(x as u8, y as u8, z));
+                for z in MIN_Z + 1..MAX_Z - 1 {
+                    let Some(deposit) = g.palette.deposit(at(x, y, z)) else { continue };
+                    let faces = [(0, 0, 1), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)]
+                        .map(|(dx, dy, dz)| at(x + dx, y + dy, z + dz));
+                    let dry = faces.contains(&BlockState::AIR);
+                    if dry || faces.contains(&water) {
+                        let o = pos.origin(0);
+                        expected.push(Exposure { x: o.x + x, y: o.y + y, z, deposit, under_water: !dry });
+                    }
+                }
+            }
+            let inside =
+                |e: &&Exposure| inner.contains(&(e.x & (CHUNK_SIZE - 1))) && inner.contains(&(e.y & (CHUNK_SIZE - 1)));
+            let exposed: Vec<Exposure> = exposed.iter().filter(inside).copied().collect();
+            assert_eq!(exposed, expected, "{pos:?}");
+            found += expected.len();
+        }
+        assert!(found > 100, "{found}");
+    }
 
     struct Blocked(BlockPos, BlockState);
 
@@ -314,96 +403,5 @@ mod tests {
             p.oak_log,
             "dirt still supports"
         );
-    }
-}
-
-#[cfg(test)]
-mod reports {
-    use super::*;
-    use lambda_world::{Content, WorldShape};
-
-    /// Which rocks show on dry land, over a few worlds, beside the Earth's shares, which they
-    /// should come near (design doc §7, Scale); and which show in each rock province.
-    #[test]
-    #[ignore = "a report; run with --release --ignored --nocapture"]
-    fn exposed_rocks() {
-        use crate::rock::{Stone, Strata};
-        use std::collections::BTreeMap;
-        /// Shares of the Earth's land (%), by Blatt & Jones 1975. Within the sedimentary rock,
-        /// about a quarter is carbonate, and shale and sandstone share the rest about equally
-        /// (Amiotte Suchet et al. 2003).
-        const EARTH: [(&str, f64); 4] =
-            [("sedimentary", 66.0), ("metamorphic", 17.0), ("intrusive", 9.0), ("volcanic", 8.0)];
-        /// Loose sediment thicker than this (m) counts as what shows, as on geological maps.
-        const MAPPED: f32 = 3.0;
-
-        let mut kinds = BTreeMap::<&str, u32>::new();
-        let mut provinces = BTreeMap::<String, BTreeMap<String, u32>>::new();
-        let mut heights = Vec::new();
-        // (Independent worlds: side by side, as each leaves cores idle part of the time.)
-        let worlds: Vec<_> = std::thread::scope(|s| {
-            let simulate = |seed| {
-                let params = GenParams { seed, shape: WorldShape::new(768, 512).unwrap() };
-                (params, Planet::simulate(params).unwrap())
-            };
-            let runs: Vec<_> = (1..=4).map(|seed| s.spawn(move || simulate(seed))).collect();
-            runs.into_iter().map(|r| r.join().unwrap()).collect()
-        });
-        for (params, planet) in worlds {
-            let strata = Strata::new(params);
-            let (w, h) = planet.size();
-            for (cx, cy) in (0..h).step_by(3).flat_map(|y| (0..w).step_by(3).map(move |x| (x, y))) {
-                let c = planet.cell(cx, cy);
-                if c.sea || c.has_lake() {
-                    continue;
-                }
-                heights.push(c.elevation);
-                let (x, y) = planet.cell_center(cx, cy);
-                let stone = strata.exposed(planet.geology(), (x, y, (c.elevation - c.sediment) as f64 - 1.0));
-                let kind = match stone {
-                    _ if c.sediment > MAPPED => "sedimentary",
-                    Stone::Sandstone | Stone::Conglomerate | Stone::Limestone | Stone::Shale => "sedimentary",
-                    Stone::Granite | Stone::Gabbro => "intrusive",
-                    Stone::Basalt | Stone::Andesite | Stone::Rhyolite | Stone::Tuff => "volcanic",
-                    _ => "metamorphic",
-                };
-                *kinds.entry(kind).or_default() += 1;
-                let name = if c.sediment > MAPPED { "Loose".to_owned() } else { format!("{stone:?}") };
-                for province in [format!("{:?}", c.rock), "(all)".into()] {
-                    *provinces.entry(province).or_default().entry(name.clone()).or_default() += 1;
-                }
-            }
-        }
-        let land = heights.len() as f64;
-        for (kind, earth) in EARTH {
-            println!("{kind:12} {:5.1} % (Earth {earth:.0} %)", 100.0 * kinds[kind] as f64 / land);
-        }
-        for (province, stones) in &provinces {
-            let total: u32 = stones.values().sum();
-            let mut stones: Vec<_> = stones.iter().map(|(s, n)| (100.0 * *n as f64 / total as f64, s)).collect();
-            stones.sort_by(|a, b| b.0.total_cmp(&a.0));
-            let list: Vec<String> =
-                stones.iter().filter(|s| s.0 >= 1.5).map(|(share, s)| format!("{s} {share:.0}")).collect();
-            println!("{province:12} {:5.1} %: {}", 100.0 * total as f64 / land, list.join(", "));
-        }
-        heights.sort_by(f32::total_cmp);
-        println!("99.9 % of the land is below {:.0} m", heights[heights.len() * 999 / 1000]);
-    }
-
-    #[test]
-    #[ignore = "timing; run with --release --ignored --nocapture"]
-    fn chunk_generation_time() {
-        let content = Content::load_default().unwrap();
-        let params = GenParams { seed: 1, shape: WorldShape::new(512, 256).unwrap() };
-        let g = Generator::new(params, Arc::new(Planet::simulate(params).unwrap()), &content.blocks).unwrap();
-        let start = std::time::Instant::now();
-        let mut n = 0;
-        for x in 0..20 {
-            for y in -10..10 {
-                std::hint::black_box(g.generate(ChunkPos::new(x * 7, y * 5)));
-                n += 1;
-            }
-        }
-        println!("{:.2} ms per column", start.elapsed().as_secs_f64() * 1000.0 / n as f64);
     }
 }

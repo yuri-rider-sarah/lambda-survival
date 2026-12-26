@@ -4,10 +4,11 @@
 //!    follow the volcanoes' slopes.
 //! 2. **Granite** that rose into the older rocks, in domes that widen downwards.
 //! 3. **Sediments**, in formations some tens of blocks thick of one main stone each, laid down
-//!    in beds with weak partings between some of them. From place to place a bed passes into
-//!    the stone laid down at the same time under other conditions (sandier towards mountains).
-//! 4. The **basement** under them: banded gneiss with granite, and belts of greenstone; or the
-//!    ocean floor's basalt over gabbro.
+//!    in beds with weak partings between some of them; or coal measures, or
+//!    rock salt and gypsum. From place to place a bed passes into the stone laid down at the
+//!    same time under other conditions (sandier towards mountains).
+//! 4. The **basement** under them: banded gneiss with granite, and belts of greenstone
+//!    with banded iron; or the ocean floor's basalt over gabbro.
 //!
 //! Everything older than the volcanoes was moved by **faults**: steep ones everywhere, that
 //! dropped one side a little, and in mountain belts **thrusts**, gently sloping ones over which
@@ -79,8 +80,16 @@ const MELTING: (f64, f64) = (1.1, 2.0);
 const GREENSTONE_BANDS: f64 = 0.8;
 const GREENSTONE_WAVELENGTH: f64 = 2600.0;
 const GREENSTONE_WIDTH: f64 = 0.16;
+/// Share of the greenstone's bands that is banded iron instead: a few beds in each belt.
+const IRON_BANDS: f64 = 0.12;
 /// Share of the bands that is schist.
 const SCHIST_BANDS: f64 = 0.1;
+
+/// Granite that carries tin is rare, and in a few regions (as on Earth: Cornwall, the Ore
+/// Mountains, Malaya): the size of the pattern they follow, in blocks, and its values between
+/// which tin sets in.
+const TIN_WAVELENGTH: f64 = 3500.0;
+const TIN_ONSET: (f64, f64) = (0.1, 0.35);
 
 /// Below this height the crust is one mass: granite under continents, gabbro under oceans.
 const DEEP_CRUST: f64 = -330.0;
@@ -89,6 +98,10 @@ const OCEAN_BASALT: f64 = 110.0;
 /// Sediments this thick (blocks) or more were laid down fast, near mountains; the thinner, the
 /// more like a shallow sea's.
 const BASIN_COVER: (f64, f64) = (260.0, 800.0);
+/// Not every basin was filled by rivers: some lay open to the sea, or cut off from both, and dried
+/// up. The size of the regions that differ in it (blocks), and how sharply they do.
+const SUPPLY_WAVELENGTH: f64 = 4000.0;
+const SUPPLY_CONTRAST: f64 = 2.0;
 /// How much the patches shift what stone a layer is made of, and the grade.
 const FACIES_PATCHES: f64 = 0.45;
 const GRADE_PATCHES: f64 = 0.12;
@@ -204,6 +217,7 @@ fn grade(c: &ColumnStrata, z: i32, d: Distortion) -> f64 {
 /// The rock at any place.
 pub(crate) struct Strata {
     warp: Fbm2,
+    supply: Fbm2,
     wander: Fbm2,
     bend: Noise3,
     patches: Noise3,
@@ -212,6 +226,7 @@ pub(crate) struct Strata {
     bands: Fbm2,
     granite: Fbm2,
     greenstone: Fbm2,
+    tin: Fbm2,
     choices: Stream,
     sediments: Pile,
     eruptions: Pile,
@@ -224,7 +239,7 @@ pub(crate) struct ColumnStrata {
     sediments_reach: f64,
     /// Added to the depth under the sediments' top to find the bed.
     warp: f64,
-    /// How much the sediments are a basin's, by a mountain belt (0–1).
+    /// How much the sediments are what rivers brought from a mountain belt into a basin (0–1).
     basin: f64,
     /// Shares of the basement's bands that are granite and greenstone.
     granite: f64,
@@ -291,6 +306,7 @@ impl Strata {
         let noise3 = |name: &str, wavelength, height| Noise3::new(stream.child(name), params.shape, wavelength, height);
         Strata {
             warp: fbm("warp", WARP_WAVELENGTH, 2),
+            supply: fbm("river supply", SUPPLY_WAVELENGTH, 2),
             wander: fbm("belt wander", BELT_WANDER_WAVELENGTH, 2),
             bend: noise3("bend", BEND_WAVELENGTH, BEND_WAVELENGTH),
             patches: noise3("patches", PATCH_WAVELENGTH, PATCH_HEIGHT),
@@ -299,6 +315,7 @@ impl Strata {
             bands: fbm("bands", BAND_WAVELENGTH, 3),
             granite: fbm("granite bands", GRANITE_WAVELENGTH, 2),
             greenstone: fbm("greenstone belts", GREENSTONE_WAVELENGTH, 3),
+            tin: fbm("tin", TIN_WAVELENGTH, 2),
             choices: stream.child("choices"),
             sediments: sediments(stream.child("sediments")),
             eruptions: eruptions(stream.child("eruptions")),
@@ -318,11 +335,13 @@ impl Strata {
 
     /// The same, all but the basement's.
     fn column_of_layers(&self, geology: Geology, x: f64, y: f64) -> ColumnStrata {
+        let deep = ((geology.cover - BASIN_COVER.0) / (BASIN_COVER.1 - BASIN_COVER.0)).clamp(0.0, 1.0);
+        let supply = smoothstep(0.5 + SUPPLY_CONTRAST * self.supply.get(x, y));
         ColumnStrata {
             sediments_reach: geology.sediments_reach(),
             geology,
             warp: WARP * self.warp.get(x, y),
-            basin: ((geology.cover - BASIN_COVER.0) / (BASIN_COVER.1 - BASIN_COVER.0)).clamp(0.0, 1.0),
+            basin: deep * supply,
             granite: 0.0,
             greenstone: 0.0,
             thrust: THRUST_RAISE * geology.folding * smoothstep(geology.across.abs() / THRUST_BEGIN),
@@ -416,6 +435,8 @@ impl Strata {
                     Stone::Granite
                 } else if u < shares[0] + shares[1] {
                     Stone::Schist
+                } else if u > 1.0 - IRON_BANDS * c.greenstone {
+                    Stone::BandedIron
                 } else if u > 1.0 - c.greenstone {
                     Stone::Greenstone
                 } else {
@@ -457,12 +478,30 @@ impl Strata {
         settled(energy + BED_ENERGY * (unit(self.choices.hash2(bed, 1)) - 0.5))
     }
 
+    /// How much tin granite carries around a place (0–1).
+    pub fn tin(&self, x: f64, y: f64) -> f64 {
+        smoothstep((self.tin.get(x, y) - TIN_ONSET.0) / (TIN_ONSET.1 - TIN_ONSET.0))
+    }
+
     /// The rock at a place on the ground (for erosion): exactly, not from a chunk's lattice.
     pub fn exposed(&self, map: &GeologyMap, (x, y, z): (f64, f64, f64)) -> Stone {
         let c = self.column(map, x, y);
         let d = self.distortion(&self.upright(map, x, y), z);
         let z = floor(z) as i32;
         self.stone(self.body(&c, z, d), &c, z, d)
+    }
+
+    /// The rock under a place, block by block down from height `top` (as [`exposed`](Self::exposed)
+    /// has it).
+    #[cfg(test)]
+    pub fn core(&self, map: &GeologyMap, (x, y): (f64, f64), top: i32) -> impl Iterator<Item = Stone> {
+        let c = self.column(map, x, y);
+        let upright = self.upright(map, x, y);
+        (0..).map(move |depth| {
+            let z = top - 1 - depth;
+            let d = self.distortion(&upright, z as f64 + 0.5);
+            self.stone(self.body(&c, z, d), &c, z, d)
+        })
     }
 
     /// The bedding of the ground at a place, if its rock is bedded there.

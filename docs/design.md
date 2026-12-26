@@ -75,7 +75,7 @@ lambda_mapview ──> lambda_worldgen, lambda_save
 |-------------------|----------------|
 | `lambda_world`    | The world's data model: coordinates and world shape, block and item registries (and item stacks), the content loader, chunk data structures, time units. No rules, no I/O apart from parsing embedded content. |
 | `lambda_save`     | World metadata, chunk serialisation (codec + migrations), the chunk store backend. |
-| `lambda_worldgen` | The planet simulation (tectonics, climate, erosion, drainage, soils, ore provinces) and its stored data, the `WorldGenerator` trait, and chunk generation (§7), including regeneration for world upgrades. |
+| `lambda_worldgen` | The planet simulation (tectonics, climate, erosion, drainage, soils, placers) and its stored data, the `WorldGenerator` trait, and chunk generation (§7), including regeneration for world upgrades. |
 | `lambda_engine`   | The world and everything that happens in it (§8): opening worlds (with their planet, generator and upgrade), loaded columns and their light, chunk loading/generation/saving, the rules (physics, inventories, breaking and placing), players and their actions, entities (loose items), ticking. Also the client's predicting `Replica` (§12). |
 | `lambda_net`      | Multiplayer (§12): the protocol, links (QUIC, or in memory with simulated latency), the server's host and the client's remote session. |
 | `lambda_server`   | The dedicated server: an engine ticking on its own, with a console, hosting players over QUIC. |
@@ -194,13 +194,22 @@ are first needed.
 
   | | Earth | Generated |
   |---|---|---|
-  | Sedimentary | 66 % | 60 % |
-  | Metamorphic | 17 % | 18 % |
+  | Sedimentary | 66 % | 62 % |
+  | Metamorphic | 17 % | 16 % |
   | Intrusive | 9 % | 8 % |
   | Volcanic | 8 % | 14 % |
 
   There is more volcanic rock because there are more plates than on Earth, so more of the land
   lies along their edges.
+
+  Deposits, as the `deposits` report has them (land with it underneath; the generated columns
+  look 400 blocks down):
+
+  | | Earth | Generated |
+  |---|---|---|
+  | Coal | 13 % (of the USA: Averitt 1975) | 11 % |
+  | Rock salt and gypsum | 25 % at any depth (Ford & Williams 1989) | 21 % |
+  | Peat | 2.8 % (PEATMAP, Xu et al. 2018) | 2.6 % |
 - Sea level is z = 0.
 
 ### Planet simulation
@@ -302,10 +311,10 @@ world, on 4 cores: creating a world is rare, so quality comes first) and **store
   8. **Soils** by rules from climate, slope and sediment (tundra, desert below Köppen's
      aridity, alluvium, peat, laterite, chernozem, savanna, podzol, brown earth), bare rock
      where the ground erodes faster than rock weathers into soil (0.25 mm/yr: rising
-     mountains) or is steep, and **ore
-     provinces** from geology (tin around batholiths, porphyry copper in arcs, banded iron in
-     shields, bog iron in peat, coal in foreland basins, placer gold downstream of mountain
-     rock, salt in dry closed basins).
+     mountains) or is steep, and **placers**: how rich river gravel is in gold, tin stone and flint, the share of
+     them in all the rock worn down upstream (weighted by how fast it erodes; lakes let none
+     past). Every other deposit follows from the rock or soil where it lies, so nothing is
+     stored for it.
 - Climate is stored as the annual mean temperature at sea level, its seasonal swing (the phase
   follows the hemisphere) and the yearly precipitation. Seasonal rain and weather come later.
 - Each cell stores its river's course point, flow direction, discharge, and where a
@@ -351,7 +360,7 @@ Generation is a sequence of passes over a column:
    - **Rock** (`crate::rock`) is worked out at each place from its history, newest events first:
      volcanic rock (flows and ash in layers following the surface the volcanoes built, before
      valleys cut it); granite that rose in domes; sediments (formations 20 to 75 blocks thick
-     of one stone, in beds of varied thickness with weak partings, a bed passing sideways into
+     mostly of one stone, in beds of varied thickness with weak partings, a bed passing sideways into
      the stone laid down at the same time elsewhere); and a basement of banded gneiss and
      granite with belts of greenstone, or the ocean floor's basalt over gabbro. **Faults** moved
      everything older than the volcanoes: steep ones everywhere, by some 20 blocks, and in
@@ -362,12 +371,25 @@ Generation is a sequence of passes over a column:
      Nothing says where metamorphic rock is: erosion decides what shows. Thicknesses thin out to
      nothing, so contacts slope; they and the mixing of stones wander with 3D noise, worked out
      (with the folds and faults) on an 8-block lattice and interpolated.
+     **Deposits that formed with the rock** are rocks like the others, in the same piles and
+     bands, so they are folded, faulted, metamorphosed and eroded with them:
+     - coal measures (fireclay, a seam of coal, shale with ironstone, and sandstone, over and over), where the
+       sediments are a basin's beside mountains that rivers filled (some basins they didn't);
+       out at sea the same beds are only mud and sand;
+     - gypsum and rock salt, in beds between mud, away from mountains. Groundwater dissolved the
+       salt down to 30 blocks but in deserts, leaving the mud;
+     - courses of flint nodules in pure limestone; crusts of obsidian on rhyolite;
+     - banded iron, as a few of the bands of greenstone belts.
+     Sediments come in cycles, each with every kind of formation, so every world has them all.
      Rock textures show each rock as it looks outdoors, with a mean reflectance near real
      weathered rock's (about 0.13 to 0.5). Weathering changes dark volcanic rock most, so
      basalt within a few blocks of a dry rock face is a block of its own, `weathered_basalt`;
      fresh basalt underneath stays dark.
    - **Loose sediment** is lenses of gravel and sand where currents ran, in mud where the water
      was still, muddier with depth below the ice ages' sea level (rivers ran down to there).
+   - **Deposits in what lies loose** (`model::deposits`), at most one in a column: bog iron
+     under peat, reaching the surface in places, bauxite under laterite, and patches of gravel with
+     gold, tin or flint in rivers' beds and at the bottom of the gravel they left. Closed lakes have a floor and flats of rock salt.
    - Soil comes from the cells around, blended by a smooth random threshold at a wandering
      position, so its boundaries meander.
    - **What covers the ground** (`Column::cover`, which features ask where plants can root)
@@ -444,16 +466,37 @@ them. The model gives its height.
   through a passage that rises above that level, so static water never stands against air.
   Other caves keep a margin of rock from surface water.
 
-**Ores** come in two kinds of deposit:
+**Ores**: those that form with the rock or gather on the surface are done (coal, salt, banded
+iron, ironstone, bog iron, bauxite, flint, placer gold and tin: see the terrain pass). Still to come:
 
 - **Common veins** along faults, everywhere, of modest size (a few dozen blocks). Which ores
   they hold, and how much, is a data table, provisional until milestone 8 decides what
-  progression needs: iron, and arsenic-bearing copper (which makes the earliest kind of
-  bronze without tin).
-- **Rich deposits** within the stored ore provinces, each formed as in reality and mostly a
-  rock of its own, so ores need no variant per host rock: coal seams and rock salt among the
-  beds, banded iron among shields' bands, bog iron under peat, placer gold in river gravel,
-  tin in quartz veins around granite, porphyry copper under arcs.
+  progression needs: iron, arsenic-bearing copper (which makes the earliest kind of
+  bronze without tin), lead with silver, zinc (for brass), and, near volcanoes, cinnabar
+  (mercury, which gathers gold).
+- **Rich deposits**, each formed as in reality and mostly a rock of its own, so ores need no
+  variant per host rock: tin in quartz veins around the roofs of granite domes, in the regions
+  whose granite carries it (`Strata::tin`, which placer tin follows too); porphyry copper under
+  arcs; native copper in basalt flows, the first metal people worked.
+- With the caves: sulphur at volcanic vents, and saltpetre in dry karst caves (together with
+  charcoal, gunpowder).
+
+**Prospecting.** Caves are where most minerals are found up close, but finding the region of a rare
+one mustn't take searching cave after cave. The surface gives clues rather than supplies, as it
+did real prospectors, each narrowing the search:
+
+1. **The country rock**, seen from afar: greenstone hills for banded iron and gold, granite for tin,
+   a volcanic arc for copper, coal measures for ironstone and fireclay.
+2. **The rivers**: gravel holds what its basin wears down, the richer the nearer the source. Follow
+   it upstream until it stops: the source is up the last side valley. (Lakes break the trail.)
+3. **The spot**: what a deposit looks like where it meets the surface. Coal and banded iron show
+   as they are; bog iron seeps out rusty. *Planned with the veins:* a **gossan** over a vein, the
+   rusty cap its sulphides weather to, stained green and blue where there is copper, and loose
+   pieces of it down the slope.
+
+So every rare deposit added needs a clue on each of these scales, and rare things stay rare in
+the open. The `visible_deposits` report has how often each shows on the surface over several
+worlds, and the map viewer's exposed layer shows where.
 
 ### Versions and upgrades
 
@@ -498,13 +541,17 @@ them. The model gives its height.
 `lambda_mapview` shows a world's planet (read straight from `planet.bin`, or simulated from a
 seed) in a window: pick a layer (the surface's blocks, hill-shaded elevation, water, rock,
 plates, sediment, soil,
-ore provinces, temperature, seasonal swing, precipitation; later the vegetation rules'
+placers, exposed deposits, temperature, seasonal swing, precipitation; later the vegetation rules'
 result), drag and scroll to pan and zoom, see everything about the place under the pointer,
 and pin a place to copy its `--pos` for the game. Rivers are drawn as lines at every zoom.
 The blocks layer shows each column's top block (coloured as its texture, under any water) as
 chunk generation makes it, from the generator rather than the cells, at every zoom; zoomed in
 to a few blocks per pixel, so do the elevation and water layers. It is the way to check the
-terrain pass. (Features such as trees aren't shown.) `--section` draws a vertical cross-section of
+terrain pass. (Features such as trees aren't shown.) The exposed layer marks where
+deposits show on the surface, on top or on a side, and gives the share of the land chunks in
+view that show each: the way to judge how easily they are found (flying around isn't). It
+searches whole chunks in the background (`Generator::exposed`), all of them zoomed in, evenly
+spread ones zoomed out. `--section` draws a vertical cross-section of
 the complete generated blocks under a line on the map, for checking what is underground;
 Shift+drag on the map draws such a line in the window. With `--out` it writes PNGs instead, and `--probe` prints a cell; both
 double as a visual regression check.
@@ -519,6 +566,84 @@ stepped down the slope. The hydrology milestone (§13) makes the water real:
   from the discharge and the channel's cross-section; water wheels read this directly.
 - **Local simulation where players disturb it** (dams, channels, buckets, broken banks), with
   the steady state as the boundary condition. Whole rivers are never simulated block by block.
+
+#### What hydrology touches
+
+Everything that assumes static water today, or could use moving water. Add to it whenever a
+feature is built or planned that depends on water; names in brackets are where to look.
+
+**Stand-ins to replace**
+
+- Breaking a block beside or under water fills it with water at once, as nothing flows
+  (`flooding_liquid` in the engine's `action.rs`). Clients predict it, so what replaces it must be
+  predictable or arrive from the server cleanly.
+- The `water` block has no level or flow, and isn't an item (no buckets).
+- A river's surface falls in whole-block steps with still water on each: these become rapids and
+  falls (`model::water`).
+
+**Rules of generation that keep static water from standing against air**
+
+Hydrology may relax them, and must not start leaks where they have gaps.
+
+- The ground at a channel's edge is raised to the water (`BANK_WIDTH`), and only that: lower
+  ground may lie right behind the bank.
+- Likewise around lakes and the sea: ground below the water's level can be dry shore, raised to
+  the water at its edge and sloping down away from it (`model::water::at`). It would flood if that
+  rim were dug through, or the water rose.
+- Rivers carry on for a cell into standing water (`MOUTH_REACH`).
+- *Planned:* pools only in chamber floors; karst passages stop short of rivers, and flooded caves
+  meet dry ones only through a passage above the water; other caves keep a margin of rock.
+
+**What the planet already stores for it** (`planet::Cell`)
+
+- Discharge, flow direction, distributaries and the river's course, for the steady state.
+  Discharge is scaled up (`RIVER_SCALE`), so speeds from it and the channel's cross-section need
+  a check for plausibility.
+- Lake levels, and whether a lake is closed (it loses its water by evaporation alone: draining or
+  feeding one should move its level); rain, temperature and its seasonal swing.
+
+**Terrain and materials**
+
+- Permeability by rock and sediment: gravel, sand, sandstone and limestone let water through; clay,
+  shale, granite and rock salt hold it. Decides wells, springs, seeping mines, and whether a
+  dug pond holds water.
+- Groundwater's height (*planned* with the caves): wells, springs, wet ground in valleys.
+- Rock salt: groundwater dissolved it near the surface (`SALT_DISSOLVED`), so water let into a salt
+  mine could dissolve it; salt could be won as brine from wells, or by evaporating sea water
+  or a closed lake's in pans.
+- Gypsum and limestone dissolve too, slowly: at most a matter of how caves look.
+- Peat and bog iron need waterlogged ground: draining a bog dries the peat (to burn), and bog iron
+  could grow back while it stays wet.
+- Placer gold and tin: washing gravel (panning, sluices, hydraulic mining) needs flowing water.
+  They lie in river beds, so diverting a river lays them dry.
+- Floodplains and deltas (`Soil::Alluvial`, `riverside` ground): seasonal floods, silt, fertility.
+- Loose sand and gravel: currents could carry them, and dams silt up.
+- Snow, ice and frozen rivers: melt feeds floods in spring (`swing`).
+- *Planned:* lava tubes and vents: water meeting lava, hot springs.
+
+**Life**
+
+- *Planned:* vegetation by distance to water (reeds, willows, oases, mangroves), and farming with
+  irrigation; salt building up in badly drained fields.
+
+**The engine and client**
+
+- Physics: currents pushing players and loose items; swimming assumes a level surface
+  (`physics::liquid`, `physics::item`).
+- Light: water absorbs it per block (`light_absorption`), so partly filled blocks need a rule.
+- Rendering: sloping surfaces, flow direction, foam, waterfalls.
+- Saving: water that differs from the steady state, and how upgrades tell it from
+  what players built (they keep every block with its modified bit set, and make the rest afresh).
+- Networking: flow must reach clients cheaply (new messages: `PROTOCOL_VERSION`), and
+  prediction must cope with water moving under unacknowledged actions.
+- Chunk borders: water flowing into chunks that aren't loaded.
+
+**Machines and players' works**
+
+- Water wheels read the steady state's velocity; dams, mill races, locks, aqueducts, canals and
+  boats change or use it.
+- Pumps and drainage tunnels for mines below the groundwater.
+- Long-distance networks (§11): pipes and aqueducts through unloaded chunks.
 
 ## 8. Engine runtime
 
@@ -1303,7 +1428,7 @@ else can predict.
 5. ~~Networking: dedicated server plus multiple clients, persistence of players (and their
    inventories), on the engine/interface architecture of §12.~~ Done.
 6. World generation (§7): the planet simulation (tectonics, climate, erosion, drainage, soils,
-   ore provinces), terrain with river channels (static water), caves, ores, vegetation, world
+   placers), terrain with river channels (static water), caves, ores, vegetation, world
    upgrades, plus a debug map viewer. ← *next*
    - ~~6a. Framework: chunk passes and cell-placed features, random streams, periodic noise,
      the taller world, regenerate-and-merge upgrades, golden tests, the viewer skeleton.~~
@@ -1313,11 +1438,13 @@ else can predict.
    - ~~6c. Terrain and rivers.~~ Done.
    - 6d. Caves, ores, surface and vegetation, with the blocks they need. In order: ~~cross-section
      view; rock formations; rock from its geological history, with faults, and
-     erosion by the rock exposed~~ (done); deposits in the strata, sediment and surface; fissures
+     erosion by the rock exposed; deposits in the strata, sediment and surface~~ (done); fissures
      and veins along faults; karst; volcanic caves; rich tin and copper; surface and vegetation.
+     (With the last: bogs should look like bogs. Peat soil covers 2.6 % of the land, but lies
+     under grass blocks, so hardly any shows; look at its distribution then, too.)
    - 6e. Spawn selection, tuning, and the first compatible version (`OLDEST_COMPATIBLE`).
-7. Hydrology (§7): flowing rivers from the generated steady state, with local simulation where
-   players disturb the water.
+7. Hydrology (§7, with a list of what it touches): flowing rivers from the generated steady
+   state, with local simulation where players disturb the water.
 8. Basic crafting (moved after world generation, which decides what materials exist).
 9. Usability: menus, settings, permissions (e.g. who may fly), and whatever else the game
    needs to be comfortable to play.

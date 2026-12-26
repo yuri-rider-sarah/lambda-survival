@@ -3,7 +3,7 @@
 //! to one read back. Most layers have a value per cell of the planet's grid; climate has its
 //! own coarser grid (and sea-level temperature is 1D by latitude row).
 
-use super::cell::{Cell, Ores, Rock, Soil};
+use super::cell::{Cell, Rock, Soil};
 use super::climate::Climate;
 use super::drainage::NO_FLOW;
 use super::grid::{Grid, OFFSETS};
@@ -17,10 +17,14 @@ const TEMPERATURE_UNIT: f32 = 0.01;
 /// Stored unit of precipitation, in mm/yr.
 const PRECIPITATION_UNIT: f32 = 1.0;
 
-/// Bits of the `water_ores` layer: bits 0..1 are `SEA`/`SALT`, bits 2..8 are `Ores`.
+/// Bits of the `water_placers` layer: the sea, a salt lake, and how rich gravel is in gold,
+/// tin and flint: its square root (most gravel is poor), from 0 to [`RICHEST`].
 const SEA_BIT: u16 = 1 << 0;
 const SALT_BIT: u16 = 1 << 1;
-const ORES_SHIFT: u32 = 2;
+const GOLD_SHIFT: u32 = 2;
+const TIN_SHIFT: u32 = 5;
+const FLINT_SHIFT: u32 = 8;
+const RICHEST: u16 = 7;
 
 /// Minimum non-zero discharge represented by the 16-bit unsigned float (`2^-14 ≈ 6e-5 m³/s`).
 const DISCHARGE_MIN: f32 = 1.0 / 16384.0;
@@ -44,7 +48,10 @@ pub(super) struct Fields {
     pub course: Vec<[i8; 2]>,
     pub salt: Vec<bool>,
     pub soil: Vec<Soil>,
-    pub ores: Vec<Ores>,
+    /// How rich gravel is in gold, tin and flint (0–1).
+    pub gold: Vec<f32>,
+    pub tin: Vec<f32>,
+    pub flint: Vec<f32>,
     pub climate: Climate,
 }
 
@@ -59,8 +66,8 @@ pub(super) struct Layers {
     /// Sediment thickness in units of `SEDIMENT_UNIT` (0.5 m).
     pub sediment: Vec<u8>,
     pub water: Vec<i16>,
-    /// Bits 0..1: `SEA_BIT`/`SALT_BIT`; bits 2..8: `Ores` bitmask.
-    pub water_ores: Vec<u16>,
+    /// `SEA_BIT`, `SALT_BIT`, and the richness in gold, tin and flint from their shifts.
+    pub water_placers: Vec<u16>,
     /// Low 4 bits: flow direction (`0..=NO_FLOW`); high 4 bits: distributary source (`0..=NO_FLOW`).
     pub drain: Vec<u8>,
     /// Discharge packed as a 16-bit unsigned float (5-bit exponent, 11-bit mantissa).
@@ -137,13 +144,15 @@ impl Layers {
             plate: f.plate,
             sediment: to_u8(&f.sediment, SEDIMENT_UNIT),
             water: to_i16(&f.water, HEIGHT_UNIT),
-            water_ores: f
-                .sea
-                .iter()
-                .zip(&f.salt)
-                .zip(&f.ores)
-                .map(|((&sea, &salt), &ores)| {
-                    (sea as u16 * SEA_BIT) | (salt as u16 * SALT_BIT) | (ores.bits() << ORES_SHIFT)
+            water_placers: (0..f.sea.len())
+                .map(|i| {
+                    let richness =
+                        |share: f32| (share.sqrt() * RICHEST as f32).round().clamp(0.0, RICHEST as f32) as u16;
+                    (f.sea[i] as u16 * SEA_BIT)
+                        | (f.salt[i] as u16 * SALT_BIT)
+                        | (richness(f.gold[i]) << GOLD_SHIFT)
+                        | (richness(f.tin[i]) << TIN_SHIFT)
+                        | (richness(f.flint[i]) << FLINT_SHIFT)
                 })
                 .collect(),
             drain: f.flow.iter().zip(&f.source).map(|(&flow, &source)| flow | (source << 4)).collect(),
@@ -164,7 +173,7 @@ impl Layers {
             self.plate.len(),
             self.sediment.len(),
             self.water.len(),
-            self.water_ores.len(),
+            self.water_placers.len(),
             self.drain.len(),
             self.discharge.len(),
             self.course.len(),
@@ -208,7 +217,11 @@ impl Layers {
         let elevation = self.elevation(i);
         let (temperature, swing, precipitation) = climate.at(x, y, elevation);
         let rs = self.rock_soil[i];
-        let wo = self.water_ores[i];
+        let wp = self.water_placers[i];
+        let richness = |shift: u32| {
+            let root = ((wp >> shift) & RICHEST) as f32 / RICHEST as f32;
+            root * root
+        };
         let dr = self.drain[i];
         Cell {
             elevation,
@@ -218,15 +231,17 @@ impl Layers {
             temperature,
             swing,
             precipitation,
-            sea: wo & SEA_BIT != 0,
+            sea: wp & SEA_BIT != 0,
             water: self.water[i] as f32 * HEIGHT_UNIT,
             flow: direction(dr & 0x0F),
             source: direction(dr >> 4),
             discharge: unpack_discharge(self.discharge[i]),
             course: unpack_course(self.course[i]),
-            salt: wo & SALT_BIT != 0,
+            salt: wp & SALT_BIT != 0,
             soil: Soil::from_u8(rs >> 4).expect("validated"),
-            ores: Ores::from_bits(wo >> ORES_SHIFT),
+            gold: richness(GOLD_SHIFT),
+            tin: richness(TIN_SHIFT),
+            flint: richness(FLINT_SHIFT),
         }
     }
 }

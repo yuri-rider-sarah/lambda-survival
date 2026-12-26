@@ -24,9 +24,10 @@ const SEMI_ARID: f64 = 0.65;
 /// Above this aridity index is humid.
 const HUMID: f64 = 1.0;
 /// Above this aridity index, cool flat ground is waterlogged (peat).
-const WATERLOGGED: f64 = 1.5;
-/// Slopes gentler than this can be waterlogged.
-const FLAT: f64 = 0.03;
+const WATERLOGGED: f64 = 1.15;
+/// Slopes gentler than this can be waterlogged (the relief is several times steeper than the land
+/// it stands for).
+const FLAT: f64 = 0.08;
 /// Mean temperatures below this (°C) are cool (podzol, peat).
 const COOL: f64 = 8.0;
 /// Mean temperatures above this (°C) are tropical (laterite, savanna); steppes are cooler.
@@ -93,10 +94,10 @@ fn rules(grid: &Grid, input: &SoilInput) -> Vec<Soil> {
             Soil::Tundra
         } else if aridity < DESERT_ARIDITY {
             Soil::Desert
-        } else if input.sediment[i] as f64 >= ALLUVIUM && slope < PLAIN {
-            Soil::Alluvial
         } else if aridity > WATERLOGGED && t < COOL && slope < FLAT {
             Soil::Peat
+        } else if input.sediment[i] as f64 >= ALLUVIUM && slope < PLAIN {
+            Soil::Alluvial
         } else if t > TROPICAL && aridity > HUMID {
             Soil::Laterite
         } else if aridity < SEMI_ARID && t <= TROPICAL {

@@ -52,4 +52,12 @@
     (version: 12, terrain: 0x8acca05032ce16d2, full: 0x6359638ab87bdf6e),
     // Rocks show in about the Earth's proportions; no dykes (planet format 7).
     (version: 13, terrain: 0x7e6a8d713d54608b, full: 0xd66cd7feb5fe39c5),
+    // Deposits in the rock (coal, rock salt, gypsum, flint, obsidian, banded iron), the soil (peat,
+    // bog iron, bauxite, salt flats) and gravel (gold, tin), from what rivers carry (planet format
+    // 8); more peat. The golden chunks changed with it, as the rivers moved.
+    (version: 14, terrain: 0x0eb76898d1810f85, full: 0xba34ef7517439eb5),
+    // Ironstone among coal seams, flint in all pure limestone and in rivers' gravel, bog iron that
+    // reaches the surface, more banded iron; rivers fill some basins and not others (planet
+    // format 9). The golden chunks changed with it.
+    (version: 15, terrain: 0x5d404675a0e21e4c, full: 0x786b413ad0b03470),
 ]

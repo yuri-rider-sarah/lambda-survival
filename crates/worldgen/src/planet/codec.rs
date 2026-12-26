@@ -11,7 +11,7 @@ use crate::rock::GeologyMap;
 use lambda_world::WorldShape;
 
 /// Current planet format version written by [`Planet::encode`].
-pub const PLANET_FORMAT_VERSION: u16 = 7;
+pub const PLANET_FORMAT_VERSION: u16 = 9;
 
 /// Fixed header size before the LZ4 block: `version: u16`, `circumference_chunks: i32`,
 /// `y_span_chunks: i32`.
@@ -35,7 +35,7 @@ pub enum PlanetError {
 /// `climate_rows` rows and `climate_cells` cells, and a geology grid of `geology_cells`.
 fn expected_payload_len(n: usize, climate_rows: usize, climate_cells: usize, geology_cells: usize) -> Option<usize> {
     // Per planet cell: elevation(2) + rock_soil(1) + plate(2) + sediment(1) + water(2) +
-    // water_ores(2) + drain(1) + discharge(2) + course(1) = 14 bytes.
+    // water_placers(2) + drain(1) + discharge(2) + course(1) = 14 bytes.
     let cells = n.checked_mul(14)?;
     let climate = climate_rows.checked_mul(2)?.checked_add(climate_cells.checked_mul(4)?)?;
     INNER_HEADER_BYTES.checked_add(cells)?.checked_add(climate)?.checked_add(GeologyMap::stored_len(geology_cells)?)
@@ -56,7 +56,7 @@ impl Planet {
         write_u16s(&mut payload, &l.plate);
         payload.extend_from_slice(&l.sediment);
         write_i16s(&mut payload, &l.water);
-        write_u16s(&mut payload, &l.water_ores);
+        write_u16s(&mut payload, &l.water_placers);
         payload.extend_from_slice(&l.drain);
         write_u16s(&mut payload, &l.discharge);
         payload.extend_from_slice(&l.course);
@@ -116,7 +116,7 @@ impl Planet {
             plate: read_u16s(&mut cursor, n)?,
             sediment: read_u8s(&mut cursor, n)?,
             water: read_i16s(&mut cursor, n)?,
-            water_ores: read_u16s(&mut cursor, n)?,
+            water_placers: read_u16s(&mut cursor, n)?,
             drain: read_u8s(&mut cursor, n)?,
             discharge: read_u16s(&mut cursor, n)?,
             course: read_u8s(&mut cursor, n)?,

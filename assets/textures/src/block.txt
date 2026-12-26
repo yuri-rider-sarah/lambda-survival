@@ -644,6 +644,360 @@ texture shale
   cdddddddccdddddb
   bdcccdccccccdccc
 
+# Coal: dull and bright bands, broken by cleats.
+texture coal
+  a 1b1b1e
+  b 27272b
+  c 34353a
+  d 474950
+  e 6d717b
+  babbbbaaaababbbc
+  caaabababaaabaab
+  bbcabaabbbbacbcc
+  aaaabbbaaabbabaa
+  aabaaacaabbbbbaa
+  cbbcccbcbbacbccb
+  edcccbcdddadddde
+  cdccccccdcaccdec
+  ccccdbbbababbced
+  cccbbbabbbabbbbc
+  abbbcbaaaabbcccb
+  aaaaaaabbaaaabba
+  aabbaaaaababbbaa
+  aaaaaaacbcccccaa
+  aabbbbddcdecbbaa
+  bbacbcbbddbcbcab
+
+# Fireclay: pale grey clay with traces of roots.
+texture fireclay
+  a 7e7871
+  b 928b82
+  c a29b90
+  d b2aa9d
+  bcbccaaaaaccdccc
+  babcbbbcbbccdccc
+  abcbcddcddcdcccb
+  babcccdddcdcbbba
+  abbccddddddbacaa
+  bbcbdccddddcaaaa
+  bcbbccccdccccbca
+  ccccbbcbbacbabbb
+  bbccccabbaabcabb
+  cccccccbabbcbccc
+  dcdddcccccbcccbd
+  cdcdccddccbcabbc
+  ddccbbbccbbaacbc
+  dbbccbbbbccbbccd
+  cbbbbbbcbbbbcccb
+  bbbbabbababcddcb
+
+# Rock salt: coarse clear crystals, a little pink.
+texture rock_salt
+  a b9a6a0
+  b cbbab3
+  c dacdc7
+  d e6ddd9
+  e f3efed
+  bcddbddcddbbcbaa
+  acedcccdedcbbbab
+  abcdccbceddcbcbb
+  aabccbbccccdccca
+  aaabccbbccbccddb
+  aaaccbbbbbbcdedb
+  cbbccccbbbcceedc
+  ddcdcccccccdcddd
+  eeedccccdddccccd
+  edddcdccbceddcdc
+  bcccdccbbcdeeecc
+  aaccccbbabceddcb
+  abbccccbabcddddb
+  aacbcccbabcddcca
+  aabbccccbbcbbcba
+  bbccccddcccbbbbb
+
+# Gypsum: white, in wispy beds.
+texture gypsum
+  a b0a99f
+  b c5bfb5
+  c d5d0c7
+  d e4e0d9
+  ddddccbbbaaabccd
+  ddcccbbaaaabcccd
+  cccbbbbaaabbbccc
+  dcccccbbbbabbccd
+  ddddccbaaabccddd
+  cccbbcabbbbccddc
+  dddcdcccccccccdd
+  dddccccccccccccd
+  cddddddddddddccc
+  cccccccccdcccccc
+  babaabccccbbbbaa
+  cccbbbbbbbaabbcc
+  ddccccbbbbabbccc
+  cccbbbbbbccccccc
+  cbabbbaaaabbcbbc
+  dccbbaaabbbbbbcd
+
+# Limestone with a course of flint nodules.
+texture flinty_limestone
+  a 8e8977
+  b a09b88
+  c afaa96
+  d bbb6a3
+  e c9c5b4
+  w 4c4a49
+  x 34343a
+  y 55575f
+  cdcdccdcdcdccdcd
+  dcccdcdccdcdcccd
+  ccwwwwcdcecdcdcc
+  dwyyyywdcccdccdc
+  ccwxxwcbbcwyywbc
+  cdcdcdccdcxxxxcd
+  dccdcceacdccdcdc
+  cdcdcdccdcdcdcdc
+  ccdccdcdccdcdcdd
+  dcdcdcdcdcdcecac
+  cdccdcwwwwcdcdcd
+  dcbcbwyyyywbbcbc
+  wdcdcwxxxxwdcwyy
+  wcceacdcdccdcwxx
+  cdcdcdcdcdcdcccd
+  dcdccdcdccdcdcdc
+
+# Obsidian: volcanic glass, with faint flow bands and gleams on its curved breaks.
+texture obsidian
+  a 15131a
+  b 1f1c26
+  c 2b2834
+  d 454254
+  e 77758a
+  bbaaabbbbaaabccb
+  baaaaaaaaaaabccb
+  baaaaaaaaaabcdcb
+  bbaaaaaaabbccdcb
+  bbaaaaabbccccccc
+  bbaaaabcdeddcccc
+  bbaaabceeddccccc
+  bbaabcedcbbbcccc
+  baaabdecbbbbbbbb
+  aaabcddbbbbbbbbb
+  aaabcdcbbaaaaaaa
+  aabbcccbbbaaaaaa
+  bbcccccbbbaaaaaa
+  cdcccccbbbaaaabb
+  dccbbbbbbaaaabcd
+  bbbbbbbbbaaaabcc
+
+# Banded iron: steel-grey iron oxides between beds of red jasper.
+texture banded_iron
+  a 3b3a40
+  b 50505a
+  c 6e3529
+  d 8b4433
+  e a65f45
+  aaaaaaaaaaabaaba
+  bbbabbbbabbbbabb
+  aaaaaaaaaaaaaabb
+  dccccccccdccccdc
+  eddddddddedddddd
+  ddddddccccceddde
+  ccccaaaaaaaaaccc
+  aaaaaaaaaaaaabaa
+  aaabbbbbbbbbbbaa
+  abbcccccccccccbb
+  cccddddddddddccd
+  ddddddcccccddedd
+  cccccccccccdccdc
+  bbbabbbbbbbbbbbb
+  aabaaaaaaaabaaab
+  aaaaaaaababaaaaa
+
+# Peat: dark, with fibres of the moss it was.
+texture peat
+  a 241a13
+  b 30241a
+  c 3d2f22
+  d 50402e
+  e 6a573d
+  bcbbaaaaabbbddcb
+  ccbaabbabcccccab
+  abccccdbbbcbaadb
+  dbcacccbccdcddcb
+  ccccbbddcdecdccb
+  ecccaaccbbccabbd
+  debbaaaaaaaabbce
+  cdcbcccbbbbbabbb
+  cbaaaacccbbbbddd
+  abcbbcbbbabcecdb
+  bbbbeccaaabdecab
+  bdbbbbabbabbddcc
+  dccaaabcdeeeccbc
+  baacccbbbbdcdbab
+  aacabbbbcbcdbccb
+  acabaabbaacccccb
+
+# Bog iron: rusty, porous lumps.
+texture bog_iron
+  a 46291c
+  b 5c3520
+  c 734426
+  d 8a5830
+  e a57643
+  ccbbabbeecabaadb
+  cbabbaabdcccabaa
+  ddbdebaabbdbbabc
+  cdacccaabddbdbcd
+  cbbcacbbabdcccdc
+  abcddbbabbadedcb
+  bbcddcadcbccdbcb
+  baacdbaaacdeddbb
+  aaabbaaaaddddcdb
+  abcccbabbcedcdcb
+  cbbcaaabceeeecdc
+  dbdeccdcccedecdc
+  cceecbebaccdeddd
+  bddcdbdcccdccdcd
+  cccbcbacbcdcbcbd
+  bbcddccbcccbbccd
+
+# Bauxite: reddish, full of pea-sized grains.
+texture bauxite
+  a 8a4a32
+  b a05c3e
+  c b26f4c
+  d c0835f
+  e 733a2a
+  f d8b093
+  bbbccdbbcabbcbbb
+  cccdccdffaccbcbb
+  bcffbcceebcbbbcc
+  cbeebbbbbdccffcc
+  cdbbacbccccbeecd
+  ddcabcbbcbcccccd
+  dcbbaffabbbbcdbd
+  fcbbaeeaaaffcddf
+  ebbaaaaaaaeedcde
+  cbbaaaaaabbccdcc
+  cffaaaabbbcabbbc
+  ceeaabaffbaaaabb
+  cbcbaaaeecbaffbc
+  bbabbabcbcaaeebb
+  fbbbffacbcccbcaf
+  ebdceecbbaacccbe
+
+# River gravel with grains of gold.
+texture gold_gravel
+  a 4b4643
+  b 6c6660
+  c 8e8780
+  d a7a098
+  e c6bfb5
+  f 92806e
+  g b19c88
+  x b8861f
+  y f2c53d
+  adeeaabccbaadeda
+  aceedabcbyafggfa
+  adddcabbbaxffgfa
+  aayycaaaaabaffaa
+  bcxaaddeaacddaaa
+  cbbaaddddaccdbae
+  aaaaacdcaabbbyac
+  edaafgaaaaaaaxee
+  edaafyyfaadeeaad
+  dcaaffxaacdddaac
+  aaaaaaaaabcccaaa
+  bbaacdeaabbyaaab
+  bcaaccddaaaxfgaa
+  ayaabccaaeeaffga
+  daxaaaayyddaafaa
+  eeaaabcxaaaaaaad
+
+# River gravel with pebbles of tin stone: black, heavy, and shiny.
+texture tin_gravel
+  a 4b4643
+  b 6c6660
+  c 8e8780
+  d a7a098
+  e c6bfb5
+  f 92806e
+  g b19c88
+  x 1e1815
+  y 3a2c25
+  z 7d6a5c
+  adeeaabccbaadeda
+  aceedabcbbafggfa
+  azyxcabbbaafzyxa
+  ayxccaaaaabayxaa
+  bccaadzyxacddaaa
+  cbbaadyxdaccdbae
+  aaaaacdcaabbbaac
+  edaafgaaaaaaaaee
+  edaaffgfazyxeaad
+  dcazyxfaayxddaac
+  aaayxaaaabcccaaa
+  xbaacdeaabbaaazy
+  bcaaccddaaaafgyx
+  aaaabczyxeeaffga
+  daaaaayxaddzyxaa
+  eeaaabcbaaayxaad
+
+# Shale with rusty lumps of ironstone.
+texture ironstone
+  a 413d3a
+  b 5d5651
+  c 736b63
+  d 8b8278
+  w 5a2f1f
+  x 8a4d2c
+  y a8683c
+  bbbbcbbbbbbbbbbc
+  ccccccdccbcccccc
+  ccwxxxwccccdcccc
+  bwyyyyywbbdcbbbd
+  awxxxxxwaacaaabc
+  ccwwxwwccccwwwcc
+  ddddddddddxyyyxd
+  cbccccccccxxxxxc
+  bbbdcbbbbbwwxwwb
+  ccdcccdccccbcccb
+  cdccwxxwccbccccc
+  baaxyyyywaaaaaaa
+  bbbwxxxxwcccbcbb
+  ccccwwwwccccwxxw
+  wdddddddccdwxxxx
+  bdcccdccccccwxxw
+
+# River gravel with flints: dark and glassy where broken.
+texture flint_gravel
+  a 4b4643
+  b 6c6660
+  c 8e8780
+  d a7a098
+  e c6bfb5
+  f 92806e
+  g b19c88
+  x 25262c
+  y 383a43
+  z 777b88
+  adeeaabccbaadeda
+  aceedabczyyfggfa
+  adddcabbyxxffgfa
+  azyycaaaaabaffaa
+  byxxaddeaacddaaa
+  cbbaaddddaccdbae
+  aaaaacdcaabbbaac
+  edaafgaaaaaazyye
+  edaaffgfaadeyxxd
+  dcaazyyaacdddaac
+  aaaayxxaabcccaaa
+  bbaacdeaabbaaaab
+  bcaaccddazyyfgaa
+  yaaabccaayxxffzy
+  xaaaaaaaaddaafyx
+  eeaaabcbaaaaaaad
+
 texture bedrock
   a 1a1a1c
   b 2c2c30

@@ -28,12 +28,28 @@
     (id: "quartzite", name: "Quartzite", textures: All("quartzite"), hardness: 2.4, tool: Pickaxe),
     (id: "andesite", name: "Andesite", textures: All("andesite"), hardness: 2.0, tool: Pickaxe),
 
+    // --- deposits in the rock ------------------------------------------------------------------
+    (id: "coal", name: "Coal", textures: All("coal"), hardness: 1.0, tool: Pickaxe),
+    (id: "fireclay", name: "Fireclay", textures: All("fireclay"), hardness: 0.8, tool: Shovel),
+    (id: "rock_salt", name: "Rock Salt", textures: All("rock_salt"), hardness: 0.8, tool: Pickaxe),
+    (id: "gypsum", name: "Gypsum", textures: All("gypsum"), hardness: 0.7, tool: Pickaxe),
+    (id: "flinty_limestone", name: "Flinty Limestone", textures: All("flinty_limestone"), hardness: 1.2, tool: Pickaxe, drops: Item(item: "flint", count: 2)),
+    (id: "obsidian", name: "Obsidian", textures: All("obsidian"), hardness: 1.8, tool: Pickaxe),
+    (id: "ironstone", name: "Ironstone", textures: All("ironstone"), hardness: 1.4, tool: Pickaxe),
+    (id: "banded_iron", name: "Banded Iron", textures: All("banded_iron"), hardness: 2.4, tool: Pickaxe),
+
     // --- soil and sediment --------------------------------------------------------------------
     (id: "dirt", name: "Dirt", textures: All("dirt"), hardness: 0.5, tool: Shovel),
     (id: "grass", name: "Grass", textures: TopBottomSide(top: "grass_top", bottom: "dirt", side: "grass_side"), hardness: 0.6, tool: Shovel, drops: Item(item: "dirt", count: 1)),
     (id: "sand", name: "Sand", textures: All("sand"), hardness: 0.5, tool: Shovel),
     (id: "gravel", name: "Gravel", textures: All("gravel"), hardness: 0.6, tool: Shovel),
     (id: "clay", name: "Clay", textures: All("clay"), hardness: 0.6, tool: Shovel),
+    (id: "peat", name: "Peat", textures: All("peat"), hardness: 0.5, tool: Shovel),
+    (id: "bog_iron", name: "Bog Iron", textures: All("bog_iron"), hardness: 0.9, tool: Pickaxe),
+    (id: "bauxite", name: "Bauxite", textures: All("bauxite"), hardness: 0.9, tool: Pickaxe),
+    (id: "flint_gravel", name: "Flint Gravel", textures: All("flint_gravel"), hardness: 0.6, tool: Shovel, drops: Item(item: "flint", count: 1)),
+    (id: "gold_gravel", name: "Gold Gravel", textures: All("gold_gravel"), hardness: 0.6, tool: Shovel),
+    (id: "tin_gravel", name: "Tin Gravel", textures: All("tin_gravel"), hardness: 0.6, tool: Shovel),
     (id: "snow", name: "Snow", textures: All("snow"), hardness: 0.2, tool: Shovel),
     (id: "ice", name: "Ice", textures: All("ice"), opaque: false, light_absorption: 1, layer: Translucent, hardness: 0.5, tool: Pickaxe, drops: Nothing),
 

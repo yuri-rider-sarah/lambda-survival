@@ -2,7 +2,7 @@
 
 use super::grid::Grid;
 use super::layers::{Fields, Layers};
-use super::{Planet, climate, drainage, erosion, ores, soils, tectonics};
+use super::{Planet, climate, drainage, erosion, placers, soils, tectonics};
 use crate::GenParams;
 use crate::rock::{GeologyMap, Strata};
 
@@ -50,22 +50,21 @@ pub(super) fn simulate(params: GenParams, grid: Grid) -> Planet {
             precipitation: &climate.precipitation,
         },
     );
-    let ores = ores::simulate(
-        params,
+    let lake: Vec<bool> = (0..grid.len()).map(|i| !drained.sea[i] && drained.water[i] > drained.ground[i]).collect();
+    let placers = placers::simulate(
         &grid,
-        &ores::OreInput {
-            rock: &rock,
-            soil: &soil,
-            sediment: &drained.sediment,
-            salt: &drained.salt,
-            discharge: &drained.discharge,
+        &placers::PlacerInput {
+            strata: &strata,
+            geology: &geology,
+            bedrock: &bedrock,
+            erosion: &eroded.erosion_rate,
+            lake: &lake,
             order: &drained.order,
             flow: &drained.flow,
             source: &drained.source,
-            precipitation: &climate.precipitation,
         },
     );
-    log::debug!("soils and ores: {:.2} s", t.elapsed().as_secs_f64());
+    log::debug!("soils and placers: {:.2} s", t.elapsed().as_secs_f64());
     let layers = Layers::quantise(Fields {
         elevation: drained.ground,
         rock,
@@ -80,7 +79,9 @@ pub(super) fn simulate(params: GenParams, grid: Grid) -> Planet {
         course: drained.course,
         salt: drained.salt,
         soil,
-        ores,
+        gold: placers.gold,
+        tin: placers.tin,
+        flint: placers.flint,
     });
     Planet::from_layers(params.shape, layers, geology).expect("the simulation fills every layer")
 }

@@ -36,7 +36,10 @@ pub struct Cell {
     /// Whether the cell lies under a closed (salt) lake.
     pub salt: bool,
     pub soil: Soil,
-    pub ores: Ores,
+    /// How rich in gold, tin stone and flint river gravel here is (0–1).
+    pub gold: f32,
+    pub tin: f32,
+    pub flint: f32,
 }
 
 impl Cell {
@@ -167,55 +170,5 @@ impl Soil {
             10 => Soil::BrownEarth,
             _ => return None,
         })
-    }
-}
-
-/// The ore provinces a cell lies in (a set).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub struct Ores(u16);
-
-impl Ores {
-    pub(super) const fn bits(self) -> u16 {
-        self.0
-    }
-
-    pub(super) const fn from_bits(bits: u16) -> Self {
-        Ores(bits & 0x7F)
-    }
-    pub const NONE: Ores = Ores(0);
-    /// Tin, around granite batholiths.
-    pub const TIN: Ores = Ores(1 << 0);
-    /// Porphyry copper, in volcanic arcs.
-    pub const COPPER: Ores = Ores(1 << 1);
-    /// Banded iron formations, in old shields.
-    pub const BANDED_IRON: Ores = Ores(1 << 2);
-    /// Bog iron, in peat wetlands.
-    pub const BOG_IRON: Ores = Ores(1 << 3);
-    /// Coal, in the basins beside mountain belts.
-    pub const COAL: Ores = Ores(1 << 4);
-    /// Placer gold, in river gravels downstream of mountain rock.
-    pub const GOLD: Ores = Ores(1 << 5);
-    /// Rock salt and evaporites, in dry closed basins.
-    pub const SALT: Ores = Ores(1 << 6);
-    /// Every province, with its name (for the map viewer).
-    pub const ALL: [(Ores, &'static str); 7] = [
-        (Ores::TIN, "tin"),
-        (Ores::COPPER, "copper"),
-        (Ores::BANDED_IRON, "banded iron"),
-        (Ores::BOG_IRON, "bog iron"),
-        (Ores::COAL, "coal"),
-        (Ores::GOLD, "gold"),
-        (Ores::SALT, "salt"),
-    ];
-
-    pub fn contains(self, other: Ores) -> bool {
-        self.0 & other.0 == other.0
-    }
-}
-
-impl std::ops::BitOr for Ores {
-    type Output = Ores;
-    fn bitor(self, other: Ores) -> Ores {
-        Ores(self.0 | other.0)
     }
 }

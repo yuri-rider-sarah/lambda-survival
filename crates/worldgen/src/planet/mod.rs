@@ -6,7 +6,7 @@
 //! simulation itself needn't be bit-identical across platforms; reading it must be.
 //!
 //! - `sim`: the simulation, in stages: `tectonics`, `climate`, `erosion`, `drainage`, `soils`
-//!   and `ores`.
+//!   and `placers`.
 //! - `flow`: where water goes (erosion and drainage share it).
 //! - `cell`: what the planet knows about a cell; `layers`: how it is stored.
 //! - `course`: rivers' courses as smooth curves.
@@ -24,12 +24,12 @@ mod erosion;
 mod flow;
 pub(crate) mod grid;
 mod layers;
-mod ores;
+mod placers;
 mod sim;
 mod soils;
 mod tectonics;
 
-pub use cell::{Cell, Ores, Rock, Soil};
+pub use cell::{Cell, Rock, Soil};
 pub use codec::PlanetError;
 pub use course::{COURSE_PIECES, Course, MAX_CHANNEL_WIDTH};
 pub(crate) use course::{COURSE_READS, MOUTH_REACH, courses};

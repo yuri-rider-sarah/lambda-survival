@@ -43,7 +43,9 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
   landform and so on is should come near its real share of the Earth's surface (look the numbers
   up, with a source), unless the design doc gives a reason to differ. Tune against a measured
   report over several worlds, not by eye (e.g. `exposed_rocks` in
-  `crates/worldgen/src/generator.rs`), and prefer changing how things form over adding quotas.
+  `crates/worldgen/src/reports.rs`), and prefer changing how things form over adding quotas.
+- When a feature depends on water or could interact with it, add it to "What hydrology touches"
+  in the design doc (§7), so that the hydrology milestone needn't search for it.
 - Give tunable values named constants (with a doc comment and units) instead of inline
   literals, especially gameplay-relevant ones, in Rust and in shaders.
 - Keep items private unless another module needs them; don't make helpers `pub` just because
@@ -88,7 +90,8 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
   in, it shows the generated surface; Shift+drag draws a line to see its cross-section). Add `--out map.png [--layer a,b,…] [--scale <blocks
   per pixel>] [--window x0,y0,x1,y1]` to write PNGs instead, `--out section.png --section
   x0,y0,x1,y1 [--heights z0,z1]` for a vertical cross-section of the generated blocks, or
-  `--probe x,y` to print a cell
+  `--probe x,y` to print a cell. The `exposed` layer marks where ores show on the surface and how
+  common each is (`--only coal,banded_iron` for some)
   (`--help` lists the layers; a small `--shape` such as `1024,512` simulates in a few seconds)
 - `python3 tools/pixelart.py [--sheet sheet.png]`: convert the hand-written pixel art in
   `assets/textures/src/*.txt` to PNGs (the sheet shows each texture tiled 3×3)

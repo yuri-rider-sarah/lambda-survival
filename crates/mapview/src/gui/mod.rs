@@ -3,7 +3,7 @@
 //!
 //! Drag to pan, scroll to zoom, click to pin a place, Shift+drag to draw a line whose
 //! cross-section shows under the map (Esc closes it); keys 1–9 and 0 pick the first ten
-//! layers, R toggles rivers.
+//! layers, R toggles rivers. The exposed layer marks where deposits show on the surface.
 //!
 //! - `render`: the map's pictures.
 //! - `info`: what the viewer says about a place.
@@ -13,17 +13,19 @@ mod info;
 mod render;
 mod section;
 
+use crate::exposed::{self, Filter, Survey};
 use crate::layer::{Layer, Legend};
 use crate::rivers::{self, Segment};
 use crate::{Loaded, Source, picture};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use info::Place;
-use lambda_worldgen::WorldGenerator;
 use lambda_worldgen::planet::CELL_SIZE;
+use lambda_worldgen::{Exposure, WorldGenerator};
 use render::{Drawer, Request, WorldTextures};
 use section::SectionView;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
 
 /// Width of the side panel, in points.
 const PANEL_WIDTH: f32 = 300.0;
@@ -37,6 +39,11 @@ const ZOOM_PER_SCROLL: f64 = 0.004;
 const MAX_RIVER_SEGMENTS: usize = 40_000;
 /// Rivers narrower than this on screen (points) are drawn this wide.
 const MIN_RIVER_WIDTH: f32 = 1.2;
+/// How often the map shows what the survey of deposits found since, while it runs.
+const SURVEY_REPAINT: Duration = Duration::from_millis(100);
+/// Radius of a deposit's mark, and from how far the pointer finds it, in points.
+const MARK_RADIUS: f32 = 3.0;
+const MARK_REACH: f32 = 8.0;
 /// Colour of the pin marker.
 const PIN_COLOR: Color32 = Color32::from_rgb(255, 60, 40);
 /// Colour of the cross-section's line.
@@ -52,11 +59,13 @@ pub struct StartView {
     pub zoom: Option<f64>,
     /// The ends of a line to show the cross-section of, in blocks.
     pub section: Option<[[f64; 2]; 2]>,
+    /// The deposits the exposed layer marks.
+    pub deposits: Filter,
 }
 
 impl Default for StartView {
     fn default() -> Self {
-        StartView { layer: Layer::Elevation, at: None, zoom: None, section: None }
+        StartView { layer: Layer::Elevation, at: None, zoom: None, section: None, deposits: Filter::ALL }
     }
 }
 
@@ -80,6 +89,8 @@ struct App {
     map: Option<Map>,
     layer: Layer,
     rivers: bool,
+    /// The deposits the exposed layer marks.
+    deposits: Filter,
     /// The centre of the view, in blocks.
     centre: [f64; 2],
     /// Blocks per point.
@@ -114,6 +125,7 @@ struct Map {
     rivers: Vec<Segment>,
     textures: WorldTextures,
     detail: Drawer<Request>,
+    survey: Survey,
 }
 
 impl App {
@@ -138,6 +150,7 @@ impl App {
             map: None,
             layer: start.layer,
             rivers: true,
+            deposits: start.deposits,
             centre: at.unwrap_or_default(),
             start_at_spawn: at.is_none(),
             scale: start.zoom.unwrap_or(CELL_SIZE as f64).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1),
@@ -170,6 +183,11 @@ impl App {
                     rivers: rivers::segments(&loaded.planet),
                     textures: WorldTextures::new(loaded.clone(), ctx.clone()),
                     detail: render::detail(loaded.clone(), ctx),
+                    survey: {
+                        let ctx = ctx.clone();
+                        // (Not for every chunk by itself.)
+                        Survey::new(loaded.clone(), move || ctx.request_repaint_after(SURVEY_REPAINT))
+                    },
                     loaded,
                 });
             }
@@ -247,10 +265,14 @@ impl App {
         }
         ui.checkbox(&mut self.rivers, "Rivers (R)");
         ui.separator();
-        legend(ui, self.layer.legend());
+        let map = self.map.as_ref().expect("loaded");
+        if self.layer == Layer::Exposed {
+            deposits(ui, &mut self.deposits, &map.survey);
+        } else {
+            legend(ui, self.layer.legend());
+        }
         ui.separator();
 
-        let map = self.map.as_ref().expect("loaded");
         ui.strong("Under the pointer");
         match self.hover.and_then(|[x, y]| Place::at(&map.loaded, x, y)) {
             Some(place) => place_info(ui, &place),
@@ -420,6 +442,47 @@ impl App {
         if self.rivers && picture::draws_rivers(self.layer, self.scale / ctx.pixels_per_point() as f64) {
             draw_rivers(&painter, rect, self.centre, self.scale, &map.rivers, circumference);
         }
+        let view = (self.layer == Layer::Exposed).then(|| {
+            let (nw, se) = (rect.left_top(), rect.right_bottom());
+            let [nw, se] = [nw, se].map(|p| to_world(rect, self.centre, self.scale, p));
+            exposed::View::new(&map.loaded, [nw[0], se[1]], [se[0], nw[1]], self.scale)
+        });
+        map.survey.update(view);
+        if let Some(view) = view {
+            let blocks = self.scale <= exposed::BLOCK_SCALE;
+            let marks = map.survey.found.marks(&map.loaded, view, blocks, &self.deposits);
+            let at = |e: &Exposure, d: f64| to_screen(rect, self.centre, self.scale, [e.x as f64 + d, e.y as f64 + d]);
+            for e in &marks {
+                let [r, g, b] = exposed::color(e.deposit as usize);
+                if blocks {
+                    painter.rect_filled(Rect::from_two_pos(at(e, 0.0), at(e, 1.0)), 0.0, Color32::from_rgb(r, g, b));
+                } else {
+                    let outline = Stroke::new(1.0, Color32::from_gray(60));
+                    painter.circle(at(e, 0.5), MARK_RADIUS, Color32::from_rgb(r, g, b), outline);
+                }
+            }
+            // The mark under the pointer: what it is, and clicking pins it exactly.
+            let nearest = response.hover_pos().and_then(|p| {
+                let distance = |e: &Exposure| at(e, 0.5).distance(p);
+                let near = marks.iter().min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+                (distance(near) <= MARK_REACH).then_some((p, near))
+            });
+            if let Some((p, e)) = nearest {
+                let place = [e.x as f64 + 0.5, e.y as f64 + 0.5];
+                self.hover = Some(place);
+                if response.clicked() {
+                    self.pin = Some(Pin { at: place, z: None });
+                }
+                let wet = if e.under_water { ", under water" } else { "" };
+                let text = format!("{} at z = {}{wet}", exposed::name(e.deposit as usize), e.z);
+                let font = egui::FontId::proportional(14.0);
+                let label = painter.layout_no_wrap(text, font, Color32::WHITE);
+                let corner = p + Vec2::new(12.0, -24.0);
+                let around = Rect::from_min_size(corner, label.size()).expand(3.0);
+                painter.rect_filled(around, 3.0, Color32::from_black_alpha(200));
+                painter.galley(corner, label, Color32::WHITE);
+            }
+        }
         if let Some(section) = &self.section {
             let [a, b] = section.ends();
             let hover = section.hover.map(|p| p.at);
@@ -505,6 +568,39 @@ fn draw_rivers(
             if drawn >= MAX_RIVER_SEGMENTS {
                 break 'outer;
             }
+        }
+    }
+}
+
+/// The exposed layer's legend: which deposits to mark, and how many of the land's chunks in view
+/// show each.
+fn deposits(ui: &mut egui::Ui, filter: &mut Filter, survey: &Survey) {
+    ui.weak("Deposits with a side open to air or water. Point at a mark to see what it is, click to pin it.");
+    ui.horizontal(|ui| {
+        if ui.button("All").clicked() {
+            *filter = Filter::ALL;
+        }
+        if ui.button("None").clicked() {
+            *filter = Filter::NONE;
+        }
+    });
+    let counts = survey.counts();
+    egui::Grid::new("deposits").num_columns(3).show(ui, |ui| {
+        for (k, on) in filter.0.iter_mut().enumerate() {
+            let (r, _) = ui.allocate_exact_size(Vec2::new(18.0, 12.0), Sense::hover());
+            let [red, green, blue] = exposed::color(k);
+            ui.painter().rect_filled(r, 2.0, Color32::from_rgb(red, green, blue));
+            ui.checkbox(on, exposed::name(k));
+            if let Some(c) = counts.filter(|c| c.land > 0) {
+                ui.label(format!("{:.2} % ({})", c.percent(k), c.shown[k]));
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(c) = counts {
+        ui.weak(format!("Share of the {} land chunks searched in view that show some.", c.land));
+        if c.searched < c.wanted {
+            ui.add(egui::ProgressBar::new(c.searched as f32 / c.wanted as f32).text("Searching…"));
         }
     }
 }
@@ -626,5 +722,40 @@ mod tests {
         };
         frame(&mut app, &ctx, Modifiers::NONE, vec![key]);
         assert!(app.section.is_none());
+    }
+
+    #[test]
+    fn the_exposed_layer_marks_deposits_which_can_be_pinned() {
+        let ctx = egui::Context::default();
+        let source = Source::Seed(3, WorldShape::new(256, 128).unwrap());
+        let view =
+            StartView { layer: Layer::Exposed, at: Some([4600.0, 1800.0]), zoom: Some(2.0), ..StartView::default() };
+        let mut app = App::new(&ctx, source, view);
+        let done = |app: &App| {
+            let counts = app.map.as_ref().and_then(|m| m.survey.counts());
+            counts.is_some_and(|c| c.searched == c.wanted)
+        };
+        while !done(&app) {
+            assert!(app.error.is_none(), "{:?}", app.error);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            frame(&mut app, &ctx, Modifiers::NONE, vec![]);
+        }
+        let rect = app.map_rect.unwrap().0;
+        let map = app.map.as_ref().unwrap();
+        let (min, max) = ([4400.0, 1700.0], [4800.0, 1900.0]);
+        let marks = {
+            let view = exposed::View::new(&map.loaded, min, max, 2.0);
+            map.survey.found.marks(&map.loaded, view, false, &Filter::ALL)
+        };
+        let mark = marks.first().expect("a deposit in the middle of the view");
+        let at = [mark.x as f64 + 0.5, mark.y as f64 + 0.5];
+        // A little beside it, and none nearer.
+        let pos = to_screen(rect, app.centre, app.scale, at) + Vec2::new(1.0, 0.0);
+        let modifiers = Modifiers::NONE;
+        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+        for events in [vec![Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]] {
+            frame(&mut app, &ctx, modifiers, events);
+        }
+        assert_eq!(app.pin.expect("pinned").at, at);
     }
 }

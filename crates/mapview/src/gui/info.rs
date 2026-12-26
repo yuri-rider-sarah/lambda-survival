@@ -1,7 +1,6 @@
 //! What the viewer says about a place.
 
 use crate::Loaded;
-use lambda_worldgen::planet::Ores;
 use lambda_worldgen::{Surface, Water};
 
 /// A place on the map, with what's there.
@@ -35,7 +34,6 @@ impl Place {
             Water::River => format!("river, {} deep", surface.water - surface.ground),
             Water::None => "none".to_owned(),
         };
-        let ores: Vec<&str> = Ores::ALL.iter().filter(|(o, _)| c.ores.contains(*o)).map(|&(_, n)| n).collect();
         let block = loaded.blocks.state_name(surface.block);
         let lines = vec![
             ("Ground", format!("z = {} (top block {})", surface.ground, surface.ground - 1)),
@@ -57,7 +55,15 @@ impl Place {
                     format!("{:.3} m³/s", c.discharge)
                 },
             ),
-            ("Ores", if ores.is_empty() { "none".to_owned() } else { ores.join(", ") }),
+            (
+                "In gravel",
+                format!(
+                    "gold {:.0} %, tin {:.0} %, flint {:.0} % of the richest",
+                    100.0 * c.gold,
+                    100.0 * c.tin,
+                    100.0 * c.flint
+                ),
+            ),
             ("Plate", c.plate.to_string()),
         ];
         Some(Place { x, y, surface, lines })

@@ -40,6 +40,22 @@ pub(crate) enum Stone {
     Greenstone,
     Marble,
     Quartzite,
+    /// Swamp forests, buried by rivers' mud and sand beside mountains.
+    Coal,
+    /// The clay the swamp forests rooted in, leached by them: it stands great heat.
+    Fireclay,
+    /// What a sea that dried up left last, over gypsum.
+    RockSalt,
+    Gypsum,
+    /// Limestone with nodules of flint, from sponges' silica in deep quiet water.
+    FlintyLimestone,
+    /// Rhyolite lava that froze to glass.
+    Obsidian,
+    /// Mud with lumps of iron carbonate, from the swamps coal formed in.
+    Ironstone,
+    /// Iron oxides and chert that settled in the first oceans, beside the volcanoes that became
+    /// greenstone.
+    BandedIron,
 }
 
 /// Grades (see `Geology::grade`) at which stones change.
@@ -50,7 +66,7 @@ const GNEISS_GRADE: f64 = 1.3;
 
 impl Stone {
     /// Every stone, in the order of their values.
-    pub const ALL: [Stone; 16] = [
+    pub const ALL: [Stone; 24] = [
         Stone::Granite,
         Stone::Gabbro,
         Stone::Basalt,
@@ -67,6 +83,14 @@ impl Stone {
         Stone::Greenstone,
         Stone::Marble,
         Stone::Quartzite,
+        Stone::Coal,
+        Stone::Fireclay,
+        Stone::RockSalt,
+        Stone::Gypsum,
+        Stone::FlintyLimestone,
+        Stone::Obsidian,
+        Stone::Ironstone,
+        Stone::BandedIron,
     ];
 
     /// The name of its block.
@@ -88,12 +112,21 @@ impl Stone {
             Stone::Greenstone => "greenstone",
             Stone::Marble => "marble",
             Stone::Quartzite => "quartzite",
+            Stone::Coal => "coal",
+            Stone::Fireclay => "fireclay",
+            Stone::RockSalt => "rock_salt",
+            Stone::Gypsum => "gypsum",
+            Stone::FlintyLimestone => "flinty_limestone",
+            Stone::Obsidian => "obsidian",
+            Stone::Ironstone => "ironstone",
+            Stone::BandedIron => "banded_iron",
         }
     }
 
     /// Whether a bed of it holds up a cliff when what lies under it wears back.
     fn is_hard(self) -> bool {
-        !matches!(self, Stone::Shale | Stone::Slate | Stone::Schist | Stone::Tuff)
+        use Stone::*;
+        !matches!(self, Shale | Slate | Schist | Tuff | Coal | Fireclay | RockSalt | Gypsum)
     }
 
     /// How easily rivers wear it down, relative to an average rock (the stream-power law's
@@ -101,13 +134,13 @@ impl Stone {
     /// resists, mudstone and ash give way.
     pub fn erodibility(self) -> f64 {
         match self {
-            Stone::Quartzite => 0.4,
+            Stone::Quartzite | Stone::BandedIron => 0.4,
             Stone::Granite | Stone::Gabbro | Stone::Gneiss => 0.5,
-            Stone::Basalt | Stone::Rhyolite | Stone::Greenstone => 0.6,
+            Stone::Basalt | Stone::Rhyolite | Stone::Obsidian | Stone::Greenstone => 0.6,
             Stone::Andesite => 0.7,
-            Stone::Marble | Stone::Limestone | Stone::Schist => 0.9,
-            Stone::Sandstone | Stone::Conglomerate | Stone::Slate => 1.1,
-            Stone::Shale | Stone::Tuff => 2.0,
+            Stone::Marble | Stone::Limestone | Stone::FlintyLimestone | Stone::Schist => 0.9,
+            Stone::Sandstone | Stone::Conglomerate | Stone::Slate | Stone::Ironstone => 1.1,
+            Stone::Shale | Stone::Tuff | Stone::Coal | Stone::Fireclay | Stone::RockSalt | Stone::Gypsum => 2.0,
         }
     }
 
@@ -116,12 +149,12 @@ impl Stone {
     /// for granite).
     pub fn critical_slope(self) -> f64 {
         match self {
-            Stone::Quartzite | Stone::Granite | Stone::Gabbro | Stone::Gneiss => 1.1,
-            Stone::Basalt | Stone::Rhyolite | Stone::Greenstone | Stone::Andesite => 1.0,
-            Stone::Marble | Stone::Limestone => 0.95,
-            Stone::Sandstone | Stone::Conglomerate | Stone::Schist => 0.85,
+            Stone::Quartzite | Stone::BandedIron | Stone::Granite | Stone::Gabbro | Stone::Gneiss => 1.1,
+            Stone::Basalt | Stone::Rhyolite | Stone::Obsidian | Stone::Greenstone | Stone::Andesite => 1.0,
+            Stone::Marble | Stone::Limestone | Stone::FlintyLimestone => 0.95,
+            Stone::Sandstone | Stone::Conglomerate | Stone::Schist | Stone::Ironstone => 0.85,
             Stone::Slate => 0.8,
-            Stone::Shale | Stone::Tuff => 0.6,
+            Stone::Shale | Stone::Tuff | Stone::Coal | Stone::Fireclay | Stone::RockSalt | Stone::Gypsum => 0.6,
         }
     }
 
@@ -131,10 +164,14 @@ impl Stone {
             return self;
         }
         match self {
-            Stone::Shale if grade < SCHIST_GRADE => Stone::Slate,
-            Stone::Shale if grade < GNEISS_GRADE => Stone::Schist,
-            Stone::Shale => Stone::Gneiss,
-            Stone::Limestone if grade >= MARBLE_GRADE => Stone::Marble,
+            // (Heat makes coal anthracite, then graphite, in flakes through the schist. Salt flows
+            // away out of the folds and leaves the mud that came with it.)
+            Stone::Coal if grade < SCHIST_GRADE => Stone::Coal,
+            Stone::Shale | Stone::Fireclay | Stone::Ironstone | Stone::RockSalt if grade < SCHIST_GRADE => Stone::Slate,
+            Stone::Shale | Stone::Fireclay | Stone::Ironstone | Stone::RockSalt | Stone::Coal => {
+                if grade < GNEISS_GRADE { Stone::Schist } else { Stone::Gneiss }
+            }
+            Stone::Limestone | Stone::FlintyLimestone | Stone::Gypsum if grade >= MARBLE_GRADE => Stone::Marble,
             Stone::Sandstone if grade >= MARBLE_GRADE => Stone::Quartzite,
             // (Its pebbles and mud are of every kind.)
             Stone::Conglomerate if grade >= SCHIST_GRADE => Stone::Gneiss,
