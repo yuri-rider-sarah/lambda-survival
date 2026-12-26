@@ -60,4 +60,8 @@
     // reaches the surface, more banded iron; rivers fill some basins and not others (planet
     // format 9). The golden chunks changed with it.
     (version: 15, terrain: 0x5d404675a0e21e4c, full: 0x786b413ad0b03470),
+    // Fissures along faults and joints, and veins with ore (the planet is as before).
+    (version: 16, terrain: 0x1c02a32805df85d8, full: 0x0c19aeff41708f24),
+    // Faults ragged at several scales, and passages in a branching network.
+    (version: 17, terrain: 0x0c0e0da04b00947a, full: 0x7e2f111ce76d0420),
 ]

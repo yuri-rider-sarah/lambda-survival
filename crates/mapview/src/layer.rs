@@ -1,7 +1,6 @@
 //! Map layers: what each pixel shows.
 
-use crate::exposed;
-use lambda_worldgen::DEPOSITS;
+use crate::{caves, exposed};
 use lambda_worldgen::planet::{CELL_SIZE, Planet, Rock, Soil};
 
 /// Hypsometric tints of the elevation layer: (metres, colour), interpolated between. The
@@ -109,6 +108,8 @@ pub enum Layer {
     Placers,
     /// Where deposits show on the surface (marked over the plain relief, see `crate::exposed`).
     Exposed,
+    /// Where caves are, by depth (drawn over the plain relief, see `crate::caves`).
+    Caves,
     /// Mean temperature.
     Temperature,
     /// Seasonal swing of temperature.
@@ -128,7 +129,7 @@ pub enum Legend {
 }
 
 impl Layer {
-    pub const ALL: [Layer; 12] = [
+    pub const ALL: [Layer; 13] = [
         Layer::Blocks,
         Layer::Elevation,
         Layer::Water,
@@ -138,6 +139,7 @@ impl Layer {
         Layer::Soil,
         Layer::Placers,
         Layer::Exposed,
+        Layer::Caves,
         Layer::Temperature,
         Layer::Swing,
         Layer::Precipitation,
@@ -155,6 +157,7 @@ impl Layer {
             Layer::Soil => "soil",
             Layer::Placers => "placers",
             Layer::Exposed => "exposed",
+            Layer::Caves => "caves",
             Layer::Temperature => "temperature",
             Layer::Swing => "swing",
             Layer::Precipitation => "precipitation",
@@ -179,8 +182,9 @@ impl Layer {
             Layer::Soil => Legend::Classes(names(&SOILS)),
             Layer::Placers => Legend::Classes(vec![("gold", GOLD), ("tin", TIN), ("flint", FLINT)]),
             Layer::Exposed => {
-                Legend::Classes((0..DEPOSITS.len()).map(|k| (exposed::name(k), exposed::color(k))).collect())
+                Legend::Classes((0..exposed::COUNT).map(|k| (exposed::name(k), exposed::color(k))).collect())
             }
+            Layer::Caves => Legend::Ramp(&caves::TINTS, "blocks deep"),
             Layer::Temperature => Legend::Ramp(&TEMPERATURE_TINTS, "°C"),
             Layer::Swing => Legend::Ramp(&SWING_TINTS, "°C"),
             Layer::Precipitation => Legend::Ramp(&PRECIPITATION_TINTS, "mm/yr"),
@@ -225,7 +229,7 @@ impl Layer {
                 shade([(h >> 24) as u8 / 2 + 100, (h >> 16) as u8 / 2 + 100, (h >> 8) as u8 / 2 + 100])
             }
             Layer::Soil => shade(class(&SOILS, cell.soil)),
-            Layer::Exposed => plain(hillshaded(planet, x, y)),
+            Layer::Exposed | Layer::Caves => plain(hillshaded(planet, x, y)),
             Layer::Placers => {
                 let ground = hillshaded(planet, x, y).map(|v| v / 2 + 64);
                 // (The rarest there is a fair amount of.)

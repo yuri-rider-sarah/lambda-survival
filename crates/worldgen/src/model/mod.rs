@@ -21,7 +21,7 @@ use crate::GenParams;
 use crate::noise::Fbm2;
 use crate::planet::{CELL_SIZE, Cell, Planet, Soil, courses};
 use crate::rng::Stream;
-use crate::rock::{ChunkStrata, ColumnStrata, Ground, Strata};
+use crate::rock::{ChunkStrata, ColumnStrata, Fill, Fissured, Ground, Strata, Surface};
 use lambda_world::ChunkPos;
 use lambda_world::coords::{CHUNK_SIZE, MAX_Z, MIN_Z};
 use std::sync::Arc;
@@ -246,6 +246,16 @@ impl Area<'_> {
     /// more cheaply for many).
     pub fn ground(&self, column: &ColumnStrata, at: (i32, i32, i32), loose: bool) -> Ground {
         self.model.strata.at(self.model.planet.geology(), column, at, loose)
+    }
+
+    /// What fissures there are along the faults near a column whose surface is like this.
+    pub fn fissured(&self, x: i32, y: i32, surface: Surface) -> Fissured {
+        self.model.strata.fissured(x, y, surface)
+    }
+
+    /// What a fault left at a place, if one passes near: then `column` gives its column's fissures.
+    pub fn fissure(&self, at: (i32, i32, i32), column: impl FnOnce() -> Fissured) -> Option<Fill> {
+        self.model.strata.fissure_at(self.model.planet.geology(), at, column)
     }
 
     /// What a column of the area is like.

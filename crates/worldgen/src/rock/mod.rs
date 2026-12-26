@@ -3,15 +3,19 @@
 //! - `geology`: what the crust is built of, as quantities over the planet that vary smoothly.
 //! - `pile`: the piles of layers that sediments and eruptions laid down.
 //! - `strata`: the rock at a place, from both; `lattice`: the same for a chunk, quickly.
+//! - `fissures`: the caves and veins along its faults; `network`: how passages branch.
 //!
 //! The planet's erosion asks it what rock it cuts into, and chunk generation what blocks to
 //! put.
 
+mod fissures;
 mod geology;
 mod lattice;
+mod network;
 mod pile;
 mod strata;
 
+pub(crate) use fissures::{Fill, Fissured, Surface, VEINS};
 pub(crate) use geology::{Geology, GeologyMap, Structure, between};
 pub(crate) use lattice::ChunkStrata;
 pub(crate) use strata::{Bedding, ColumnStrata, DEEP_CRUST_TOP, Strata};

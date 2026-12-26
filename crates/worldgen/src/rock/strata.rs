@@ -19,11 +19,12 @@
 //! schist and gneiss; limestone to marble; sandstone to quartzite; and at the greatest depth
 //! the rock melted in part, into granite. Erosion then decides what shows.
 
+use super::fissures::Fissures;
 use super::pile::{Pile, eruptions, sediments};
 use super::{Geology, GeologyMap, Ground, Loose, Stone};
 use crate::GenParams;
 use crate::math::{floor, lerp, smoothstep};
-use crate::noise::{Fbm2, Noise2, Noise3};
+use crate::noise::{Fbm2, Noise3};
 use crate::rng::Stream;
 
 /// How far folds rise and fall where the rock is wholly folded, and their length, in blocks:
@@ -44,8 +45,23 @@ const THRUST_BEGIN: f64 = 200.0;
 /// Steep faults: how far they dropped one side, in blocks; how far apart they are, roughly;
 /// and how far they lean (blocks sideways per block of height, along X and Y).
 const FAULT_DROP: f64 = 22.0;
-const FAULT_WAVELENGTH: f64 = 800.0;
+const FAULT_WAVELENGTH: f64 = 1300.0;
 const FAULT_LEAN: (f64, f64) = (0.3, 0.15);
+/// How ragged faults and joints are: how strong each finer octave of their pattern is, relative to the
+/// one before.
+const FAULT_RAGGEDNESS: f64 = 0.45;
+/// Steep faults run where a pattern crosses zero, and their distance is its value over its slope. The
+/// slope is taken to be at least this share of the usual: little, as where the pattern is flat it
+/// may only touch zero, over a wide place that mustn't all count as near.
+const LEAST_SLOPE: f64 = 0.1;
+/// Joints: cracks that branch off faults and cross them, without moving the rock. How far apart they
+/// are, roughly, in blocks, and how far they lean (as faults).
+const JOINT_WAVELENGTH: f64 = 300.0;
+const JOINT_LEAN: (f64, f64) = (-0.2, 0.3);
+/// How far caves and veins wander to either side of their fault or joint, in blocks, and over what
+/// distance, across and up. (So that they aren't as straight, nor alike one above the other.)
+const OPENING_WANDER: f64 = 14.0;
+const OPENING_WAVELENGTH: (f64, f64) = (75.0, 45.0);
 /// How far the rock is bent up and down everywhere, in blocks, and over what distance.
 const BEND: f64 = 7.0;
 const BEND_WAVELENGTH: f64 = 140.0;
@@ -127,14 +143,17 @@ pub(super) struct Distortion {
     /// How far folds and bends lowered the rock, in blocks.
     lowered: f64,
     /// The pattern of patches in which stones mix (about −1 to 1).
-    patch: f64,
+    pub patch: f64,
     /// The basement's banding: each band spans 1.
     band: f64,
     /// Position across the thrust sheets: each spans 1.
     sheet: f64,
-    /// Distance from the nearest steep fault, roughly, in blocks: positive on the side that
+    /// Distance from the nearest steep fault, in blocks (near it): positive on the side that
     /// dropped.
-    fault: f64,
+    pub fault: f64,
+    /// The same from the middle of what opened along the fault, and along the nearest joint.
+    pub opening: f64,
+    pub joint: f64,
 }
 
 impl Distortion {
@@ -146,6 +165,8 @@ impl Distortion {
             band: lerp(a.band, b.band, t),
             sheet: lerp(a.sheet, b.sheet, t),
             fault: lerp(a.fault, b.fault, t),
+            opening: lerp(a.opening, b.opening, t),
+            joint: lerp(a.joint, b.joint, t),
         }
     }
 }
@@ -222,7 +243,10 @@ pub(crate) struct Strata {
     bend: Noise3,
     patches: Noise3,
     fine_patches: Noise3,
-    faults: Noise2,
+    faults: Fbm2,
+    joints: Fbm2,
+    openings: Noise3,
+    pub(super) fissures: Fissures,
     bands: Fbm2,
     granite: Fbm2,
     greenstone: Fbm2,
@@ -234,7 +258,7 @@ pub(crate) struct Strata {
 
 /// What a column's rock is like, worked out once per column.
 pub(crate) struct ColumnStrata {
-    geology: Geology,
+    pub(super) geology: Geology,
     /// See `Geology::sediments_reach`.
     sediments_reach: f64,
     /// Added to the depth under the sediments' top to find the bed.
@@ -311,7 +335,10 @@ impl Strata {
             bend: noise3("bend", BEND_WAVELENGTH, BEND_WAVELENGTH),
             patches: noise3("patches", PATCH_WAVELENGTH, PATCH_HEIGHT),
             fine_patches: noise3("fine patches", 0.4 * PATCH_WAVELENGTH, 0.4 * PATCH_HEIGHT),
-            faults: Noise2::new(stream.child("faults"), params.shape, FAULT_WAVELENGTH),
+            faults: Fbm2::new(stream.child("faults"), params.shape, FAULT_WAVELENGTH, 4, FAULT_RAGGEDNESS),
+            joints: Fbm2::new(stream.child("joints"), params.shape, JOINT_WAVELENGTH, 2, FAULT_RAGGEDNESS),
+            openings: noise3("openings", OPENING_WAVELENGTH.0, OPENING_WAVELENGTH.1),
+            fissures: Fissures::new(params, stream.child("fissures")),
             bands: fbm("bands", BAND_WAVELENGTH, 3),
             granite: fbm("granite bands", GRANITE_WAVELENGTH, 2),
             greenstone: fbm("greenstone belts", GREENSTONE_WAVELENGTH, 3),
@@ -375,14 +402,22 @@ impl Strata {
             // Each comes up further from the axis than it is below: rock over it moved outwards.
             sheet = (u.from_axis - THRUST_LEAN * z) / THRUST_SPACING;
         }
-        // (The pattern crosses zero at a slope of about 3 per wavelength.)
-        let fault = self.faults.get(x + FAULT_LEAN.0 * z, y + FAULT_LEAN.1 * z) * FAULT_WAVELENGTH / 3.0;
+        // (The patterns cross zero at a slope of about 3 per wavelength.)
+        let distance = |pattern: &Fbm2, wavelength: f64, lean: (f64, f64)| {
+            let (value, [gx, gy]) = pattern.sample(x + lean.0 * z, y + lean.1 * z);
+            value / libm::sqrt(gx * gx + gy * gy).max(LEAST_SLOPE * 3.0 / wavelength)
+        };
+        let fault = distance(&self.faults, FAULT_WAVELENGTH, FAULT_LEAN);
+        let wander = OPENING_WANDER * self.openings.get(x, y, z);
+        let joint = distance(&self.joints, JOINT_WAVELENGTH, JOINT_LEAN) - wander;
         Distortion {
             lowered,
             patch: 0.7 * self.patches.get(x, y, z) + 0.3 * self.fine_patches.get(x, y, z),
             band: BANDS * self.bands.get(x + BAND_LEAN.0 * z, y + BAND_LEAN.1 * z) + lowered / 25.0,
             sheet,
             fault,
+            opening: fault + wander,
+            joint,
         }
     }
 
@@ -571,7 +606,7 @@ pub(super) fn settled_between(a: (i32, Distortion), b: (i32, Distortion), length
 
 /// A number from 0 to 1 from a hash.
 #[inline]
-fn unit(hash: u64) -> f64 {
+pub(super) fn unit(hash: u64) -> f64 {
     (hash >> 32) as f64 * (1.0 / (1u64 << 32) as f64)
 }
 

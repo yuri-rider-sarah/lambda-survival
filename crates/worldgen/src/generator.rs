@@ -1,9 +1,10 @@
 //! The world generator: chunk generation from the planet.
 
+use crate::caves::{self, Cave};
 use crate::feature::{self, Placer, Support};
 use crate::model::{Area, Model, Water};
 use crate::planet::{CELL_SIZE, Planet};
-use crate::rock::Stone;
+use crate::rock::{Fill, Stone, VEINS};
 use crate::terrain::{self, Exposures};
 use crate::{GENERATOR_VERSION, GenParams, NoPlayerBlocks, PlayerBlocks, WorldGenerator};
 use lambda_world::{BlockPos, BlockRegistry, BlockState, ChunkColumn, ChunkPos};
@@ -23,7 +24,7 @@ pub enum GeneratorError {
 }
 
 /// The blocks of ores and other deposits, for tools that look for them.
-pub const DEPOSITS: [&str; 14] = [
+pub const DEPOSITS: [&str; 23] = [
     "coal",
     "ironstone",
     "banded_iron",
@@ -38,6 +39,15 @@ pub const DEPOSITS: [&str; 14] = [
     "fireclay",
     "bauxite",
     "peat",
+    "gossan",
+    "malachite",
+    "hematite",
+    "copper_ore",
+    "galena",
+    "sphalerite",
+    "cinnabar",
+    "gold_quartz",
+    "quartz",
 ];
 
 /// The surface of a block column.
@@ -94,6 +104,9 @@ pub(crate) struct Palette {
     pub oak_log: BlockState,
     pub oak_leaves: BlockState,
     pub weathered_basalt: BlockState,
+    pub quartz: BlockState,
+    /// The ore of each of [`VEINS`], and what is left of it near the ground.
+    veins: [(BlockState, BlockState); VEINS.len()],
     /// Indexed by [`Stone`].
     stones: [BlockState; Stone::ALL.len()],
     /// Indexed by state.
@@ -111,6 +124,10 @@ impl Palette {
         let mut deposits = [BlockState::AIR; DEPOSITS.len()];
         for (state, name) in deposits.iter_mut().zip(DEPOSITS) {
             *state = s(name)?;
+        }
+        let mut veins = [(BlockState::AIR, BlockState::AIR); VEINS.len()];
+        for (blocks, vein) in veins.iter_mut().zip(&VEINS) {
+            *blocks = (s(vein.ore)?, s(vein.weathered)?);
         }
         let log = s("oak_log")?;
         let mut stones = [BlockState::AIR; Stone::ALL.len()];
@@ -137,12 +154,23 @@ impl Palette {
                 .ok_or_else(|| GeneratorError::MissingBlock("oak_log[axis=z]".into()))?,
             oak_leaves: s("oak_leaves")?,
             weathered_basalt: s("weathered_basalt")?,
+            quartz: s("quartz")?,
+            veins,
             stones,
             deposits,
             replaceable: (0..blocks.state_count())
                 .map(|i| blocks.def_of(BlockState::from_raw(i as u16)).replaceable)
                 .collect(),
         })
+    }
+
+    pub fn fill(&self, fill: Fill) -> BlockState {
+        match fill {
+            Fill::Open => BlockState::AIR,
+            Fill::Quartz => self.quartz,
+            Fill::Ore(k) => self.veins[k].0,
+            Fill::Weathered(k) => self.veins[k].1,
+        }
     }
 
     pub fn stone(&self, stone: Stone) -> BlockState {
@@ -212,16 +240,26 @@ impl Generator {
     /// times faster than by generating it.
     pub fn exposed(&self, pos: ChunkPos) -> Exposures {
         let (o, size) = (pos.origin(0), lambda_world::coords::CHUNK_SIZE);
-        let area = self.model.area(o.x - 1, o.y - 1, o.x + size + 1, o.y + size + 1);
+        let margin = caves::MARGIN;
+        let area = self.model.area(o.x - margin, o.y - margin, o.x + size + margin, o.y + size + margin);
         terrain::exposed(pos, &area, &self.palette)
+    }
+
+    /// The caves of a chunk (canonical, inside the world), by block column.
+    pub fn caves(&self, pos: ChunkPos) -> Vec<Cave> {
+        let (o, size, margin) = (pos.origin(0), lambda_world::coords::CHUNK_SIZE, caves::MARGIN);
+        let area = self.model.area(o.x - margin, o.y - margin, o.x + size + margin, o.y + size + margin);
+        caves::find(pos, &area)
     }
 
     /// The column with the terrain pass only (golden tests check it separately: it is frozen).
     #[cfg(test)]
     pub(crate) fn terrain(&self, pos: ChunkPos) -> ChunkColumn {
         let o = pos.origin(0);
-        let area =
-            self.model.area(o.x, o.y, o.x + lambda_world::coords::CHUNK_SIZE, o.y + lambda_world::coords::CHUNK_SIZE);
+        let area = {
+            let (size, margin) = (lambda_world::coords::CHUNK_SIZE, caves::MARGIN);
+            self.model.area(o.x - margin, o.y - margin, o.x + size + margin, o.y + size + margin)
+        };
         let mut col = ChunkColumn::empty(pos);
         terrain::generate(&mut col, &area, &self.palette);
         col
@@ -229,7 +267,7 @@ impl Generator {
 
     fn column(&self, pos: ChunkPos, player: &dyn PlayerBlocks) -> ChunkColumn {
         let o = pos.origin(0);
-        let margin = feature::max_margin(&self.features);
+        let margin = feature::max_margin(&self.features) + caves::MARGIN;
         let size = lambda_world::coords::CHUNK_SIZE;
         let area = self.model.area(o.x - margin, o.y - margin, o.x + size + margin, o.y + size + margin);
         let mut col = ChunkColumn::empty(pos);
@@ -328,6 +366,8 @@ mod tests {
                 continue;
             }
             let col = g.terrain(pos);
+            let o = pos.origin(0);
+            let surfaces = g.surfaces(o.x, o.y, o.x + CHUNK_SIZE, o.y + CHUNK_SIZE);
             let mut expected = Vec::new();
             // (The chunk's edges aside, whose neighbours are other chunks'.)
             let inner = 1..CHUNK_SIZE - 1;
@@ -335,11 +375,13 @@ mod tests {
                 let at = |x: i32, y: i32, z: i32| col.get(LocalPos::new(x as u8, y as u8, z));
                 for z in MIN_Z + 1..MAX_Z - 1 {
                     let Some(deposit) = g.palette.deposit(at(x, y, z)) else { continue };
+                    // (Above the ground: not those to a cave.)
                     let faces = [(0, 0, 1), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)]
-                        .map(|(dx, dy, dz)| at(x + dx, y + dy, z + dz));
+                        .into_iter()
+                        .filter(|&(dx, dy, dz)| z + dz >= surfaces.get(o.x + x + dx, o.y + y + dy).ground);
+                    let faces: Vec<_> = faces.map(|(dx, dy, dz)| at(x + dx, y + dy, z + dz)).collect();
                     let dry = faces.contains(&BlockState::AIR);
                     if dry || faces.contains(&water) {
-                        let o = pos.origin(0);
                         expected.push(Exposure { x: o.x + x, y: o.y + y, z, deposit, under_water: !dry });
                     }
                 }
@@ -351,6 +393,41 @@ mod tests {
             found += expected.len();
         }
         assert!(found > 100, "{found}");
+    }
+
+    #[test]
+    fn caves_are_the_same_block_by_block_and_keep_water_out() {
+        let content = Content::load_default().unwrap();
+        let params = GenParams { seed: 3, shape: WorldShape::new(256, 128).unwrap() };
+        let g = Generator::new(params, Arc::new(Planet::simulate(params).unwrap()), &content.blocks).unwrap();
+        let (b, size) = (&g.palette, CHUNK_SIZE);
+        let (mut open, mut compared) = (0, 0);
+        for pos in (0..300).map(|k| ChunkPos::new(k * 37 % 256, k * 23 % 120 - 60)) {
+            let col = g.terrain(pos);
+            let o = pos.origin(0);
+            let m = caves::MARGIN;
+            let area = g.model.area(o.x - m, o.y - m, o.x + size + m, o.y + size + m);
+            for (x, y) in (1..size - 1).flat_map(|y| (1..size - 1).map(move |x| (x, y))) {
+                let at = |x: i32, y: i32, z: i32| col.get(LocalPos::new(x as u8, y as u8, z));
+                let c = area.column(o.x + x, o.y + y);
+                for z in MIN_Z + 1..c.ground {
+                    if at(x, y, z) == BlockState::AIR {
+                        open += 1;
+                        let around = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1)];
+                        let wet = around.iter().any(|&(dx, dy, dz)| at(x + dx, y + dy, z + dz) == b.water);
+                        assert!(!wet, "a cave beside water at {}, {}, {z}", o.x + x, o.y + y);
+                    }
+                    // (Point by point is slow: a few.)
+                    if (x * 7 + y * 13 + z).rem_euclid(97) == 0 && z > -320 {
+                        let fill = caves::at(&area, &c, (o.x + x, o.y + y, z), b);
+                        assert!(fill.is_none_or(|f| f == at(x, y, z)), "{pos:?} {x}, {y}, {z}");
+                        assert!(fill == Some(BlockState::AIR) || at(x, y, z) != BlockState::AIR);
+                        compared += fill.is_some() as u32;
+                    }
+                }
+            }
+        }
+        assert!(open > 1000 && compared > 100, "{open} {compared}");
     }
 
     struct Blocked(BlockPos, BlockState);

@@ -1,7 +1,7 @@
 //! Pictures of the map, as RGB pixels, north up: of an area at any scale, or of the whole
 //! world, one pixel per planet cell.
 //!
-//! The blocks layer, and zoomed in far enough the elevation, water and exposed layers, show the surface
+//! The blocks layer, and zoomed in far enough the elevation, water, exposed and caves layers, show the surface
 //! exactly as the game generates it (top blocks, river channels, lakes, the terrain's detail),
 //! from the generator.
 
@@ -39,7 +39,7 @@ const POLAR: [u8; 3] = [235, 240, 250];
 /// Whether a layer at a scale (blocks per pixel) shows the generated surface.
 pub fn shows_surface(layer: Layer, scale: f64) -> bool {
     layer == Layer::Blocks
-        || matches!(layer, Layer::Elevation | Layer::Water | Layer::Exposed) && scale <= SURFACE_SCALE
+        || matches!(layer, Layer::Elevation | Layer::Water | Layer::Exposed | Layer::Caves) && scale <= SURFACE_SCALE
 }
 
 /// The whole world, one pixel per cell.
@@ -113,7 +113,7 @@ fn surface(loaded: &Loaded, layer: Layer, [w, h]: [usize; 2], first: [f64; 2], s
             } else {
                 layer::shaded(layer::elevation_color(s.ground as f64), gx, gy)
             };
-            out.extend_from_slice(&if layer == Layer::Exposed { layer::plain(c) } else { c });
+            out.extend_from_slice(&if matches!(layer, Layer::Exposed | Layer::Caves) { layer::plain(c) } else { c });
         }
     })
 }

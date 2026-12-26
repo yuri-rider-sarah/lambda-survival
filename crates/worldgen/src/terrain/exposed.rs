@@ -2,10 +2,12 @@
 //! how easily players find them.
 
 use super::Profile;
+use crate::caves;
 use crate::generator::Palette;
-use crate::model::{Area, Column};
-use lambda_world::ChunkPos;
+use crate::model::{Area, Column, Water};
 use lambda_world::coords::{CHUNK_SIZE, MAX_Z};
+use lambda_world::{BlockState, ChunkPos};
+use std::collections::HashMap;
 
 /// A block of a deposit with a face to the air or water, on top or on a side.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -20,16 +22,18 @@ pub struct Exposure {
     pub under_water: bool,
 }
 
-/// The deposits that show on a chunk's surface.
+/// The deposits that show on a chunk's surface, and its cave entrances.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Exposures {
     /// Whether at least half of the chunk is dry land.
     pub land: bool,
     pub blocks: Vec<Exposure>,
+    /// The columns whose top is open to a cave.
+    pub entrances: Vec<(i32, i32)>,
 }
 
-/// The deposits that show in chunk `pos`, which `area` must cover with a margin of a block.
-/// (Caves and features aside.)
+/// The deposits that show in chunk `pos`, which `area` must cover with
+/// [`caves::MARGIN`] around it. (What shows inside caves, and features, aside.)
 pub(crate) fn exposed(pos: ChunkPos, area: &Area<'_>, b: &Palette) -> Exposures {
     let o = pos.origin(0);
     let stride = CHUNK_SIZE + 2;
@@ -50,17 +54,40 @@ pub(crate) fn exposed(pos: ChunkPos, area: &Area<'_>, b: &Palette) -> Exposures 
         let profile = Profile::new(column(x, y), b);
         (lowest(x, y), profile.soil_bottom)
     });
-    let rocky = shown.filter(|&(low, top)| low < top);
-    let heights = rocky.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+    // (And the tops of all dry land: a vein or a cave may reach them.)
+    let shown = shown.zip(inside().filter(|&(x, y)| !column(x, y).polar));
+    let rocky = shown.filter(|&((low, top), (x, y))| low < top || column(x, y).body == Water::None);
+    let heights = rocky.map(|((low, _), (x, y))| (low, column(x, y).ground));
+    let heights = heights.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
     let rock = heights.map(|(bottom, top)| area.chunk_strata(pos, bottom, top));
+    // What faults left in those heights.
+    let mut fills = HashMap::new();
+    if let Some((rock, (bottom, top))) = rock.as_ref().zip(heights) {
+        let columns: Vec<Column> = inside().map(|(x, y)| *column(x, y)).collect();
+        caves::each(
+            area,
+            pos,
+            &columns,
+            |at| area.column_strata(o.x + at as i32 % CHUNK_SIZE, o.y + at as i32 / CHUNK_SIZE),
+            rock,
+            bottom..top,
+            |at, fill| {
+                fills.insert(at, b.fill(fill));
+            },
+        );
+    }
 
-    let mut blocks = Vec::new();
+    let (mut blocks, mut entrances) = (Vec::new(), Vec::new());
     for (x, y) in inside() {
         let c = column(x, y);
         if c.polar {
             continue;
         }
+        if fills.get(&(x, y, c.ground - 1)) == Some(&BlockState::AIR) {
+            entrances.push((o.x + x, o.y + y));
+        }
         let mut note = |z: i32, state| {
+            let state = fills.get(&(x, y, z)).copied().unwrap_or(state);
             let Some(deposit) = b.deposit(state) else { return };
             let dry_beside = |n: &Column| !n.polar && z >= n.ground && z >= n.water;
             let dry = z + 1 >= c.ground.max(c.water) || around(x, y).into_iter().any(dry_beside);
@@ -81,5 +108,5 @@ pub(crate) fn exposed(pos: ChunkPos, area: &Area<'_>, b: &Palette) -> Exposures 
         }
     }
     let dry = inside().filter(|&(x, y)| !column(x, y).polar && column(x, y).water <= column(x, y).ground).count();
-    Exposures { land: 2 * dry >= (CHUNK_SIZE * CHUNK_SIZE) as usize, blocks }
+    Exposures { land: 2 * dry >= (CHUNK_SIZE * CHUNK_SIZE) as usize, blocks, entrances }
 }

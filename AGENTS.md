@@ -91,7 +91,8 @@ A multiplayer voxel survival game in Rust (custom wgpu engine). The full design 
   per pixel>] [--window x0,y0,x1,y1]` to write PNGs instead, `--out section.png --section
   x0,y0,x1,y1 [--heights z0,z1]` for a vertical cross-section of the generated blocks, or
   `--probe x,y` to print a cell. The `exposed` layer marks where ores show on the surface and how
-  common each is (`--only coal,banded_iron` for some)
+  common each is (`--only coal,banded_iron` for some), and `caves` where caves are, by depth
+  (`--depths 0,60` for some)
   (`--help` lists the layers; a small `--shape` such as `1024,512` simulates in a few seconds)
 - `python3 tools/pixelart.py [--sheet sheet.png]`: convert the hand-written pixel art in
   `assets/textures/src/*.txt` to PNGs (the sheet shows each texture tiled 3×3)

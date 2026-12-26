@@ -1,10 +1,11 @@
 //! The `terrain` pass: rock, sediment, soil, water and the polar walls, from the model's
-//! columns.
+//! columns; then the `caves` in it, which share what it worked out.
 //!
 //! `exposed`: the deposits that show on the surface it makes.
 
 mod exposed;
 
+use crate::caves;
 use crate::generator::Palette;
 use crate::model::{Area, Column, Cover, Deposit, Lens, Material};
 use crate::planet::Soil;
@@ -15,6 +16,7 @@ use lambda_world::{BlockState, ChunkColumn, LocalPos};
 pub(crate) use exposed::exposed;
 pub use exposed::{Exposure, Exposures};
 
+/// `area` must cover the chunk and [`caves::MARGIN`] around it.
 pub(crate) fn generate(col: &mut ChunkColumn, area: &Area<'_>, b: &Palette) {
     let columns = area.chunk_columns(col.pos());
     let origin = col.pos().origin(0);
@@ -78,9 +80,10 @@ pub(crate) fn generate(col: &mut ChunkColumn, area: &Area<'_>, b: &Palette) {
             col.set_natural(LocalPos::new(x as u8, y as u8, MIN_Z), b.bedrock);
         }
     }
+    caves::carve(col, area, &columns, &strata, &rock, b);
 }
 
-/// The ground's top block of a column of the world (as [`generate`] makes it).
+/// The ground's top block of a column of the world (as [`generate`] makes it, caves and veins aside).
 pub(crate) fn top_block(c: &Column, (x, y): (i32, i32), area: &Area<'_>, b: &Palette) -> BlockState {
     if c.polar {
         return b.polar_ice;

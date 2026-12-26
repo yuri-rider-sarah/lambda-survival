@@ -38,6 +38,17 @@
     (id: "ironstone", name: "Ironstone", textures: All("ironstone"), hardness: 1.4, tool: Pickaxe),
     (id: "banded_iron", name: "Banded Iron", textures: All("banded_iron"), hardness: 2.4, tool: Pickaxe),
 
+    // --- veins --------------------------------------------------------------------------------
+    (id: "quartz", name: "Quartz", textures: All("quartz"), hardness: 2.4, tool: Pickaxe),
+    (id: "gossan", name: "Gossan", textures: All("gossan"), hardness: 1.2, tool: Pickaxe),
+    (id: "hematite", name: "Hematite", textures: All("hematite"), hardness: 2.0, tool: Pickaxe),
+    (id: "copper_ore", name: "Copper Ore", textures: All("copper_ore"), hardness: 1.8, tool: Pickaxe),
+    (id: "malachite", name: "Malachite", textures: All("malachite"), hardness: 1.5, tool: Pickaxe),
+    (id: "galena", name: "Galena", textures: All("galena"), hardness: 1.6, tool: Pickaxe),
+    (id: "sphalerite", name: "Sphalerite", textures: All("sphalerite"), hardness: 1.6, tool: Pickaxe),
+    (id: "cinnabar", name: "Cinnabar", textures: All("cinnabar"), hardness: 1.4, tool: Pickaxe),
+    (id: "gold_quartz", name: "Gold Quartz", textures: All("gold_quartz"), hardness: 2.4, tool: Pickaxe),
+
     // --- soil and sediment --------------------------------------------------------------------
     (id: "dirt", name: "Dirt", textures: All("dirt"), hardness: 0.5, tool: Shovel),
     (id: "grass", name: "Grass", textures: TopBottomSide(top: "grass_top", bottom: "dirt", side: "grass_side"), hardness: 0.6, tool: Shovel, drops: Item(item: "dirt", count: 1)),

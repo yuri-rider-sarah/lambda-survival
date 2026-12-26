@@ -10,6 +10,19 @@ use lambda_world::ChunkPos;
 use lambda_world::{Content, WorldShape};
 use std::sync::{Arc, OnceLock};
 
+/// The planet of a world. With `PLANETS` set to a directory, it is kept there and reused, to tune chunk
+/// generation quickly: empty it whenever the simulation changes.
+fn planet(params: GenParams) -> Planet {
+    let Some(dir) = std::env::var_os("PLANETS") else { return Planet::simulate(params).unwrap() };
+    let path = std::path::Path::new(&dir).join(format!("{}.planet", params.seed));
+    if let Ok(bytes) = std::fs::read(&path) {
+        return Planet::decode(&bytes, params.shape).unwrap();
+    }
+    let planet = Planet::simulate(params).unwrap();
+    std::fs::write(path, planet.encode()).unwrap();
+    planet
+}
+
 /// What `measure` finds in each of a few worlds, side by side. (Reports run together share the
 /// worlds' simulation, which takes most of their time.)
 fn in_worlds<T: Send>(measure: impl Fn(GenParams, Arc<Planet>) -> T + Sync) -> Vec<T> {
@@ -18,7 +31,7 @@ fn in_worlds<T: Send>(measure: impl Fn(GenParams, Arc<Planet>) -> T + Sync) -> V
         let measure = &measure;
         let run = |seed: u64, world: &'static OnceLock<Arc<Planet>>| {
             let params = GenParams { seed, shape: WorldShape::new(768, 512).unwrap() };
-            let planet = world.get_or_init(|| Arc::new(Planet::simulate(params).unwrap()));
+            let planet = world.get_or_init(|| Arc::new(planet(params)));
             measure(params, planet.clone())
         };
         let runs: Vec<_> = (1..).zip(&WORLDS).map(|(seed, world)| s.spawn(move || run(seed, world))).collect();
@@ -253,11 +266,13 @@ fn visible_deposits() {
         let (w, h) = (params.shape.circumference_chunks(), params.shape.y_span_chunks());
         let (mut land, mut looked) = (0, 0);
         let mut shown = [0u32; DEPOSITS.len()];
+        let mut entrances = 0u32;
         for (x, y) in (2..h - 2).step_by(STEP).flat_map(|y| (0..w).step_by(STEP).map(move |x| (x, y - h / 2))) {
             looked += 1;
             let exposed = generator.exposed(ChunkPos::new(x, y));
             if exposed.land {
                 land += 1;
+                entrances += !exposed.entrances.is_empty() as u32;
                 for (k, n) in shown.iter_mut().enumerate() {
                     *n += exposed.blocks.iter().any(|e| e.deposit as usize == k) as u32;
                 }
@@ -265,11 +280,161 @@ fn visible_deposits() {
         }
         let time = start.elapsed().as_secs_f64() * 1000.0 / looked as f64;
         println!("world {}: {land} land chunks, {time:.2} ms each: {shown:?}", params.seed);
-        (land, shown)
+        (land, shown, entrances)
     });
     let land: u32 = worlds.iter().map(|w| w.0).sum();
-    for (k, name) in DEPOSITS.iter().enumerate() {
-        let share = worlds.iter().map(|w| w.1[k]).sum::<u32>() as f64 / land as f64;
+    let entrances = worlds.iter().map(|w| w.2).sum::<u32>();
+    let shown = DEPOSITS.iter().enumerate().map(|(k, name)| (*name, worlds.iter().map(|w| w.1[k]).sum::<u32>()));
+    for (name, n) in shown.chain([("cave entrances", entrances)]) {
+        let share = n as f64 / land as f64;
         println!("{name:18} {:5.2} % of land chunks, some {:5.0} blocks apart", 100.0 * share, 32.0 / share.sqrt());
+    }
+}
+
+/// Caves and veins, in blocks of chunks around places on land: how much of the caves can be reached
+/// from the surface, how far apart entrances are, and what ore there is.
+#[test]
+#[ignore = "a report; run with --release --ignored --nocapture"]
+fn caves() {
+    use crate::rock::VEINS;
+    use lambda_world::coords::CHUNK_SIZE;
+    use lambda_world::{BlockState, LocalPos};
+    /// Heights to look at.
+    const BOTTOM: i32 = -320;
+    const TOP: i32 = 450;
+    /// Chunks along the side of an area, and areas in each world.
+    const SIDE: i32 = 16;
+    const AREAS: usize = 2;
+    let content = Content::load_default().unwrap();
+    let blocks = &content.blocks;
+    let worlds = in_worlds(|params, planet| {
+        let generator = Generator::new(params, planet.clone(), blocks).unwrap();
+        let (w, h) = planet.size();
+        let cells = (0..).map(|k: usize| (k * 7919 % w, 40 + k * 104_729 % (h - 80)));
+        let land = cells.filter(|&(x, y)| {
+            let c = planet.cell(x, y);
+            !c.sea && !c.has_lake() && c.elevation > 10.0
+        });
+        let mut lines = Vec::new();
+        for (cx, cy) in land.take(AREAS) {
+            let (x, y) = planet.cell_center(cx, cy);
+            let first = ChunkPos::new((x as i32).div_euclid(CHUNK_SIZE), (y as i32).div_euclid(CHUNK_SIZE));
+            let columns: Vec<_> = (0..SIDE * SIDE)
+                .map(|k| params.shape.canonical_chunk(ChunkPos::new(first.x + k % SIDE, first.y + k / SIDE)))
+                .map(|pos| generator.terrain(pos))
+                .collect();
+            let size = SIDE * CHUNK_SIZE;
+            let get = |x: i32, y: i32, z: i32| {
+                let chunk = &columns[(y / CHUNK_SIZE * SIDE + x / CHUNK_SIZE) as usize];
+                chunk.get(LocalPos::new((x % CHUNK_SIZE) as u8, (y % CHUNK_SIZE) as u8, z))
+            };
+            let height = TOP - BOTTOM;
+            let index = |x: i32, y: i32, z: i32| ((y * size + x) * height + z - BOTTOM) as usize;
+            // 0: not a cave; 1: cave; 2: cave under open sky.
+            let mut state = vec![0u8; (size * size * height) as usize];
+            let mut entrances = Vec::new();
+            let mut ore = [0u32; VEINS.len()];
+            let (mut open, mut deep) = (0u32, 0u32);
+            let (x0, y0) = (first.x * CHUNK_SIZE, first.y * CHUNK_SIZE);
+            let surfaces = generator.surfaces(x0, y0, x0 + size, y0 + size);
+            for (x, y) in (0..size).flat_map(|y| (0..size).map(move |x| (x, y))) {
+                let surface = surfaces.get(x0 + x, y0 + y);
+                let mut sky = true;
+                for z in (BOTTOM..surface.ground.min(TOP)).rev() {
+                    let b = get(x, y, z);
+                    if b == BlockState::AIR {
+                        state[index(x, y, z)] = 1 + sky as u8;
+                        if sky && z == surface.ground - 1 {
+                            entrances.push((x, y, z));
+                        }
+                        open += 1;
+                        deep += (z < 0) as u32;
+                    } else {
+                        sky = false;
+                        let name = &blocks.def_of(b).id;
+                        ore.iter_mut()
+                            .zip(&VEINS)
+                            .for_each(|(n, v)| *n += (name == v.ore || name == v.weathered) as u32);
+                    }
+                }
+            }
+            // The connected pieces: their size, and whether one has an entrance.
+            let mut pieces: Vec<(u32, bool)> = Vec::new();
+            let mut stack = Vec::new();
+            for start in 0..state.len() {
+                if state[start] == 0 {
+                    continue;
+                }
+                let mut piece = (0, false);
+                stack.push(start as i32);
+                while let Some(at) = stack.pop() {
+                    let was = std::mem::take(&mut state[at as usize]);
+                    if was == 0 {
+                        continue;
+                    }
+                    piece.0 += 1;
+                    piece.1 |= was == 2;
+                    let (x, y, z) = (at / height % size, at / height / size, at % height);
+                    let near = [
+                        (x > 0, -height),
+                        (x < size - 1, height),
+                        (y > 0, -height * size),
+                        (y < size - 1, height * size),
+                        (z > 0, -1),
+                        (z < height - 1, 1),
+                    ];
+                    stack.extend(near.iter().filter(|n| n.0 && state[(at + n.1) as usize] != 0).map(|n| at + n.1));
+                }
+                pieces.push(piece);
+            }
+            let reached: u32 = pieces.iter().filter(|p| p.1).map(|p| p.0).sum();
+            let largest = pieces.iter().map(|p| p.0).max().unwrap_or(0);
+            // Entrances nearer than this to one another count as one.
+            let mut apart: Vec<(i32, i32)> = Vec::new();
+            for &(x, y, _) in &entrances {
+                if apart.iter().all(|&(a, b)| (a - x).abs().max((b - y).abs()) > 40) {
+                    apart.push((x, y));
+                }
+            }
+            lines.push((
+                open,
+                deep,
+                reached,
+                largest,
+                apart.len(),
+                ore,
+                (x as i32, y as i32, planet.cell(cx, cy).rock),
+            ));
+        }
+        (params.seed, lines)
+    });
+    let mut total = (0u64, 0u64, 0u64, 0usize, [0u32; VEINS.len()], 0u64);
+    let mut areas = 0;
+    for (seed, lines) in worlds {
+        for (open, deep, reached, largest, entrances, ore, at) in lines {
+            println!(
+                "world {seed} {at:?}: {open} open, {deep} below the sea, {reached} reached, largest piece {largest}, {entrances} entrances, ore {ore:?}"
+            );
+            total.0 += open as u64;
+            total.1 += deep as u64;
+            total.2 += reached as u64;
+            total.3 += entrances;
+            total.5 += largest as u64;
+            total.4.iter_mut().zip(ore).for_each(|(t, n)| *t += n);
+            areas += 1;
+        }
+    }
+    let chunks = (areas * SIDE * SIDE) as f64;
+    let share = |n: u64| 100.0 * n as f64 / total.0.max(1) as f64;
+    println!(
+        "{:.0} blocks open per chunk; {:.0} % below the sea's level; {:.0} % reached from the surface",
+        total.0 as f64 / chunks,
+        share(total.1),
+        share(total.2)
+    );
+    println!("{:.0} % in the largest piece of each area", share(total.5));
+    println!("an entrance per {:.0} blocks square", 32.0 * (chunks / total.3.max(1) as f64).sqrt());
+    for (v, n) in VEINS.iter().zip(total.4) {
+        println!("{:12} {:6.1} blocks per chunk", v.ore, n as f64 / chunks);
     }
 }

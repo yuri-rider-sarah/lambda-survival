@@ -13,14 +13,16 @@ mod info;
 mod render;
 mod section;
 
-use crate::exposed::{self, Filter, Survey};
+use crate::caves::{self, Caves, Depths};
+use crate::exposed::{self, Counts, Filter, Mark};
 use crate::layer::{Layer, Legend};
 use crate::rivers::{self, Segment};
+use crate::survey::{Survey, View};
 use crate::{Loaded, Source, picture};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use info::Place;
 use lambda_worldgen::planet::CELL_SIZE;
-use lambda_worldgen::{Exposure, WorldGenerator};
+use lambda_worldgen::{Exposures, WorldGenerator};
 use render::{Drawer, Request, WorldTextures};
 use section::SectionView;
 use std::sync::Arc;
@@ -44,6 +46,8 @@ const SURVEY_REPAINT: Duration = Duration::from_millis(100);
 /// Radius of a deposit's mark, and from how far the pointer finds it, in points.
 const MARK_RADIUS: f32 = 3.0;
 const MARK_REACH: f32 = 8.0;
+/// From how far the pointer finds a cave, in points.
+const CAVE_REACH: f32 = 4.0;
 /// Colour of the pin marker.
 const PIN_COLOR: Color32 = Color32::from_rgb(255, 60, 40);
 /// Colour of the cross-section's line.
@@ -61,11 +65,20 @@ pub struct StartView {
     pub section: Option<[[f64; 2]; 2]>,
     /// The deposits the exposed layer marks.
     pub deposits: Filter,
+    /// The depths the caves layer shows.
+    pub depths: Depths,
 }
 
 impl Default for StartView {
     fn default() -> Self {
-        StartView { layer: Layer::Elevation, at: None, zoom: None, section: None, deposits: Filter::ALL }
+        StartView {
+            layer: Layer::Elevation,
+            at: None,
+            zoom: None,
+            section: None,
+            deposits: Filter::ALL,
+            depths: Depths::ALL,
+        }
     }
 }
 
@@ -91,6 +104,8 @@ struct App {
     rivers: bool,
     /// The deposits the exposed layer marks.
     deposits: Filter,
+    /// The depths the caves layer shows.
+    depths: Depths,
     /// The centre of the view, in blocks.
     centre: [f64; 2],
     /// Blocks per point.
@@ -125,8 +140,17 @@ struct Map {
     rivers: Vec<Segment>,
     textures: WorldTextures,
     detail: Drawer<Request>,
-    survey: Survey,
+    exposed: Survey<Exposures>,
+    /// How common deposits are in view, as of a version of the survey.
+    counts: (u64, Counts),
+    caves: Survey<Caves>,
+    /// The caves in view, and what the picture is of.
+    caves_shown: Option<(CavesShown, egui::TextureHandle)>,
 }
+
+/// What a picture of the caves is of: the view's corner and size, the scale, the depths, and the
+/// survey's version.
+type CavesShown = ([f64; 2], [usize; 2], f64, Depths, u64);
 
 impl App {
     fn new(ctx: &egui::Context, source: Source, start: StartView) -> Self {
@@ -151,6 +175,7 @@ impl App {
             layer: start.layer,
             rivers: true,
             deposits: start.deposits,
+            depths: start.depths,
             centre: at.unwrap_or_default(),
             start_at_spawn: at.is_none(),
             scale: start.zoom.unwrap_or(CELL_SIZE as f64).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1),
@@ -179,15 +204,19 @@ impl App {
                 self.map_rect = None;
                 self.section =
                     self.start_section.and_then(|[from, to]| SectionView::new(loaded.clone(), ctx, from, to));
+                // (Not for every chunk by itself.)
+                let changed = {
+                    let ctx = ctx.clone();
+                    move || ctx.request_repaint_after(SURVEY_REPAINT)
+                };
                 self.map = Some(Map {
                     rivers: rivers::segments(&loaded.planet),
                     textures: WorldTextures::new(loaded.clone(), ctx.clone()),
                     detail: render::detail(loaded.clone(), ctx),
-                    survey: {
-                        let ctx = ctx.clone();
-                        // (Not for every chunk by itself.)
-                        Survey::new(loaded.clone(), move || ctx.request_repaint_after(SURVEY_REPAINT))
-                    },
+                    exposed: Survey::new(loaded.clone(), changed.clone()),
+                    counts: (0, Counts::default()),
+                    caves: Survey::new(loaded.clone(), changed),
+                    caves_shown: None,
                     loaded,
                 });
             }
@@ -266,10 +295,20 @@ impl App {
         ui.checkbox(&mut self.rivers, "Rivers (R)");
         ui.separator();
         let map = self.map.as_ref().expect("loaded");
-        if self.layer == Layer::Exposed {
-            deposits(ui, &mut self.deposits, &map.survey);
-        } else {
-            legend(ui, self.layer.legend());
+        match self.layer {
+            Layer::Exposed => deposits(ui, &mut self.deposits, &map.counts.1),
+            layer => legend(ui, layer.legend()),
+        }
+        if self.layer == Layer::Caves {
+            cave_depths(ui, &mut self.depths);
+        }
+        let (searched, wanted) = match self.layer {
+            Layer::Exposed => map.exposed.progress,
+            Layer::Caves => map.caves.progress,
+            _ => (0, 0),
+        };
+        if searched < wanted {
+            ui.add(egui::ProgressBar::new(searched as f32 / wanted as f32).text("Searching…"));
         }
         ui.separator();
 
@@ -442,18 +481,50 @@ impl App {
         if self.rivers && picture::draws_rivers(self.layer, self.scale / ctx.pixels_per_point() as f64) {
             draw_rivers(&painter, rect, self.centre, self.scale, &map.rivers, circumference);
         }
-        let view = (self.layer == Layer::Exposed).then(|| {
-            let (nw, se) = (rect.left_top(), rect.right_bottom());
-            let [nw, se] = [nw, se].map(|p| to_world(rect, self.centre, self.scale, p));
-            exposed::View::new(&map.loaded, [nw[0], se[1]], [se[0], nw[1]], self.scale)
-        });
-        map.survey.update(view);
+        let [nw, se] = [rect.left_top(), rect.right_bottom()].map(|p| to_world(rect, self.centre, self.scale, p));
+        let view = View::new(&map.loaded, [nw[0], se[1]], [se[0], nw[1]], self.scale);
+        let caves_view = (self.layer == Layer::Caves).then_some(view);
+        map.caves.update(caves_view);
+        if caves_view.is_some() {
+            let ppp = ctx.pixels_per_point() as f64;
+            let size = [(rect.width() as f64 * ppp) as usize, (rect.height() as f64 * ppp) as usize];
+            let wanted = (nw, size, self.scale / ppp, self.depths, map.caves.version);
+            if map.caves_shown.as_ref().is_none_or(|(shown, _)| *shown != wanted) {
+                let pixels =
+                    caves::picture(&map.loaded, &map.caves.found, view, self.depths, size, nw, self.scale / ppp);
+                let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
+                let texture = ctx.load_texture("caves", image, egui::TextureOptions::NEAREST);
+                map.caves_shown = Some((wanted, texture));
+            }
+            if let Some((_, texture)) = &map.caves_shown {
+                painter.image(texture.id(), rect, uv, Color32::WHITE);
+            }
+            // What lies under the pointer, or a little beside it.
+            if let Some((p, [x, y])) = response.hover_pos().zip(hover) {
+                let reach = (CAVE_REACH as f64 * self.scale) as i32;
+                let (x, y) = (x.floor() as i32, y.floor() as i32);
+                let near = (0..=reach).flat_map(|r| [(0, 0), (r, 0), (-r, 0), (0, r), (0, -r)]);
+                let mut caves = near.map(|(dx, dy)| caves::under(&map.loaded, &map.caves.found, x + dx, y + dy));
+                if let Some(caves) = caves.find(|c| c.iter().any(|c| self.depths.shows(c))) {
+                    let line = |c: &lambda_worldgen::Cave| {
+                        format!("cave z = {} to {}, {} deep", c.floor, c.top, (c.ground - c.top).max(0))
+                    };
+                    let lines: Vec<String> = caves.iter().filter(|c| self.depths.shows(c)).map(line).collect();
+                    tooltip(&painter, p, lines.join("\n"));
+                }
+            }
+        }
+        let view = (self.layer == Layer::Exposed).then_some(view);
+        map.exposed.update(view);
         if let Some(view) = view {
             let blocks = self.scale <= exposed::BLOCK_SCALE;
-            let marks = map.survey.found.marks(&map.loaded, view, blocks, &self.deposits);
-            let at = |e: &Exposure, d: f64| to_screen(rect, self.centre, self.scale, [e.x as f64 + d, e.y as f64 + d]);
+            if map.counts.0 != map.exposed.version {
+                map.counts = (map.exposed.version, Counts::of(&map.loaded, &map.exposed.found, view));
+            }
+            let marks = exposed::all_marks(&map.loaded, &map.exposed.found, view, blocks, &self.deposits);
+            let at = |e: &Mark, d: f64| to_screen(rect, self.centre, self.scale, [e.x as f64 + d, e.y as f64 + d]);
             for e in &marks {
-                let [r, g, b] = exposed::color(e.deposit as usize);
+                let [r, g, b] = exposed::color(e.kind);
                 if blocks {
                     painter.rect_filled(Rect::from_two_pos(at(e, 0.0), at(e, 1.0)), 0.0, Color32::from_rgb(r, g, b));
                 } else {
@@ -463,7 +534,7 @@ impl App {
             }
             // The mark under the pointer: what it is, and clicking pins it exactly.
             let nearest = response.hover_pos().and_then(|p| {
-                let distance = |e: &Exposure| at(e, 0.5).distance(p);
+                let distance = |e: &Mark| at(e, 0.5).distance(p);
                 let near = marks.iter().min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
                 (distance(near) <= MARK_REACH).then_some((p, near))
             });
@@ -474,13 +545,9 @@ impl App {
                     self.pin = Some(Pin { at: place, z: None });
                 }
                 let wet = if e.under_water { ", under water" } else { "" };
-                let text = format!("{} at z = {}{wet}", exposed::name(e.deposit as usize), e.z);
-                let font = egui::FontId::proportional(14.0);
-                let label = painter.layout_no_wrap(text, font, Color32::WHITE);
-                let corner = p + Vec2::new(12.0, -24.0);
-                let around = Rect::from_min_size(corner, label.size()).expand(3.0);
-                painter.rect_filled(around, 3.0, Color32::from_black_alpha(200));
-                painter.galley(corner, label, Color32::WHITE);
+                let height = e.z.map_or(String::new(), |z| format!(" at z = {z}"));
+                let text = format!("{}{height}{wet}", exposed::name(e.kind));
+                tooltip(&painter, p, text);
             }
         }
         if let Some(section) = &self.section {
@@ -572,10 +639,27 @@ fn draw_rivers(
     }
 }
 
+/// Text beside the pointer.
+fn tooltip(painter: &egui::Painter, pointer: Pos2, text: String) {
+    let label = painter.layout_no_wrap(text, egui::FontId::proportional(14.0), Color32::WHITE);
+    let corner = pointer + Vec2::new(12.0, -8.0 - label.size().y);
+    painter.rect_filled(Rect::from_min_size(corner, label.size()).expand(3.0), 3.0, Color32::from_black_alpha(200));
+    painter.galley(corner, label, Color32::WHITE);
+}
+
+/// The caves layer's choice of depths.
+fn cave_depths(ui: &mut egui::Ui, depths: &mut Depths) {
+    ui.weak("Depth under the ground of the highest cave shown. Point at one to see all under it.");
+    let slider = |v, text| egui::Slider::new(v, 0..=caves::DEEPEST).logarithmic(true).text(text);
+    ui.add(slider(&mut depths.0, "from"));
+    ui.add(slider(&mut depths.1, "to"));
+    depths.1 = depths.1.max(depths.0);
+}
+
 /// The exposed layer's legend: which deposits to mark, and how many of the land's chunks in view
 /// show each.
-fn deposits(ui: &mut egui::Ui, filter: &mut Filter, survey: &Survey) {
-    ui.weak("Deposits with a side open to air or water. Point at a mark to see what it is, click to pin it.");
+fn deposits(ui: &mut egui::Ui, filter: &mut Filter, counts: &Counts) {
+    ui.weak("Cave entrances, and deposits with a side open to air or water. Point at a mark to see what it is, click to pin it.");
     ui.horizontal(|ui| {
         if ui.button("All").clicked() {
             *filter = Filter::ALL;
@@ -584,25 +668,19 @@ fn deposits(ui: &mut egui::Ui, filter: &mut Filter, survey: &Survey) {
             *filter = Filter::NONE;
         }
     });
-    let counts = survey.counts();
     egui::Grid::new("deposits").num_columns(3).show(ui, |ui| {
         for (k, on) in filter.0.iter_mut().enumerate() {
             let (r, _) = ui.allocate_exact_size(Vec2::new(18.0, 12.0), Sense::hover());
             let [red, green, blue] = exposed::color(k);
             ui.painter().rect_filled(r, 2.0, Color32::from_rgb(red, green, blue));
             ui.checkbox(on, exposed::name(k));
-            if let Some(c) = counts.filter(|c| c.land > 0) {
-                ui.label(format!("{:.2} % ({})", c.percent(k), c.shown[k]));
+            if counts.land > 0 {
+                ui.label(format!("{:.2} % ({})", counts.percent(k), counts.shown[k]));
             }
             ui.end_row();
         }
     });
-    if let Some(c) = counts {
-        ui.weak(format!("Share of the {} land chunks searched in view that show some.", c.land));
-        if c.searched < c.wanted {
-            ui.add(egui::ProgressBar::new(c.searched as f32 / c.wanted as f32).text("Searching…"));
-        }
-    }
+    ui.weak(format!("Share of the {} land chunks searched in view that show some.", counts.land));
 }
 
 fn legend(ui: &mut egui::Ui, legend: Legend) {
@@ -732,8 +810,7 @@ mod tests {
             StartView { layer: Layer::Exposed, at: Some([4600.0, 1800.0]), zoom: Some(2.0), ..StartView::default() };
         let mut app = App::new(&ctx, source, view);
         let done = |app: &App| {
-            let counts = app.map.as_ref().and_then(|m| m.survey.counts());
-            counts.is_some_and(|c| c.searched == c.wanted)
+            app.map.as_ref().is_some_and(|m| m.exposed.progress.1 > 0 && m.exposed.progress.0 == m.exposed.progress.1)
         };
         while !done(&app) {
             assert!(app.error.is_none(), "{:?}", app.error);
@@ -744,8 +821,8 @@ mod tests {
         let map = app.map.as_ref().unwrap();
         let (min, max) = ([4400.0, 1700.0], [4800.0, 1900.0]);
         let marks = {
-            let view = exposed::View::new(&map.loaded, min, max, 2.0);
-            map.survey.found.marks(&map.loaded, view, false, &Filter::ALL)
+            let view = View::new(&map.loaded, min, max, 2.0);
+            exposed::all_marks(&map.loaded, &map.exposed.found, view, false, &Filter::ALL)
         };
         let mark = marks.first().expect("a deposit in the middle of the view");
         let at = [mark.x as f64 + 0.5, mark.y as f64 + 0.5];
@@ -757,5 +834,22 @@ mod tests {
             frame(&mut app, &ctx, modifiers, events);
         }
         assert_eq!(app.pin.expect("pinned").at, at);
+
+        // The caves layer draws, too, and finds what the generator has.
+        app.layer = Layer::Caves;
+        let done = |app: &App| {
+            let (searched, wanted) = app.map.as_ref().unwrap().caves.progress;
+            wanted > 0 && searched == wanted
+        };
+        while !done(&app) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            frame(&mut app, &ctx, Modifiers::NONE, vec![]);
+        }
+        let map = app.map.as_ref().unwrap();
+        let chunk = lambda_world::ChunkPos::new(4600 / 32, 1800 / 32);
+        for cave in map.loaded.generator.caves(chunk) {
+            assert!(caves::under(&map.loaded, &map.caves.found, cave.x, cave.y).contains(&cave));
+        }
+        assert!(map.caves_shown.is_some());
     }
 }

@@ -3,29 +3,32 @@
 //!
 //! - `layer`: the layers and their colours.
 //! - `picture`: pictures of the map, for the window and for PNGs.
-//! - `exposed`: where deposits show on the surface.
+//! - `survey`: searching the chunks in view for something; `exposed`: where deposits show on the
+//!   surface; `caves`: where caves are.
 //! - `rivers`: rivers as line segments.
 //! - `section`: vertical cross-sections of the generated blocks.
 //! - `gui`: the interactive viewer.
 
+mod caves;
 mod exposed;
 mod gui;
 mod layer;
 mod picture;
 mod rivers;
 mod section;
+mod survey;
 
 use anyhow::{Context, bail};
-use exposed::Found;
 use lambda_save::WorldSave;
 use lambda_world::block::BlockTextures;
 use lambda_world::{BlockRegistry, BlockState, Content, WorldShape};
 use lambda_worldgen::planet::{CELL_SIZE, Planet};
-use lambda_worldgen::{GenParams, Generator};
+use lambda_worldgen::{Exposures, GenParams, Generator};
 use layer::{Layer, layer_names};
 use section::{Section, Strips};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use survey::{Found, View};
 
 /// The heights a cross-section shows by default, in blocks.
 const SECTION_HEIGHTS: [f64; 2] = [-200.0, 300.0];
@@ -33,7 +36,7 @@ const SECTION_HEIGHTS: [f64; 2] = [-200.0, 300.0];
 const USAGE: &str = "usage: lambda_mapview (--world <dir> | --seed <u64> [--shape <circumference>,<span>]) \
 [--out <png> [--layer <name>[,<name>…]] [--scale <blocks per pixel>] [--window <x0>,<y0>,<x1>,<y1>]] \
 [--section <x0>,<y0>,<x1>,<y1> [--heights <z0>,<z1>]] [--probe <x>,<y>]… [--at <x>,<y>] [--zoom <blocks per point>] \
-[--only <deposit>[,<deposit>…]]
+[--only <deposit>[,<deposit>…]] [--depths <from>,<to>]
   Without --out or --probe, opens the interactive viewer (at the spawn, or --at a place, showing
   the first --layer).
   --shape    world size in chunks (default: the default world)
@@ -44,6 +47,7 @@ const USAGE: &str = "usage: lambda_mapview (--world <dir> | --seed <u64> [--shap
              (default --scale: 1 block per pixel)
   --heights  the heights a section's PNG shows (default: -200,300)
   --only     the deposits the `exposed` layer shows, by block name (default: all)
+  --depths   the depths under the ground the `caves` layer shows, in blocks (default: all)
   --probe    print everything about the cell at a position (blocks); repeatable
   layers:    ";
 
@@ -167,6 +171,10 @@ fn parse_args() -> anyhow::Result<Args> {
             "--probe" => probes.push(numbers(&value()?, "--probe")?),
             "--out" => out = Some(PathBuf::from(value()?)),
             "--at" => view.at = Some(numbers(&value()?, "--at")?),
+            "--depths" => {
+                let [from, to] = numbers(&value()?, "--depths")?;
+                view.depths = caves::Depths(from, to);
+            }
             "--only" => view.deposits = value()?.parse()?,
             "--zoom" => view.zoom = Some(value()?.parse().context("--zoom")?),
             "-h" | "--help" => {
@@ -240,14 +248,25 @@ fn main() -> anyhow::Result<()> {
             rivers::draw(&mut pixels, (width, height), [x0, y0, x1, y1], scale, &rivers, circumference);
         }
         if layer == Layer::Exposed {
-            let view = exposed::View::new(&loaded, [x0, y0], [x1, y1], scale);
-            let found = Found::all(&loaded, view);
-            let marks = found.marks(&loaded, view, scale <= exposed::BLOCK_SCALE, &args.view.deposits);
+            let view = View::new(&loaded, [x0, y0], [x1, y1], scale);
+            let found = Found::<Exposures>::all(&loaded, view);
+            let marks = exposed::all_marks(&loaded, &found, view, scale <= exposed::BLOCK_SCALE, &args.view.deposits);
             exposed::draw(&mut pixels, (width, height), [x0, y1], scale, &marks);
-            let counts = found.counts(&loaded, view);
+            let counts = exposed::Counts::of(&loaded, &found, view);
             println!("{} land chunks searched; of them show", counts.land);
             for k in 0..counts.shown.len() {
                 println!("  {:20} {:6} ({:.2} %)", exposed::name(k), counts.shown[k], counts.percent(k));
+            }
+        }
+        if layer == Layer::Caves {
+            let view = View::new(&loaded, [x0, y0], [x1, y1], scale);
+            let found = Found::<caves::Caves>::all(&loaded, view);
+            let size = [width as usize, height as usize];
+            let over = caves::picture(&loaded, &found, view, args.view.depths, size, [x0, y1], scale);
+            for (pixel, over) in pixels.as_chunks_mut::<3>().0.iter_mut().zip(over.as_chunks::<4>().0) {
+                if over[3] > 0 {
+                    pixel.copy_from_slice(&over[..3]);
+                }
             }
         }
         let out = if args.layers.len() == 1 {

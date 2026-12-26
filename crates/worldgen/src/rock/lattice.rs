@@ -2,13 +2,15 @@
 //! it is worked out on a lattice and interpolated; and where a stretch between two lattice
 //! heights is one body of one stone, that is found from its ends.
 
+use super::fissures::{is_near, may_be_near};
 use super::strata::{Body, Distortion, Layered, settled_between};
-use super::{ColumnStrata, GeologyMap, Ground, Strata};
+use super::{ColumnStrata, Fill, Fissured, GeologyMap, Ground, Strata};
 use lambda_world::coords::CHUNK_SIZE;
+use std::borrow::Borrow;
 use std::ops::Range;
 
 /// Spacing of the lattice, in blocks. Divides the chunk size.
-const LATTICE: i32 = 8;
+pub(super) const LATTICE: i32 = 8;
 const _: () = assert!(CHUNK_SIZE % LATTICE == 0);
 /// Lattice points along a chunk's side.
 const SIDE: usize = (CHUNK_SIZE / LATTICE) as usize + 1;
@@ -20,7 +22,8 @@ pub(crate) struct ChunkStrata<'a> {
     lattice: Vec<Distortion>,
     /// Lattice points of a column.
     levels: usize,
-    /// Height of the lowest lattice points.
+    /// The chunk's minimum corner, and the height of the lowest lattice points.
+    corner: (i32, i32),
     bottom: i32,
 }
 
@@ -37,7 +40,7 @@ impl<'a> ChunkStrata<'a> {
                 lattice.extend((0..levels as i32).map(|k| strata.distortion(&upright, (bottom + k * LATTICE) as f64)));
             }
         }
-        ChunkStrata { strata, lattice, levels, bottom }
+        ChunkStrata { strata, lattice, levels, corner: (x0, y0), bottom }
     }
 
     /// Calls `put` with what the ground is like at each height `range` of the column at `(x, y)`
@@ -105,10 +108,66 @@ impl<'a> ChunkStrata<'a> {
     }
 }
 
+impl ChunkStrata<'_> {
+    /// Calls `put` with what faults left in the chunk: at which block (its column from the chunk's
+    /// corner, and height) of those in `range`, and what. `column` gives the fissures and the rock of a
+    /// column that a fault passes near, by its place in the chunk's rows (none: leave it alone).
+    pub fn each_fissure<S: Borrow<ColumnStrata>>(
+        &self,
+        range: Range<i32>,
+        column: impl Fn(usize) -> Option<(Fissured, S)>,
+        mut put: impl FnMut((usize, usize), i32, Fill),
+    ) {
+        let step = LATTICE as usize;
+        let cells = SIDE - 1;
+        let mut columns: Vec<Option<Option<(Fissured, S)>>> = (0..CHUNK_SIZE * CHUNK_SIZE).map(|_| None).collect();
+        for (i, j) in (0..cells).flat_map(|j| (0..cells).map(move |i| (i, j))) {
+            let corners = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| {
+                let start = ((j + dj) * SIDE + i + di) * self.levels;
+                &self.lattice[start..start + self.levels]
+            });
+            for k in 0..self.levels - 1 {
+                let low = self.bottom + k as i32 * LATTICE;
+                let heights = low.max(range.start)..(low + LATTICE).min(range.end);
+                if heights.is_empty() || !may_be_near(corners.iter().flat_map(|c| [c[k], c[k + 1]])) {
+                    continue;
+                }
+                let corner = [self.corner.0 + (i * step) as i32, self.corner.1 + (j * step) as i32, low];
+                let meshes = self.strata.fissures.meshes(corner);
+                for (dx, dy) in (0..step).flat_map(|dy| (0..step).map(move |dx| (dx, dy))) {
+                    let share = |v: usize| v as f64 / step as f64;
+                    let point = |k: usize| {
+                        let row = |a: usize| Distortion::lerp(corners[a][k], corners[a + 1][k], share(dx));
+                        Distortion::lerp(row(0), row(2), share(dy))
+                    };
+                    let (a, b) = (point(k), point(k + 1));
+                    let (x, y) = (i * step + dx, j * step + dy);
+                    let at = y * CHUNK_SIZE as usize + x;
+                    for z in heights.clone() {
+                        let d = Distortion::lerp(a, b, (z - low) as f64 * (1.0 / LATTICE as f64));
+                        if !is_near(d) {
+                            continue;
+                        }
+                        let Some((f, c)) = columns[at].get_or_insert_with(|| column(at)) else { break };
+                        if let Some(fill) = self.strata.fissure(f, (*c).borrow(), z, d, &meshes) {
+                            put((x, y), z, fill);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl Strata {
     /// What the ground is like at one block of a column whose rock is like `c`, as
     /// [`ChunkStrata::each`] has it: its rock, or `loose` sediment.
     pub fn at(&self, map: &GeologyMap, c: &ColumnStrata, (x, y, z): (i32, i32, i32), loose: bool) -> Ground {
+        self.ground(c, z, self.interpolated(map, (x, y, z)), loose)
+    }
+
+    /// The distortion at a block, as a chunk's lattice has it.
+    pub(super) fn interpolated(&self, map: &GeologyMap, (x, y, z): (i32, i32, i32)) -> Distortion {
         let corner = |v: i32| v.div_euclid(LATTICE) * LATTICE;
         let share = |v: i32| v.rem_euclid(LATTICE) as f64 / LATTICE as f64;
         let (x0, y0, z0) = (corner(x), corner(y), corner(z));
@@ -121,7 +180,7 @@ impl Strata {
             let row = |dy: i32| Distortion::lerp(point(0, dy, dz), point(LATTICE, dy, dz), share(x));
             Distortion::lerp(row(0), row(LATTICE), share(y))
         };
-        self.ground(c, z, Distortion::lerp(layer(0), layer(LATTICE), share(z)), loose)
+        Distortion::lerp(layer(0), layer(LATTICE), share(z))
     }
 }
 

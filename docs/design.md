@@ -400,10 +400,9 @@ Generation is a sequence of passes over a column:
      on valley floors); above the treeline frost shatters the rock: turf on gentle ground,
      scree up to its angle of repose (37°); deserts: dunes, then gravel. Under water, sand,
      clay or gravel; sand on beaches and dry shores.
-2. `caves` (planned, see below).
-3. `ores` (planned, see below).
-4. `surface` and `vegetation`.
-5. `structures` (not in milestone 6).
+2. `caves`: fissures and veins along faults; other caves are planned (see below).
+3. `surface` and `vegetation`.
+4. `structures` (not in milestone 6).
 
 Rules:
 
@@ -430,13 +429,44 @@ Rules:
 - Blocks are looked up by name once, up front (a missing block is an error), so adding content
   never changes the output.
 
-### Caves, groundwater and ores (planned, milestone 6d)
+### Caves, groundwater and ores
 
-**Faults** are in the rock already (`rock::strata`); fissure caves and ore veins will follow them.
+**Fissures** (`rock::fissures`, carved by the `caves` pass) follow the faults of the rock model, and the
+**joints** that branch off and cross them. Both are known as distances (`Distortion`), so that the
+rest is a function of position along them:
+
+- **Faults and joints are ragged** at several scales, and joints reach from fault to fault in places,
+  so that caves make networks over the land rather than lines. (A smooth pattern gave perfect arcs and
+  long straight runs.)
+- **Passages** are tall and narrow, along the borders of an irregular 3D pattern of cells where the
+  fault cuts them (`rock::network`): a net whose meshes meet three at a time, no two alike, mostly
+  flat enough to walk. Some borders are closed, which leaves dead ends; fewer are open the deeper, down
+  to z = −300. (Before, passages were copies of a few curves at regular heights: alike, and seldom
+  joined.) They wander to either side of the fault, differently at each depth, and widen into chambers
+  here and there, most where the rock is soft; beds of hard rock stay as ledges.
+- **Shafts** join them in places where a joint crosses the fault.
+- **Entrances** are where a passage meets dry, bare ground in regions that allow it; elsewhere
+  5 blocks of roof stay. They are about 300 blocks apart.
+- **Water** is kept out: within 4 blocks of any, nothing opens from a little below its bed up to its
+  surface (`caves::WATER_MARGIN`).
+- Volcanic rock is younger than the faults, so it has none.
+
+The `caves` report measures how much joins up and can be reached (over 512-block areas; smaller ones cut
+the caves off).
+
+To do next, from playing (before karst):
+
+- **Ore is too concentrated**: most of a walk through a cave passes nothing of interest, then a rich patch.
+  Spread it: smaller, more frequent patches, and some scattered ore between them, for about the same
+  amount in all (`VEINS`: `size`, `above`, `grade`). Measure how far one walks along passages between
+  sights of ore, not only blocks per chunk.
+- **Passages may be too narrow** (`HALF_WIDTH`, `CHAMBERS`, `CHAMBER_WIDTH`): check by walking them.
+
+*The rest of this section is planned, but for the ores marked as done.*
 
 **Caves** are found in every region, in a form that depends on the rock. One network of
 chambers and passages, a function of position in the model (so passes and features can ask
-whether a cave opens somewhere), carved by a pass of its own. (They can't be `Feature`s, which
+whether a cave opens somewhere), carved by the `caves` pass. (They can't be `Feature`s, which
 only write into replaceable blocks and reach less than a chunk.)
 
 | Rock | Caves |
@@ -444,8 +474,8 @@ only write into replaceable blocks and reach less than a chunk.)
 | Limestone, marble | Karst, the largest systems: branching passages descending from inlets to springs in valley sides, chambers, sinkholes, pools |
 | Basalt | Long lava tubes under the flanks of shield volcanoes, with skylights |
 | Volcanic arcs | Old vents and emptied magma chambers |
-| Granite, gneiss, schist | Tall, narrow fissures along faults, chambers where they cross, crystal pockets |
-| Sandstone, slate, quartzite | Fissures with wider chambers and ledges along the beds |
+| Granite, gneiss, schist | Tall, narrow fissures along faults, chambers where they cross (done); crystal pockets |
+| Sandstone, slate, quartzite | Fissures with wider chambers and ledges along the beds (done) |
 
 - Deep faults in the basement, reachable from the caves above, make depth worthwhile anywhere.
 - Entrances are typically 500–1000 blocks apart (to be tuned by playing).
@@ -467,13 +497,14 @@ them. The model gives its height.
   Other caves keep a margin of rock from surface water.
 
 **Ores**: those that form with the rock or gather on the surface are done (coal, salt, banded
-iron, ironstone, bog iron, bauxite, flint, placer gold and tin: see the terrain pass). Still to come:
+iron, ironstone, bog iron, bauxite, flint, placer gold and tin: see the terrain pass), and so are **veins** (`fissures::VEINS`, a
+table that is provisional until milestone 8 decides what progression needs): sheets of quartz a block or
+so thick on either side of a fault, with patches of ore. Hematite and copper ore (with arsenic, which
+makes the earliest kind of bronze without tin) are everywhere; galena (lead, with silver) and
+sphalerite (zinc, for brass) in sediments; gold in the basement; cinnabar (mercury, which gathers
+gold) by volcanoes. Still to come:
 
-- **Common veins** along faults, everywhere, of modest size (a few dozen blocks). Which ores
-  they hold, and how much, is a data table, provisional until milestone 8 decides what
-  progression needs: iron, arsenic-bearing copper (which makes the earliest kind of
-  bronze without tin), lead with silver, zinc (for brass), and, near volcanoes, cinnabar
-  (mercury, which gathers gold).
+
 - **Rich deposits**, each formed as in reality and mostly a rock of its own, so ores need no
   variant per host rock: tin in quartz veins around the roofs of granite domes, in the regions
   whose granite carries it (`Strata::tin`, which placer tin follows too); porphyry copper under
@@ -490,9 +521,10 @@ did real prospectors, each narrowing the search:
 2. **The rivers**: gravel holds what its basin wears down, the richer the nearer the source. Follow
    it upstream until it stops: the source is up the last side valley. (Lakes break the trail.)
 3. **The spot**: what a deposit looks like where it meets the surface. Coal and banded iron show
-   as they are; bog iron seeps out rusty. *Planned with the veins:* a **gossan** over a vein, the
-   rusty cap its sulphides weather to, stained green and blue where there is copper, and loose
-   pieces of it down the slope.
+   as they are; bog iron seeps out rusty. A vein stands out of the soil as white quartz with
+   **gossan**, the rusty cap iron and lead ores weather to, or green malachite where there is
+   copper. As veins and caves follow the same faults, a line of them leads to entrances. *Planned:*
+   loose pieces of it down the slope.
 
 So every rare deposit added needs a clue on each of these scales, and rare things stay rare in
 the open. The `visible_deposits` report has how often each shows on the surface over several
@@ -541,7 +573,7 @@ worlds, and the map viewer's exposed layer shows where.
 `lambda_mapview` shows a world's planet (read straight from `planet.bin`, or simulated from a
 seed) in a window: pick a layer (the surface's blocks, hill-shaded elevation, water, rock,
 plates, sediment, soil,
-placers, exposed deposits, temperature, seasonal swing, precipitation; later the vegetation rules'
+placers, exposed deposits, caves, temperature, seasonal swing, precipitation; later the vegetation rules'
 result), drag and scroll to pan and zoom, see everything about the place under the pointer,
 and pin a place to copy its `--pos` for the game. Rivers are drawn as lines at every zoom.
 The blocks layer shows each column's top block (coloured as its texture, under any water) as
@@ -551,7 +583,8 @@ terrain pass. (Features such as trees aren't shown.) The exposed layer marks whe
 deposits show on the surface, on top or on a side, and gives the share of the land chunks in
 view that show each: the way to judge how easily they are found (flying around isn't). It
 searches whole chunks in the background (`Generator::exposed`), all of them zoomed in, evenly
-spread ones zoomed out. `--section` draws a vertical cross-section of
+spread ones zoomed out. The caves layer shows where caves are, coloured by their depth under the ground,
+of a range of depths to choose; pointing at one lists all under it. `--section` draws a vertical cross-section of
 the complete generated blocks under a line on the map, for checking what is underground;
 Shift+drag on the map draws such a line in the window. With `--out` it writes PNGs instead, and `--probe` prints a cell; both
 double as a visual regression check.
@@ -1438,8 +1471,8 @@ else can predict.
    - ~~6c. Terrain and rivers.~~ Done.
    - 6d. Caves, ores, surface and vegetation, with the blocks they need. In order: ~~cross-section
      view; rock formations; rock from its geological history, with faults, and
-     erosion by the rock exposed; deposits in the strata, sediment and surface~~ (done); fissures
-     and veins along faults; karst; volcanic caves; rich tin and copper; surface and vegetation.
+     erosion by the rock exposed; deposits in the strata, sediment and surface; fissures
+     and veins along faults~~ (done); karst; volcanic caves; rich tin and copper; surface and vegetation.
      (With the last: bogs should look like bogs. Peat soil covers 2.6 % of the land, but lies
      under grass blocks, so hardly any shows; look at its distribution then, too.)
    - 6e. Spawn selection, tuning, and the first compatible version (`OLDEST_COMPATIBLE`).

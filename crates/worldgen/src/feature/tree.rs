@@ -1,6 +1,7 @@
 //! Trees. Placeholder until milestone 6d (species by climate).
 
 use super::{Feature, Plan, Support};
+use crate::caves;
 use crate::generator::Palette;
 use crate::model::{Area, Material};
 use crate::rng::Rng;
@@ -49,6 +50,10 @@ impl Feature for Tree {
         // (Soil is dry ground's: never under water or on a beach.)
         let rooted = column.cover().material == Material::Soil;
         if column.polar || !rooted || column.alpine || h + trunk + 2 >= MAX_Z {
+            return None;
+        }
+        // Not over a cave's entrance, or on a vein that stands out of the soil.
+        if caves::at(area, &column, (ax, ay, h - 1), palette).is_some() {
             return None;
         }
         let shape = area.params().shape;

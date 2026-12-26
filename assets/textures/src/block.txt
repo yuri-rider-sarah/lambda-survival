@@ -998,6 +998,240 @@ texture flint_gravel
   xaaaaaaaaddaafyx
   eeaaabcbaaaaaaad
 
+# Vein quartz: milky white.
+texture quartz
+  a a9a6a3
+  b c6c3c0
+  c d8d6d3
+  d e9e8e6
+  cbbbddccdddcbbdd
+  cbbdddcddddcbbcc
+  bbccddccdccbbabb
+  cccddcbbccbcaabb
+  bcddddccccabbbbb
+  bcdcdcbcdcbcabab
+  bbbccbbcbcbcbcaa
+  aabaaabbccdccbba
+  abbaaaaabcdddccb
+  bbabaacbbbdccbcc
+  cccbbccccbcccbbc
+  ddcbbcccccbbbccd
+  dcccccdddcabcccd
+  dccbdcdccccabbcd
+  dcccdccdcccbbccd
+  ccccdccdcdcbacdc
+
+# Hematite: dark red-grey iron ore in quartz.
+texture hematite
+  a a9a6a3
+  b c6c3c0
+  c d8d6d3
+  d e9e8e6
+  u 4a2a2a
+  v 5e3230
+  w 74403a
+  x 8a5a55
+  cvvuuvvcdddwwxwu
+  wvxwvvvddddxwxvv
+  wwxxwwccdccvwwwv
+  wxxxxxvbccbcwvww
+  wvvwvxucccabbvvw
+  wwvwwwwcdcbcavww
+  wwwvwwvcbcbuuuwv
+  uuvvuabbccuvvwvv
+  abbaaaaubcvwwwxb
+  bbabavvvbuuwwvuc
+  cccvwvvvvwvvubbc
+  vvvvxwvxwuwvuwvv
+  wwwxwxxwuvwvcvvv
+  wvwxwvwvvvuwuvwv
+  dvwwwvudwwvvwwxv
+  ccuwwwvdcdcwxwvv
+
+# Copper ore: brassy and grey sulphides, with arsenic, in quartz.
+texture copper_ore
+  a a9a6a3
+  b c6c3c0
+  c d8d6d3
+  d e9e8e6
+  u 6e6a55
+  v 8a7f4e
+  w b09a45
+  x 4f5660
+  cbbvvxuwwvdcbbdd
+  cbbwxuvwxudcbbcc
+  bbccvvwwwvvwbawb
+  uwcddcxwxvvvvvvb
+  xvdddvwwucavvvbw
+  wudcdcwvduvvwvww
+  vbbccbvvuuvwbvxw
+  wvvwxwxwvvdccvww
+  wwbwxwxwxvdddwww
+  bwwxwwwwxvdcvbww
+  ccuwvvuwxvccvvbc
+  vdcvbuxxwwvbbccd
+  uccccvxvduubccvd
+  vccuvxwuccvabbcd
+  dcvwwvwwvwwubcud
+  cccwwvvvvxvbacdc
+
+# Malachite: copper ore weathered green, with a little blue azurite.
+texture malachite
+  a a9a6a3
+  b c6c3c0
+  c d8d6d3
+  d e9e8e6
+  u 1f6b4c
+  v 2c8a62
+  w 45a878
+  x 2f6f9a
+  wvxwwvvvxwxvwwxw
+  vwxwwdcvwwvvvbvv
+  wwxwvuvwxwcbbabv
+  wvwuvcbwwvvuauuw
+  xxvudwwwcuxbbbww
+  vvuvdvxwdwvcabxv
+  bbbvwvxwxxwcbcvv
+  aabuvvwwxvuccbba
+  abbvuvvvvvwddccb
+  bbabavwxwvwccbcc
+  cvcbbwwwxxvccbbc
+  ddvvbuwvwwxvvvvv
+  ucccwuwvdwxwwwww
+  vccvdvuwuwwvvuvd
+  uuccvccdcwwvbvww
+  vuvvdvcvwvvvvuvv
+
+# Galena: lead ore, in bright grey cubes. It holds silver.
+texture galena
+  a a9a6a3
+  b c6c3c0
+  c d8d6d3
+  d e9e8e6
+  u 4d525c
+  v 6a707c
+  w 8b93a1
+  x b4bcc9
+  cuvuwvccdddcubwd
+  wbuwxwvddddcvbvc
+  bbvuvvvuvvvvvuvv
+  cccxwvwxwwwwwwwb
+  bcuuwxxxwwwwwbbb
+  bcdwwvvxxwvxxbvb
+  bbvxvwxxwwvwwuva
+  aavvwxxxwxvxvxua
+  abvvvvwwxwwxvucb
+  bbavvwxxxwwwwwcc
+  ccvwvwvuvvvwvvvc
+  ddvwwwvcccbbwcvd
+  dccwwvdddcabccud
+  dvvwvvdccccabvvd
+  dcvuwvcdcccbvcvd
+  vcwvwwcdcdcuvcvw
+
+# Sphalerite: zinc ore, brown and resinous.
+texture sphalerite
+  a a9a6a3
+  b c6c3c0
+  c d8d6d3
+  d e9e8e6
+  u 2e211a
+  v 4a3322
+  w 6b4a2a
+  x 94682f
+  xvubwvccddvwwwvv
+  xvvvwucdddvvwwvv
+  wvccwwcvvwcwwvvw
+  wvcdvwvbucwvwvuw
+  wwdddvccccwwbuww
+  wvwuwwbvdwvvvvvv
+  vwbvwxbcuvwcuwxv
+  vvvwxxwvucdwvwxx
+  wvwwwxwavcdwwvwx
+  wxwwwvvbbbdwvvxw
+  wxvbbccccbccvwwv
+  wvcbbcccccuvwuud
+  dcccccdddcuvwccv
+  wccbdcdcccvvwbud
+  vcccucvdcuvbvwvd
+  ccccdvcdcdvwxwwu
+
+# Cinnabar: scarlet mercury ore.
+texture cinnabar
+  a a9a6a3
+  b c6c3c0
+  c d8d6d3
+  d e9e8e6
+  u 7a1518
+  v a51f22
+  w c93a36
+  vwwwwwccdddcvbdd
+  cbwwvvvddddcbucc
+  bbvvwuccduvubvwv
+  cccdvcbbcwvvvuvb
+  bcddvuvccvvwwwvu
+  bcdcvcvudvwvvwwu
+  vbbcvvbcuvwvwvuv
+  vvbaaabvvwvvcbba
+  ubvaaaavwvvddccb
+  vuubaacuwwvvcbcc
+  vwvbbccwvvvvuvbc
+  wvcbbccvwwwvvvvw
+  vvccccdvwwvvuucv
+  vucbdcduuvwvuuvv
+  vuccvucdccvubccu
+  vvvvwvvdcdcbvcdu
+
+# Quartz with threads of gold.
+texture gold_quartz
+  a a9a6a3
+  b c6c3c0
+  c d8d6d3
+  d e9e8e6
+  u a87a1c
+  v e0b030
+  w ffd95a
+  cbvbdvvcdddcubdd
+  cbbddvvddddcbbcc
+  bbccdvwvdvwbbabb
+  cccddcbbccbuaabb
+  bcwvddccccabvbbb
+  bcdcdcbcdcbcabab
+  bbbccbbcbcucbcaa
+  aabaaabbccvccbba
+  avwvauuabcvddccb
+  bbabaacbbbdccbcc
+  cccbbccccbcccbbc
+  ddcbbcccccbbvccd
+  dvvcccdddcabcccd
+  dccbdcdccccabbwv
+  wcccdccdcccbbcvw
+  vcccdccdcdcbacvc
+
+# Gossan: the rusty, porous cap of a weathered vein.
+texture gossan
+  a 3a2218
+  b 6b3a1c
+  c 8f5224
+  d a86c30
+  e c39a4e
+  cdceeddeddccbcdb
+  cbdcbdccedcdbddd
+  ccdcabbbdeeeceed
+  dcdbbbcbcccccedd
+  dcbcdbcdcdbbcddd
+  dcbccbccbbabbbcc
+  cccbdedbaaaabcab
+  cdceeecccaaccbcb
+  ecceeebbbaabddbd
+  ddceecabbcbbccbc
+  abcddcaaaaddbaaa
+  bcbdcbaaabdbcdbb
+  dddbabaaabcdcdbc
+  dbbbbaabbacbcbbc
+  dcbbabccccbbcbbd
+  cccbddcdddbbbccc
+
 texture bedrock
   a 1a1a1c
   b 2c2c30
