@@ -2,7 +2,9 @@
 //!
 //! 1. **Volcanic rock**, above the land it erupted onto: lava flows and ash in layers that
 //!    follow the volcanoes' slopes.
-//! 2. **Granite** that rose into the older rocks, in domes that widen downwards.
+//! 2. **Granite** that rose into the older rocks, in domes that widen downwards. It rose in several
+//!    pulses, so a dome is of related rocks one around the other, from granite to dark gabbro, with pods
+//!    of pegmatite where its last melt gathered.
 //! 3. **Sediments**, in formations some tens of blocks thick of one main stone each, laid down
 //!    in beds with weak partings between some of them; or coal measures, or
 //!    rock salt and gypsum. From place to place a bed passes into the stone laid down at the
@@ -20,7 +22,7 @@
 //! the rock melted in part, into granite. Erosion then decides what shows.
 
 use super::fissures::Fissures;
-use super::pile::{Pile, eruptions, sediments};
+use super::pile::{Layer, Pile, eruptions, sediments};
 use super::{Geology, GeologyMap, Ground, Loose, Stone};
 use crate::GenParams;
 use crate::math::{floor, lerp, smoothstep};
@@ -46,7 +48,7 @@ const THRUST_BEGIN: f64 = 200.0;
 /// and how far they lean (blocks sideways per block of height, along X and Y).
 const FAULT_DROP: f64 = 22.0;
 const FAULT_WAVELENGTH: f64 = 1300.0;
-const FAULT_LEAN: (f64, f64) = (0.3, 0.15);
+pub(super) const FAULT_LEAN: (f64, f64) = (0.3, 0.15);
 /// How ragged faults and joints are: how strong each finer octave of their pattern is, relative to the
 /// one before.
 const FAULT_RAGGEDNESS: f64 = 0.45;
@@ -101,6 +103,16 @@ const IRON_BANDS: f64 = 0.12;
 /// Share of the bands that is schist.
 const SCHIST_BANDS: f64 = 0.1;
 
+/// The pulses in which granite rose: the size of their pattern, across and up (blocks), and how much the
+/// patches in the rock blur the contacts between them. Each rock is where the pattern is above its value,
+/// the darkest (gabbro) below them all.
+const PULSE_WAVELENGTH: f64 = 125.0;
+const PULSE_HEIGHT: f64 = 95.0;
+const PULSE_BLUR: f64 = 0.12;
+const PULSES: [(f64, Stone); 3] = [(0.02, Stone::Granite), (-0.17, Stone::Granodiorite), (-0.32, Stone::Diorite)];
+/// Pods of pegmatite are where the pattern of patches exceeds this. (Chambers are there, too.)
+const PEGMATITE: f64 = 0.33;
+
 /// Granite that carries tin is rare, and in a few regions (as on Earth: Cornwall, the Ore
 /// Mountains, Malaya): the size of the pattern they follow, in blocks, and its values between
 /// which tin sets in.
@@ -121,6 +133,10 @@ const SUPPLY_CONTRAST: f64 = 2.0;
 /// How much the patches shift what stone a layer is made of, and the grade.
 const FACIES_PATCHES: f64 = 0.45;
 const GRADE_PATCHES: f64 = 0.12;
+
+/// Up to this much folding, beds lie nearly flat; and beds at least this thick (blocks) hold over a cave.
+const FLAT_FOLDING: f64 = 0.12;
+const HOLDING_BED: i32 = 5;
 
 /// Loose sediment: what settles goes by the water's energy, which patches vary. Energy where
 /// rivers ran, which is down to the sea's level in the ice ages (blocks); how much it falls per
@@ -146,6 +162,8 @@ pub(super) struct Distortion {
     pub patch: f64,
     /// The basement's banding: each band spans 1.
     band: f64,
+    /// The pattern of the pulses in which granite rose (about −1 to 1).
+    pulse: f64,
     /// Position across the thrust sheets: each spans 1.
     sheet: f64,
     /// Distance from the nearest steep fault, in blocks (near it): positive on the side that
@@ -163,12 +181,22 @@ impl Distortion {
             lowered: lerp(a.lowered, b.lowered, t),
             patch: lerp(a.patch, b.patch, t),
             band: lerp(a.band, b.band, t),
+            pulse: lerp(a.pulse, b.pulse, t),
             sheet: lerp(a.sheet, b.sheet, t),
             fault: lerp(a.fault, b.fault, t),
             opening: lerp(a.opening, b.opening, t),
             joint: lerp(a.joint, b.joint, t),
         }
     }
+}
+
+/// How far above contacts between beds a place is, and which they are (see [`Strata::flat_contacts`]).
+type Contacts = [Option<(f64, i64)>; 2];
+
+/// Which contact there is under a layer, if it is thick enough to hold over a cave.
+#[inline]
+pub(super) fn contact_under(layer: &Layer) -> Option<i64> {
+    (layer.bottom - layer.top >= HOLDING_BED).then_some(layer.bottom as i64)
 }
 
 /// What the distortion shares over a column.
@@ -190,6 +218,8 @@ pub(super) enum Body {
     Basement,
     OceanFloor,
     DeepOceanCrust,
+    /// Under continents.
+    DeepCrust,
 }
 
 /// Where in a layered body a place is. All of it is linear in height and distortion (but at
@@ -248,6 +278,7 @@ pub(crate) struct Strata {
     openings: Noise3,
     pub(super) fissures: Fissures,
     bands: Fbm2,
+    pulses: Noise3,
     granite: Fbm2,
     greenstone: Fbm2,
     tin: Fbm2,
@@ -297,6 +328,11 @@ impl ColumnStrata {
         if d.fault > 0.0 { -0.5 * FAULT_DROP } else { 0.5 * FAULT_DROP }
     }
 
+    /// Whether sediments lie nearly flat here.
+    pub(super) fn has_flat_beds(&self) -> bool {
+        self.geology.folding <= FLAT_FOLDING
+    }
+
     /// Whether no fault of the column passes between `a` and `b`, two ends of a stretch
     /// along which the distortion is linear.
     #[inline]
@@ -340,6 +376,7 @@ impl Strata {
             openings: noise3("openings", OPENING_WAVELENGTH.0, OPENING_WAVELENGTH.1),
             fissures: Fissures::new(params, stream.child("fissures")),
             bands: fbm("bands", BAND_WAVELENGTH, 3),
+            pulses: noise3("pulses", PULSE_WAVELENGTH, PULSE_HEIGHT),
             granite: fbm("granite bands", GRANITE_WAVELENGTH, 2),
             greenstone: fbm("greenstone belts", GREENSTONE_WAVELENGTH, 3),
             tin: fbm("tin", TIN_WAVELENGTH, 2),
@@ -414,6 +451,7 @@ impl Strata {
             lowered,
             patch: 0.7 * self.patches.get(x, y, z) + 0.3 * self.fine_patches.get(x, y, z),
             band: BANDS * self.bands.get(x + BAND_LEAN.0 * z, y + BAND_LEAN.1 * z) + lowered / 25.0,
+            pulse: self.pulses.get(x, y, z),
             sheet,
             fault,
             opening: fault + wander,
@@ -437,7 +475,7 @@ impl Strata {
         }
         let oceanic = g.oceanic + 0.2 * d.patch > 0.5;
         if height + 3.0 * CONTACT_WANDER * d.patch < DEEP_CRUST {
-            return if oceanic { Body::DeepOceanCrust } else { Body::Granite };
+            return if oceanic { Body::DeepOceanCrust } else { Body::DeepCrust };
         }
         if contact - c.dropped(d) < g.granite_roof && !oceanic {
             return Body::Granite;
@@ -460,7 +498,8 @@ impl Strata {
         match body {
             Body::OceanFloor => Stone::Basalt,
             Body::DeepOceanCrust => Stone::Gabbro,
-            Body::Granite => Stone::Granite,
+            Body::DeepCrust => Stone::Granite,
+            Body::Granite => intrusion(d),
             Body::Volcanic | Body::Sediments => self.layered(body, Layered::at(body, c, z, d)),
             Body::Basement => {
                 let u = unit(self.choices.hash2(floor(d.band), 0));
@@ -488,11 +527,43 @@ impl Strata {
         pile.get(at.depth).stone(at.conditions).metamorphosed(at.grade)
     }
 
+    /// The contacts under beds nearest below and above height `z`, where beds lie nearly flat (none:
+    /// they don't): how far above each it is, in blocks, and which it is. A contact is under a bed thick
+    /// enough to hold over a cave.
+    #[inline]
+    pub(super) fn flat_contacts(&self, body: Body, c: &ColumnStrata, z: i32, d: Distortion) -> Option<Contacts> {
+        if body != Body::Sediments || !c.has_flat_beds() {
+            return None;
+        }
+        let depth = Layered::at(body, c, z, d).depth;
+        let bed = self.sediments.get(depth);
+        let over = self.sediments.get(bed.top as f64 - 0.5);
+        Some([bed, over].map(|l| contact_under(l).map(|id| (l.bottom as f64 - depth, id))))
+    }
+
+    /// The layers of sediment that a stretch between two heights of a column passes through, or that lie at
+    /// most `margins` blocks (up and down) from it. (The stretch as [`body`](Self::body) has it,
+    /// unbroken and wholly in sediments.)
+    pub(super) fn beds_between(
+        &self,
+        c: &ColumnStrata,
+        (a, b): ((i32, Distortion), (i32, Distortion)),
+        margins: (f64, f64),
+    ) -> &[Layer] {
+        let [a, b] = [a, b].map(|(z, d)| Layered::at(Body::Sediments, c, z, d).depth);
+        self.sediments.between(a.min(b) - margins.0, a.max(b) + margins.1)
+    }
+
     /// Whether a body that isn't layered is one stone wherever its distortion is between those of
     /// two places in it (if it is the same stone at both).
     #[inline]
     pub(super) fn is_uniform(body: Body, (a, b): (Distortion, Distortion)) -> bool {
-        body != Body::Basement || floor(a.band) == floor(b.band)
+        match body {
+            Body::Basement => floor(a.band) == floor(b.band),
+            // (Pegmatite interrupts pulses, so the same stone at both ends isn't enough.)
+            Body::Granite => a.patch.max(b.patch) <= PEGMATITE || a.patch.min(b.patch) > PEGMATITE,
+            _ => true,
+        }
     }
 
     /// What the ground is like at height `z` of a column distorted by `d`: rock, or loose sediment.
@@ -571,6 +642,16 @@ impl Strata {
             inside,
         })
     }
+}
+
+/// The rock of a granite dome.
+#[inline]
+fn intrusion(d: Distortion) -> Stone {
+    if d.patch > PEGMATITE {
+        return Stone::Pegmatite;
+    }
+    let pulse = d.pulse + PULSE_BLUR * d.patch;
+    PULSES.iter().find(|p| pulse > p.0).map_or(Stone::Gabbro, |p| p.1)
 }
 
 /// The energy of the water that laid down loose sediment at height `z`, its beds' differences

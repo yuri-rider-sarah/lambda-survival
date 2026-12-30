@@ -2,7 +2,7 @@
 //! it is worked out on a lattice and interpolated; and where a stretch between two lattice
 //! heights is one body of one stone, that is found from its ends.
 
-use super::fissures::{is_near, may_be_near};
+use super::fissures::Near;
 use super::strata::{Body, Distortion, Layered, settled_between};
 use super::{ColumnStrata, Fill, Fissured, GeologyMap, Ground, Strata};
 use lambda_world::coords::CHUNK_SIZE;
@@ -129,11 +129,15 @@ impl ChunkStrata<'_> {
             for k in 0..self.levels - 1 {
                 let low = self.bottom + k as i32 * LATTICE;
                 let heights = low.max(range.start)..(low + LATTICE).min(range.end);
-                if heights.is_empty() || !may_be_near(corners.iter().flat_map(|c| [c[k], c[k + 1]])) {
+                if heights.is_empty() {
+                    continue;
+                }
+                let near = Near::between(corners.iter().flat_map(|c| [c[k], c[k + 1]]));
+                if near == Near::Nothing {
                     continue;
                 }
                 let corner = [self.corner.0 + (i * step) as i32, self.corner.1 + (j * step) as i32, low];
-                let meshes = self.strata.fissures.meshes(corner);
+                let meshes = (near == Near::Fault).then(|| self.strata.fissures.meshes(corner));
                 for (dx, dy) in (0..step).flat_map(|dy| (0..step).map(move |dx| (dx, dy))) {
                     let share = |v: usize| v as f64 / step as f64;
                     let point = |k: usize| {
@@ -143,13 +147,15 @@ impl ChunkStrata<'_> {
                     let (a, b) = (point(k), point(k + 1));
                     let (x, y) = (i * step + dx, j * step + dy);
                     let at = y * CHUNK_SIZE as usize + x;
+                    let Some((f, c)) = columns[at].get_or_insert_with(|| column(at)) else { continue };
+                    let c = (*c).borrow();
+                    let sides = self.strata.may_have_sides(f, c, ((low, a), (low + LATTICE, b)));
+                    if !sides && meshes.is_none() {
+                        continue;
+                    }
                     for z in heights.clone() {
                         let d = Distortion::lerp(a, b, (z - low) as f64 * (1.0 / LATTICE as f64));
-                        if !is_near(d) {
-                            continue;
-                        }
-                        let Some((f, c)) = columns[at].get_or_insert_with(|| column(at)) else { break };
-                        if let Some(fill) = self.strata.fissure(f, (*c).borrow(), z, d, &meshes) {
+                        if let Some(fill) = self.strata.fissure(f, c, z, d, (meshes.as_ref(), sides)) {
                             put((x, y), z, fill);
                         }
                     }

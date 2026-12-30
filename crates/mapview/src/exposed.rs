@@ -56,6 +56,7 @@ const KINDS: [(&str, &str, [u8; 3]); COUNT] = [
     ("cinnabar", "cinnabar", [255, 0, 80]),
     ("gold_quartz", "gold quartz", [255, 200, 90]),
     ("quartz", "quartz", [225, 225, 245]),
+    ("amethyst", "amethyst", [170, 90, 230]),
 ];
 
 /// The name of a kind.

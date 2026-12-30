@@ -1023,10 +1023,10 @@ texture quartz
 
 # Hematite: dark red-grey iron ore in quartz.
 texture hematite
-  a a9a6a3
-  b c6c3c0
-  c d8d6d3
-  d e9e8e6
+  a 35211f
+  b 3f2725
+  c 4a2d2a
+  d 553330
   u 4a2a2a
   v 5e3230
   w 74403a
@@ -1048,15 +1048,115 @@ texture hematite
   dvwwwvudwwvvwwxv
   ccuwwwvdcdcwxwvv
 
-# Copper ore: brassy and grey sulphides, with arsenic, in quartz.
+# Granodiorite: granite's paler, greyer neighbour, with more dark mica.
+texture granodiorite
+  a 4a4a4a
+  b 8b8983
+  c 979590
+  d a3a19b
+  e bdbab3
+  bccccbbdcedcacca
+  cdcddbdccbdcdddd
+  cdcedbbedccccccc
+  addddadbddecebdc
+  cbadbdcbaddbcbdc
+  edcdcbabbccbbdcd
+  deacccccaccdaaec
+  ebccbccbcaecddbb
+  ddccecccccccdbad
+  cbabbcdeccdadbca
+  dcbbcbddbcdadabc
+  deccecdbbdddcddb
+  ddccccbeecdbdddd
+  acbabccccdaccacd
+  cbcdbadddbcdbccc
+  ccabbbbbddbcaccc
+
+# Diorite: black hornblende and white feldspar, half and half.
+texture diorite
+  a 3f4244
+  b 5a5d5e
+  c 686b6b
+  d 777a79
+  e 9c9e9a
+  bbabbcdddbcaabbd
+  addaccadabecebcb
+  dacbdcadccecbeeb
+  bcaccedbcbcacdcc
+  debedcecbabdddde
+  bbddcdcabacbadcb
+  ebdebedabbbbcbac
+  bdbedcdcbcbebadc
+  ebbbbebbacdcdcee
+  cbbdddecdadccebd
+  dedacbdbdcbaccda
+  bbdadbdedcebcada
+  acbbcaaebcecbdab
+  caecbcdbbcdccddb
+  abbdcdbdebcceddb
+  cacdcaadcdeccced
+
+# Pegmatite: granite's last melt, in crystals as long as an arm: pink feldspar, quartz, mica.
+texture pegmatite
+  a 564b47
+  m 6b5f59
+  b 9a7468
+  c ad8273
+  d bb9182
+  g a39a93
+  h b5ada6
+  bccmbccdcdcgggma
+  dcbmmbddccchhgbd
+  dbcammbcddbccdbd
+  bddbmmbdddbdcdbb
+  cbbcaaacdcbccbdd
+  cdcbmmmmbcccbccd
+  dccbbmmahbcdbccd
+  dddccbmghgbgbccb
+  ccccccbhhhhgbccb
+  ccccdchhgmghbbgh
+  bbcccghggmmgghhg
+  dcamahgggaggghhb
+  dbmmmcccchhghgbd
+  dammmdccchhghhgc
+  mmmmmbcddbghhgmm
+  mammccccdcchghmm
+
+# Amethyst: crystals in hollows of old rock, violet from a little iron.
+texture amethyst
+  a 3b2558
+  b 553a7d
+  c 7a57a8
+  d a181cc
+  e d3bdf0
+  baaaababadaabbab
+  bbadaabaedcbaaaa
+  abedcaaeedcbabaa
+  aaedcabeedcbaaaa
+  abedcbaeedcbadaa
+  aaedcaaeedcbedca
+  baedcadeedcbedca
+  abedcedcddcbedca
+  aaddcedcddcbedcb
+  abddcedcddcdedca
+  adaaaedcabedcdca
+  edbaaedcbaedcdcd
+  bdbabedcaaedcaed
+  bdbabddcaaedcaed
+  bdbaaddcbbddcbed
+  bdbabaaaaaddcbdd
+
+# Ores are ore all over, so that they stand out of any rock (but gold, which is threads in quartz).
+
+# Copper ore: brassy and grey sulphides, with arsenic.
 texture copper_ore
-  a a9a6a3
-  b c6c3c0
-  c d8d6d3
-  d e9e8e6
+  a 3f3d35
+  b 4b483c
+  c 575242
+  d 635c47
   u 6e6a55
   v 8a7f4e
-  w b09a45
+  w c9a83e
   x 4f5660
   cbbvvxuwwvdcbbdd
   cbbwxuvwxudcbbcc
@@ -1077,10 +1177,10 @@ texture copper_ore
 
 # Malachite: copper ore weathered green, with a little blue azurite.
 texture malachite
-  a a9a6a3
-  b c6c3c0
-  c d8d6d3
-  d e9e8e6
+  a 17503a
+  b 1b5c42
+  c 226a4d
+  d 297858
   u 1f6b4c
   v 2c8a62
   w 45a878
@@ -1104,10 +1204,10 @@ texture malachite
 
 # Galena: lead ore, in bright grey cubes. It holds silver.
 texture galena
-  a a9a6a3
-  b c6c3c0
-  c d8d6d3
-  d e9e8e6
+  a 3a3e47
+  b 42464f
+  c 4b505a
+  d 565c67
   u 4d525c
   v 6a707c
   w 8b93a1
@@ -1131,10 +1231,10 @@ texture galena
 
 # Sphalerite: zinc ore, brown and resinous.
 texture sphalerite
-  a a9a6a3
-  b c6c3c0
-  c d8d6d3
-  d e9e8e6
+  a 241a15
+  b 2d2019
+  c 38281d
+  d 443122
   u 2e211a
   v 4a3322
   w 6b4a2a
@@ -1158,10 +1258,10 @@ texture sphalerite
 
 # Cinnabar: scarlet mercury ore.
 texture cinnabar
-  a a9a6a3
-  b c6c3c0
-  c d8d6d3
-  d e9e8e6
+  a 5a1013
+  b 661417
+  c 74191c
+  d 821e21
   u 7a1518
   v a51f22
   w c93a36

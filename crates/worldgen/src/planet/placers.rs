@@ -81,7 +81,7 @@ pub(super) fn simulate(grid: &Grid, input: &PlacerInput) -> Placers {
         let (x, y) = grid.center(i);
         let stone = input.strata.exposed(input.geology, (x, y, input.bedrock[i] as f64 - 0.5));
         let rock = input.erosion[i].max(0.0);
-        let tin = if stone == Stone::Granite { input.strata.tin(x, y) as f32 } else { 0.0 };
+        let tin = if stone.is_granitic() { input.strata.tin(x, y) as f32 } else { 0.0 };
         Load { rock, gold: rock * gold(stone), tin: rock * tin, flint: rock * flint(stone) }
     });
     // A delta's distributaries carry what their river does where they leave it, which is known

@@ -3,7 +3,7 @@
 //! - `geology`: what the crust is built of, as quantities over the planet that vary smoothly.
 //! - `pile`: the piles of layers that sediments and eruptions laid down.
 //! - `strata`: the rock at a place, from both; `lattice`: the same for a chunk, quickly.
-//! - `fissures`: the caves and veins along its faults; `network`: how passages branch.
+//! - `fissures`: the caves and ore along its faults.
 //!
 //! The planet's erosion asks it what rock it cuts into, and chunk generation what blocks to
 //! put.
@@ -11,11 +11,10 @@
 mod fissures;
 mod geology;
 mod lattice;
-mod network;
 mod pile;
 mod strata;
 
-pub(crate) use fissures::{Fill, Fissured, Surface, VEINS};
+pub(crate) use fissures::{Fill, Fissured, MINERALS, Surface};
 pub(crate) use geology::{Geology, GeologyMap, Structure, between};
 pub(crate) use lattice::ChunkStrata;
 pub(crate) use strata::{Bedding, ColumnStrata, DEEP_CRUST_TOP, Strata};
@@ -24,6 +23,11 @@ pub(crate) use strata::{Bedding, ColumnStrata, DEEP_CRUST_TOP, Strata};
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Stone {
     Granite,
+    /// Granite with less quartz and more dark minerals; and with hardly any quartz.
+    Granodiorite,
+    Diorite,
+    /// The last of granite's melt, full of water, which grew great crystals.
+    Pegmatite,
     /// Basalt's magma, cooled slowly underground.
     Gabbro,
     Basalt,
@@ -70,8 +74,11 @@ const GNEISS_GRADE: f64 = 1.3;
 
 impl Stone {
     /// Every stone, in the order of their values.
-    pub const ALL: [Stone; 24] = [
+    pub const ALL: [Stone; 27] = [
         Stone::Granite,
+        Stone::Granodiorite,
+        Stone::Diorite,
+        Stone::Pegmatite,
         Stone::Gabbro,
         Stone::Basalt,
         Stone::Andesite,
@@ -101,6 +108,9 @@ impl Stone {
     pub fn block(self) -> &'static str {
         match self {
             Stone::Granite => "granite",
+            Stone::Granodiorite => "granodiorite",
+            Stone::Diorite => "diorite",
+            Stone::Pegmatite => "pegmatite",
             Stone::Gabbro => "gabbro",
             Stone::Basalt => "basalt",
             Stone::Andesite => "andesite",
@@ -133,13 +143,30 @@ impl Stone {
         !matches!(self, Shale | Slate | Schist | Tuff | Coal | Fireclay | RockSalt | Gypsum)
     }
 
+    /// Whether it is one of the rocks of a granite dome, which carries its tin in veins through all of them.
+    /// (Gabbro aside, which is elsewhere, too.)
+    pub fn is_granitic(self) -> bool {
+        matches!(self, Stone::Granite | Stone::Granodiorite | Stone::Diorite | Stone::Pegmatite)
+    }
+
+    /// Whether pockets of ore form in it. (The others are beds only a few blocks thick, or let no hot
+    /// water through.)
+    pub fn holds_ore(self) -> bool {
+        use Stone::*;
+        !matches!(
+            self,
+            Coal | Fireclay | RockSalt | Gypsum | Obsidian | Ironstone | BandedIron | Andesite | Rhyolite | Tuff
+        )
+    }
+
     /// How easily rivers wear it down, relative to an average rock (the stream-power law's
     /// erodibility varies more than tenfold between rocks on Earth): massive crystalline rock
     /// resists, mudstone and ash give way.
     pub fn erodibility(self) -> f64 {
         match self {
             Stone::Quartzite | Stone::BandedIron => 0.4,
-            Stone::Granite | Stone::Gabbro | Stone::Gneiss => 0.5,
+            Stone::Granite | Stone::Granodiorite | Stone::Diorite | Stone::Pegmatite => 0.5,
+            Stone::Gabbro | Stone::Gneiss => 0.5,
             Stone::Basalt | Stone::Rhyolite | Stone::Obsidian | Stone::Greenstone => 0.6,
             Stone::Andesite => 0.7,
             Stone::Marble | Stone::Limestone | Stone::FlintyLimestone | Stone::Schist => 0.9,
@@ -153,7 +180,8 @@ impl Stone {
     /// for granite).
     pub fn critical_slope(self) -> f64 {
         match self {
-            Stone::Quartzite | Stone::BandedIron | Stone::Granite | Stone::Gabbro | Stone::Gneiss => 1.1,
+            Stone::Granite | Stone::Granodiorite | Stone::Diorite | Stone::Pegmatite => 1.1,
+            Stone::Quartzite | Stone::BandedIron | Stone::Gabbro | Stone::Gneiss => 1.1,
             Stone::Basalt | Stone::Rhyolite | Stone::Obsidian | Stone::Greenstone | Stone::Andesite => 1.0,
             Stone::Marble | Stone::Limestone | Stone::FlintyLimestone => 0.95,
             Stone::Sandstone | Stone::Conglomerate | Stone::Schist | Stone::Ironstone => 0.85,

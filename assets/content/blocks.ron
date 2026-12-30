@@ -11,6 +11,9 @@
 
     // --- rock ---------------------------------------------------------------------------------
     (id: "granite", name: "Granite", textures: All("granite"), hardness: 2.0, tool: Pickaxe),
+    (id: "granodiorite", name: "Granodiorite", textures: All("granodiorite"), hardness: 2.0, tool: Pickaxe),
+    (id: "diorite", name: "Diorite", textures: All("diorite"), hardness: 2.1, tool: Pickaxe),
+    (id: "pegmatite", name: "Pegmatite", textures: All("pegmatite"), hardness: 1.8, tool: Pickaxe),
     (id: "limestone", name: "Limestone", textures: All("limestone"), hardness: 1.2, tool: Pickaxe),
     (id: "sandstone", name: "Sandstone", textures: TopBottomSide(top: "sandstone_top", bottom: "sandstone_top", side: "sandstone"), hardness: 1.0, tool: Pickaxe),
     (id: "basalt", name: "Basalt", textures: Column(end: "basalt_top", side: "basalt"), hardness: 2.2, tool: Pickaxe),
@@ -40,6 +43,7 @@
 
     // --- veins --------------------------------------------------------------------------------
     (id: "quartz", name: "Quartz", textures: All("quartz"), hardness: 2.4, tool: Pickaxe),
+    (id: "amethyst", name: "Amethyst", textures: All("amethyst"), hardness: 1.8, tool: Pickaxe),
     (id: "gossan", name: "Gossan", textures: All("gossan"), hardness: 1.2, tool: Pickaxe),
     (id: "hematite", name: "Hematite", textures: All("hematite"), hardness: 2.0, tool: Pickaxe),
     (id: "copper_ore", name: "Copper Ore", textures: All("copper_ore"), hardness: 1.8, tool: Pickaxe),

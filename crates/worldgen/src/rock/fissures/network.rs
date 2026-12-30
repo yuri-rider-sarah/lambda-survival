@@ -2,10 +2,13 @@
 //! cell is what is nearest to one of many scattered seeds). Where a surface such as a fault cuts
 //! them, the borders make a net of meshes that meet three at a time, no two alike. Some borders are
 //! closed, which leaves dead ends.
+//!
+//! [`Plan`] is the same on the flat, for passages that follow a level surface.
 
-use super::strata::unit;
 use crate::math::floor;
+use crate::noise::Noise2;
 use crate::rng::{Stream, mix};
+use crate::rock::strata::unit;
 use lambda_world::WorldShape;
 
 /// Size of the cells, across and up, in blocks. (Flat, so that most borders can be walked along.)
@@ -20,6 +23,9 @@ const OPEN_FLAT: f64 = 0.8;
 const OPEN_UPRIGHT: f64 = 0.35;
 /// Fewer are open from the first height down, and none below the second (blocks).
 const THINNING: (f64, f64) = (-120.0, -300.0);
+/// How far the borders of a [`Plan`] wander from straight lines, and over what distance, in cells.
+const WANDER: f64 = 0.42;
+const WANDER_WAVELENGTH: f64 = 0.9;
 /// The steepest border along which height is still measured upright (the sine of its angle from
 /// upright).
 const UPRIGHT: f64 = 0.45;
@@ -40,7 +46,7 @@ pub(super) struct Network {
 }
 
 /// The network near a small box.
-pub(super) struct Meshes<'a> {
+pub(in crate::rock) struct Meshes<'a> {
     network: &'a Network,
     seeds: Vec<Seed>,
 }
@@ -75,8 +81,7 @@ impl Network {
 
     /// Whether the border between two seeds' cells is open. `flat` is how flat it is (0–1).
     fn is_open(&self, a: &Seed, b: &Seed, flat: f64) -> bool {
-        let height = 0.5 * (a.at[2] + b.at[2]) / STRETCH;
-        let depth = ((height - THINNING.1) / (THINNING.0 - THINNING.1)).clamp(0.0, 1.0);
+        let depth = open_at(0.5 * (a.at[2] + b.at[2]) / STRETCH);
         let share = OPEN_UPRIGHT + (OPEN_FLAT - OPEN_UPRIGHT) * flat;
         // (The same from both sides.)
         unit(mix(a.id ^ b.id)) < share * depth
@@ -107,6 +112,61 @@ impl Meshes<'_> {
                 at(if slope[2] >= 0.0 { distance } else { -distance });
             }
         }
+    }
+}
+
+/// The share of caves that is left at a height, of those there are near the ground.
+pub(super) fn open_at(height: f64) -> f64 {
+    ((height - THINNING.1) / (THINNING.0 - THINNING.1)).clamp(0.0, 1.0)
+}
+
+/// A network on level surfaces, another on each.
+pub(super) struct Plan {
+    stream: Stream,
+    /// Cells around the world, and their size, which fits a whole number of them.
+    around: i64,
+    cell: f64,
+    /// Share of the borders that are open.
+    open: f64,
+    wander: [Noise2; 2],
+}
+
+impl Plan {
+    /// Of cells about `size` blocks across.
+    pub fn new(stream: Stream, shape: WorldShape, size: f64, open: f64) -> Self {
+        let circumference = shape.circumference_blocks() as f64;
+        let around = (circumference / size).round().max(3.0);
+        let cell = circumference / around;
+        let wander =
+            ["wander x", "wander y"].map(|name| Noise2::new(stream.child(name), shape, WANDER_WAVELENGTH * cell));
+        Plan { stream, around: around as i64, cell, open, wander }
+    }
+
+    /// How far a place is from the nearest open border on surface `level`, in blocks (infinite: there
+    /// is none around its cell).
+    pub fn distance(&self, x: f64, y: f64, level: i64) -> f64 {
+        // (Every level wanders alike, but passes elsewhere.)
+        let [x, y] =
+            [(x, &self.wander[0]), (y, &self.wander[1])].map(|(v, wander)| v + WANDER * self.cell * wander.get(x, y));
+        let cell = [x, y].map(|v| floor(v / self.cell));
+        let seeds: [(u64, [f64; 2], f64); 9] = std::array::from_fn(|k| {
+            let c = [cell[0] + k as i64 % 3 - 1, cell[1] + k as i64 / 3 - 1];
+            let id = self.stream.hash3(c[0].rem_euclid(self.around), c[1], level);
+            let place = |axis: u64| 0.5 + SCATTER * (unit(mix(id ^ axis)) - 0.5);
+            let at = [(c[0] as f64 + place(1)) * self.cell, (c[1] as f64 + place(2)) * self.cell];
+            let (dx, dy) = (at[0] - x, at[1] - y);
+            (id, at, dx * dx + dy * dy)
+        });
+        let nearest = (1..9).fold(0, |n, k| if seeds[k].2 < seeds[n].2 { k } else { n });
+        let a = seeds[nearest];
+        let mut least = f64::INFINITY;
+        for (k, b) in seeds.iter().enumerate() {
+            if k != nearest && unit(mix(a.0 ^ b.0)) < self.open {
+                let (dx, dy) = (a.1[0] - b.1[0], a.1[1] - b.1[1]);
+                least = least.min(0.5 * (b.2 - a.2) / libm::sqrt(dx * dx + dy * dy));
+            }
+        }
+        least
     }
 }
 
@@ -145,5 +205,24 @@ mod tests {
         assert!(near > 300, "{near}");
         // (Where a closed border lies between, one can end.)
         assert!(jumps * 50 < near, "{jumps} of {near}");
+    }
+
+    #[test]
+    fn plans_wrap_and_differ_by_level() {
+        let shape = WorldShape::new(64, 32).unwrap();
+        let plan = Plan::new(Stream::new(1, "plan"), shape, 38.0, 0.8);
+        let c = shape.circumference_blocks() as f64;
+        let mut open = [0; 2];
+        for k in 0..2000 {
+            let (x, y) = (k as f64 * 1.5 % c, k as f64 * 0.5);
+            // (To the west of the seam, a place is as it is a whole turn on.)
+            assert!(
+                (plan.distance(x, y, 3) - plan.distance(x + c, y, 3)).abs() < 1e-6
+                    || plan.distance(x, y, 3) == f64::INFINITY
+            );
+            let [a, b] = [3, 4].map(|level| plan.distance(x, y, level) < 2.0);
+            open = [open[0] + a as u32, open[1] + (a != b) as u32];
+        }
+        assert!(open[0] > 100 && open[1] > 100, "{open:?}");
     }
 }

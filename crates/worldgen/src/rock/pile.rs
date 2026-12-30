@@ -30,6 +30,11 @@ impl Layer {
         self.stones[(conditions > self.change) as usize]
     }
 
+    /// Whether it is of a stone anywhere.
+    pub fn may_be(&self, stone: Stone) -> bool {
+        self.stones.contains(&stone)
+    }
+
     /// Whether it stands as a cliff there.
     pub fn holds_cliff(&self, conditions: f64) -> bool {
         self.cliffs[(conditions > self.change) as usize]
@@ -76,6 +81,13 @@ impl Pile {
             at.extend(std::iter::repeat_n(k as u16, (l.bottom - l.top.max(Self::TOP)) as usize));
         }
         Pile { layers, at }
+    }
+
+    /// The layers from one depth down to another.
+    pub fn between(&self, from: f64, to: f64) -> &[Layer] {
+        let at =
+            |depth: f64| self.at[(floor(depth) as i32 - Self::TOP).clamp(0, Self::BOTTOM - Self::TOP - 1) as usize];
+        &self.layers[at(from) as usize..=at(to) as usize]
     }
 
     #[inline]

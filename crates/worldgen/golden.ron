@@ -64,4 +64,9 @@
     (version: 16, terrain: 0x1c02a32805df85d8, full: 0x0c19aeff41708f24),
     // Faults ragged at several scales, and passages in a branching network.
     (version: 17, terrain: 0x0c0e0da04b00947a, full: 0x7e2f111ce76d0420),
+    // Side passages along bedding and level joints, mazes in gypsum, rubble and hollows with crystals; ore
+    // in pockets by passages and in deep lodes, each drawn in the rock it lies in.
+    (version: 18, terrain: 0x3b489a0a8e427ab7, full: 0xfc66a0b666925251),
+    // Rough walls in caves; granite domes of several rocks, with pegmatite (planet: tin from them all).
+    (version: 19, terrain: 0x827cca1aad1a4511, full: 0x97da4fed8d1eb4db),
 ]

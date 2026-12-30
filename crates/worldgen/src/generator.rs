@@ -4,7 +4,7 @@ use crate::caves::{self, Cave};
 use crate::feature::{self, Placer, Support};
 use crate::model::{Area, Model, Water};
 use crate::planet::{CELL_SIZE, Planet};
-use crate::rock::{Fill, Stone, VEINS};
+use crate::rock::{Fill, MINERALS, Stone};
 use crate::terrain::{self, Exposures};
 use crate::{GENERATOR_VERSION, GenParams, NoPlayerBlocks, PlayerBlocks, WorldGenerator};
 use lambda_world::{BlockPos, BlockRegistry, BlockState, ChunkColumn, ChunkPos};
@@ -24,7 +24,7 @@ pub enum GeneratorError {
 }
 
 /// The blocks of ores and other deposits, for tools that look for them.
-pub const DEPOSITS: [&str; 23] = [
+pub const DEPOSITS: [&str; 24] = [
     "coal",
     "ironstone",
     "banded_iron",
@@ -48,6 +48,7 @@ pub const DEPOSITS: [&str; 23] = [
     "cinnabar",
     "gold_quartz",
     "quartz",
+    "amethyst",
 ];
 
 /// The surface of a block column.
@@ -105,14 +106,15 @@ pub(crate) struct Palette {
     pub oak_leaves: BlockState,
     pub weathered_basalt: BlockState,
     pub quartz: BlockState,
-    /// The ore of each of [`VEINS`], and what is left of it near the ground.
-    veins: [(BlockState, BlockState); VEINS.len()],
+    pub amethyst: BlockState,
+    /// The ore of each of [`MINERALS`], and what is left of it near the ground.
+    minerals: [(BlockState, BlockState); MINERALS.len()],
     /// Indexed by [`Stone`].
     stones: [BlockState; Stone::ALL.len()],
     /// Indexed by state.
     replaceable: Vec<bool>,
-    /// The states of [`DEPOSITS`].
-    deposits: [BlockState; DEPOSITS.len()],
+    /// The place in [`DEPOSITS`] of each state's block, indexed by state.
+    deposits: Vec<Option<u8>>,
 }
 
 impl Palette {
@@ -121,13 +123,15 @@ impl Palette {
             let id = blocks.type_by_name(name).ok_or_else(|| GeneratorError::MissingBlock(name.to_owned()))?;
             Ok(blocks.block_type(id).default_state())
         };
-        let mut deposits = [BlockState::AIR; DEPOSITS.len()];
-        for (state, name) in deposits.iter_mut().zip(DEPOSITS) {
-            *state = s(name)?;
+        let mut deposits = vec![None; blocks.state_count()];
+        for (k, name) in DEPOSITS.iter().enumerate() {
+            for state in blocks.block_type(blocks.type_of(s(name)?)).states() {
+                deposits[state.index()] = Some(k as u8);
+            }
         }
-        let mut veins = [(BlockState::AIR, BlockState::AIR); VEINS.len()];
-        for (blocks, vein) in veins.iter_mut().zip(&VEINS) {
-            *blocks = (s(vein.ore)?, s(vein.weathered)?);
+        let mut minerals = [(BlockState::AIR, BlockState::AIR); MINERALS.len()];
+        for (blocks, mineral) in minerals.iter_mut().zip(&MINERALS) {
+            *blocks = (s(mineral.ore)?, s(mineral.weathered)?);
         }
         let log = s("oak_log")?;
         let mut stones = [BlockState::AIR; Stone::ALL.len()];
@@ -155,7 +159,8 @@ impl Palette {
             oak_leaves: s("oak_leaves")?,
             weathered_basalt: s("weathered_basalt")?,
             quartz: s("quartz")?,
-            veins,
+            amethyst: s("amethyst")?,
+            minerals,
             stones,
             deposits,
             replaceable: (0..blocks.state_count())
@@ -168,8 +173,9 @@ impl Palette {
         match fill {
             Fill::Open => BlockState::AIR,
             Fill::Quartz => self.quartz,
-            Fill::Ore(k) => self.veins[k].0,
-            Fill::Weathered(k) => self.veins[k].1,
+            Fill::Crystal => self.amethyst,
+            Fill::Ore { mineral, weathered: false } => self.minerals[mineral].0,
+            Fill::Ore { mineral, weathered: true } => self.minerals[mineral].1,
         }
     }
 
@@ -185,7 +191,7 @@ impl Palette {
 
     /// The deposit a block is of, as its place in [`DEPOSITS`].
     pub fn deposit(&self, state: BlockState) -> Option<u8> {
-        self.deposits.iter().position(|&d| d == state).map(|k| k as u8)
+        self.deposits[state.index()]
     }
 
     pub fn is_replaceable(&self, state: BlockState) -> bool {

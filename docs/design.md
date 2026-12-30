@@ -15,6 +15,8 @@ Pillars:
   - *Mechanical power* (shafts, gears, belts, water wheels, windmills) drives machines.
   - *Signals* (redstone-like logic) carry information, and must work over arbitrary distances
     (telegraph lines).
+  - *Power is a resource* (from steam and electricity on): everything that does work draws power, which
+    has to be generated somewhere, so that growing means building out what supplies it.
   - No full automation: mining and building stay manual. Machines process; players haul.
 - **Exploration and multiple bases.** Resources depend on region. Geology determines ores, and
   climate determines plants and materials. What progression needs is found in modest amounts in
@@ -439,11 +441,22 @@ rest is a function of position along them:
   so that caves make networks over the land rather than lines. (A smooth pattern gave perfect arcs and
   long straight runs.)
 - **Passages** are tall and narrow, along the borders of an irregular 3D pattern of cells where the
-  fault cuts them (`rock::network`): a net whose meshes meet three at a time, no two alike, mostly
+  fault cuts them (`fissures::network`): a net whose meshes meet three at a time, no two alike, mostly
   flat enough to walk. Some borders are closed, which leaves dead ends; fewer are open the deeper, down
-  to z = −300. (Before, passages were copies of a few curves at regular heights: alike, and seldom
-  joined.) They wander to either side of the fault, differently at each depth, and widen into chambers
-  here and there, most where the rock is soft; beds of hard rock stay as ledges.
+  to z = −300. They wander to either side of the fault, differently at each depth, vary in height, squeeze
+  to about two blocks, and widen into chambers here and there, most where the rock is soft; beds of hard
+  rock stay as ledges.
+- **Side passages** (`fissures::sides`) leave the fault, up to 100 blocks: the fault is a nearly upright
+  sheet, so passages in it fork only up and down. They follow the contacts between beds where those lie
+  nearly flat, and elsewhere level joints, in a net of their own on each. Each is open along the fault,
+  too, which joins it to the main passages (without them, far less of the caves could be reached). They
+  are low, and pinch to a **crawl** here and there, but only where the floor is level: crawlers can't climb
+  steps, so there is always room to jump at one.
+- **Walls and roofs are rough** (`fissures::walls`), in lumps of two sizes, and side passages' walls lean in
+  or out: smooth ones were straight and upright, and looked unnatural. Floors stay smooth, to crawl on.
+- **Mazes** of tight passages in beds of gypsum near a fault, as high as the bed.
+- **Rubble** chokes a passage in places, with gaps between the boulders; and **hollows** lined with quartz
+  and amethyst lie by the fault in granite and the basement.
 - **Shafts** join them in places where a joint crosses the fault.
 - **Entrances** are where a passage meets dry, bare ground in regions that allow it; elsewhere
   5 blocks of roof stay. They are about 300 blocks apart.
@@ -451,16 +464,13 @@ rest is a function of position along them:
   surface (`caves::WATER_MARGIN`).
 - Volcanic rock is younger than the faults, so it has none.
 
+The caves' rock must vary at every depth, too (the `cave_rocks` report has it): 300 blocks down, 64 % of
+it was plain granite. So granite domes are built as real ones are, of several pulses of magma one around
+the other (`strata::PULSES`): granite, granodiorite, diorite and gabbro, with pods of pegmatite.
+
 The `caves` report measures how much joins up and can be reached (over 512-block areas; smaller ones cut
-the caves off).
-
-To do next, from playing (before karst):
-
-- **Ore is too concentrated**: most of a walk through a cave passes nothing of interest, then a rich patch.
-  Spread it: smaller, more frequent patches, and some scattered ore between them, for about the same
-  amount in all (`VEINS`: `size`, `above`, `grade`). Measure how far one walks along passages between
-  sights of ore, not only blocks per chunk.
-- **Passages may be too narrow** (`HALF_WIDTH`, `CHAMBERS`, `CHAMBER_WIDTH`): check by walking them.
+the caves off), and what walking is like: how much is only to crawl, and how far it is to the nearest sight
+of ore (half of all places: 13 blocks; before there were pockets of it, 83).
 
 *The rest of this section is planned, but for the ores marked as done.*
 
@@ -474,9 +484,19 @@ only write into replaceable blocks and reach less than a chunk.)
 | Limestone, marble | Karst, the largest systems: branching passages descending from inlets to springs in valley sides, chambers, sinkholes, pools |
 | Basalt | Long lava tubes under the flanks of shield volcanoes, with skylights |
 | Volcanic arcs | Old vents and emptied magma chambers |
-| Granite, gneiss, schist | Tall, narrow fissures along faults, chambers where they cross (done); crystal pockets |
+| Granite, gneiss, schist | Tall, narrow fissures along faults, chambers where they cross, crystal hollows (done) |
 | Sandstone, slate, quartzite | Fissures with wider chambers and ledges along the beds (done) |
+| Gypsum | Mazes (done) |
+| Sea cliffs | Small caves cut by the waves, after the volcanic ones: easy to find, a good first cave |
 
+- Limestone and marble show on about 22 % of the land and volcanic rock on 14 % (`exposed_rocks`);
+  fissures are the caves of most of the rest. The form follows the rock a passage is in, not the region,
+  so that a fissure can lead down into karst in a bed of limestone.
+- Fantastical places may add to the natural caves later: rare, deep, and worth a journey. The deep
+  underground is still rather dull, and is probably where they go.
+- **To do, once gameplay shows what is needed:** a reward for squeezing through gypsum mazes, or they are
+  dull the second time; and more ways to move while crawling (it can't climb steps now), to make them
+  easier to get through.
 - Deep faults in the basement, reachable from the caves above, make depth worthwhile anywhere.
 - Entrances are typically 500–1000 blocks apart (to be tuned by playing).
 - Cave geometry is frozen like terrain: moving a cave under a base is as bad as moving the
@@ -487,7 +507,7 @@ be flooded. It is a layer near the surface, not everything below a level: a few 
 valleys, deeper under hills. Rock below it is tight and dry, and caves drain the rock around
 them. The model gives its height.
 
-- Until hydrology, it only places pools in chamber floors, below the passages leading out.
+- Until hydrology (v0.2), it only places pools in chamber floors, below the passages leading out.
 - With hydrology, wells that reach it fill. Only permeable ground (sand, gravel, sandstone,
   limestone) would seep, so that not every mine floods.
 - Karst passages that start at a riverbank stop a few blocks short of the river; hydrology
@@ -497,13 +517,20 @@ them. The model gives its height.
   Other caves keep a margin of rock from surface water.
 
 **Ores**: those that form with the rock or gather on the surface are done (coal, salt, banded
-iron, ironstone, bog iron, bauxite, flint, placer gold and tin: see the terrain pass), and so are **veins** (`fissures::VEINS`, a
-table that is provisional until milestone 8 decides what progression needs): sheets of quartz a block or
-so thick on either side of a fault, with patches of ore. Hematite and copper ore (with arsenic, which
-makes the earliest kind of bronze without tin) are everywhere; galena (lead, with silver) and
-sphalerite (zinc, for brass) in sediments; gold in the basement; cinnabar (mercury, which gathers
-gold) by volcanoes. Still to come:
+iron, ironstone, bog iron, bauxite, flint, placer gold and tin: see the terrain pass), and so is the ore
+that hot water left along faults (`fissures::ore`, whose table `MINERALS` is provisional until milestone 7
+decides what progression needs). It comes in two tiers, so that finding a vein doesn't end the exploring:
 
+- **Pockets** of a few blocks, in the rock close around all caves: met often, and more the deeper.
+- **Lodes**: rare, thick sheets of quartz on either side of the fault, with ore through them. None is less
+  than 60 blocks under the ground, so getting the ore out, past the monsters on the way back, is a
+  challenge of its own. They should yield little per block, so that they need explosives and machines (from
+  milestone 7). From each a thin vein leads up along the fault to the ground, as the clue to it.
+
+Hematite and copper ore (with arsenic, which makes the earliest kind of bronze without tin) are
+everywhere; galena (lead, with silver) and sphalerite (zinc, for brass) in sediments; gold in the basement;
+cinnabar (mercury, which gathers gold) by volcanoes. Some begin only at a depth of their own. Ore blocks are ore all over, distinct from
+any rock around. (Drawn over the rock they lay in, with a variant for each, they looked odd.) Still to come:
 
 - **Rich deposits**, each formed as in reality and mostly a rock of its own, so ores need no
   variant per host rock: tin in quartz veins around the roofs of granite domes, in the regions
@@ -593,7 +620,7 @@ double as a visual regression check.
 
 The valleys are terrain, so rivers are part of milestone 6: the simulation computes the river
 network, and the terrain pass carves the channels and fills them with today's static water,
-stepped down the slope. The hydrology milestone (§13) makes the water real:
+stepped down the slope. Hydrology, in v0.2 (§13), makes the water real:
 
 - **Steady state from generation.** Each river block knows its flow velocity and direction
   from the discharge and the channel's cross-section; water wheels read this directly.
@@ -1472,16 +1499,25 @@ else can predict.
    - 6d. Caves, ores, surface and vegetation, with the blocks they need. In order: ~~cross-section
      view; rock formations; rock from its geological history, with faults, and
      erosion by the rock exposed; deposits in the strata, sediment and surface; fissures
-     and veins along faults~~ (done); karst; volcanic caves; rich tin and copper; surface and vegetation.
+     and veins along faults; their side passages, and ore in pockets and lodes~~ (done); karst; volcanic caves; rich tin and copper; surface and vegetation.
      (With the last: bogs should look like bogs. Peat soil covers 2.6 % of the land, but lies
      under grass blocks, so hardly any shows; look at its distribution then, too.)
    - 6e. Spawn selection, tuning, and the first compatible version (`OLDEST_COMPATIBLE`).
-7. Hydrology (§7, with a list of what it touches): flowing rivers from the generated steady
-   state, with local simulation where players disturb the water.
-8. Basic crafting (moved after world generation, which decides what materials exist).
-9. Usability: menus, settings, permissions (e.g. who may fly), and whatever else the game
+7. Basic crafting (moved after world generation, which decides what materials exist). With it,
+   **torches** that light the surroundings while held, and are too costly to leave all over a cave, so
+   its passages stay dark behind the player. That needs moving light. Marking the way is for items of
+   its own, and lighting bases for longer-lasting lights, up to electric ones.
+8. Usability: menus, settings, permissions (e.g. who may fly), and whatever else the game
    needs to be comfortable to play.
 
-Survival mechanics (health, hunger, mobs) are out of scope for v0.1.
+### After v0.1
+
+- **v0.2: hydrology** (§7, with a list of what it touches): flowing rivers from the generated steady
+  state, with local simulation where players disturb the water. Together with climate, weather and seasons,
+  which it depends on; and with what playing v0.1 taught.
+- **Then survival** (health, hunger, mobs), and torches that burn down.
+
+World generation may break compatibility until survival has come. Only around then does a
+long-running world start.
 
 Every major change is followed by a code review and refactoring pass.
